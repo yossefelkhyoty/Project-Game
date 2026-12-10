@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 420" fill="none">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFE4B8"/>
+      <stop offset="55%" stop-color="#F6C89F"/>
+      <stop offset="100%" stop-color="#F2E4CB"/>
+    </linearGradient>
+  </defs>
+  <rect width="800" height="420" rx="28" fill="url(#sky)"/>
+  <!-- Sun / Golden Hour -->
+  <circle cx="640" cy="110" r="56" fill="#E8B04B" opacity="0.55"/>
+  <circle cx="640" cy="110" r="38" fill="#FFE8A3" opacity="0.8"/>
+  <!-- Distant city silhouette -->
+  <path d="M0 280 L0 210 L48 210 L48 180 L110 180 L110 225 L165 225 L165 160 L230 160 L230 230 L300 230 L300 190 L380 190 L380 240 L470 240 L470 175 L550 175 L550 220 L635 220 L635 165 L710 165 L710 205 L800 205 L800 280 Z" fill="#1F4B4F" opacity="0.16"/>
+  <!-- Sidewalk & Street -->
+  <rect x="0" y="275" width="800" height="55" fill="#EDDCC0"/>
+  <rect x="0" y="330" width="800" height="90" fill="#374247"/>
+  <rect x="40" y="370" width="90" height="8" rx="4" fill="#F2E4CB" opacity="0.55"/>
+  <rect x="190" y="370" width="90" height="8" rx="4" fill="#F2E4CB" opacity="0.55"/>
+  <rect x="340" y="370" width="90" height="8" rx="4" fill="#F2E4CB" opacity="0.55"/>
+  <rect x="490" y="370" width="90" height="8" rx="4" fill="#F2E4CB" opacity="0.55"/>
+  <rect x="640" y="370" width="90" height="8" rx="4" fill="#F2E4CB" opacity="0.55"/>
+
+  <!-- Neighbor Shop Left (Bakery) -->
+  <rect x="52" y="160" width="150" height="125" rx="14" fill="#E8B04B"/>
+  <rect x="66" y="198" width="60" height="62" rx="8" fill="#FFF3D6"/>
+  <rect x="138" y="205" width="46" height="80" rx="8" fill="#1F4B4F"/>
+  <path d="M44 166 Q127 140 210 166 L202 186 L52 186 Z" fill="#7FBFB0"/>
+
+  <!-- Hero Corner Cafe Center -->
+  <rect x="238" y="112" width="290" height="178" rx="18" fill="#C4623F"/>
+  <rect x="238" y="112" width="290" height="22" rx="10" fill="#7FBFB0"/>
+  <!-- Cafe Glowing Windows -->
+  <rect x="262" y="182" width="115" height="72" rx="10" fill="#FFE6A7"/>
+  <rect x="394" y="182" width="64" height="108" rx="10" fill="#1F4B4F"/>
+  <rect x="404" y="194" width="44" height="44" rx="6" fill="#E8B04B"/>
+  <!-- Striped Awning -->
+  <path d="M224 150 L542 150 L530 182 L236 182 Z" fill="#F07A5B"/>
+  <rect x="260" y="150" width="32" height="32" fill="#F2E4CB"/>
+  <rect x="324" y="150" width="32" height="32" fill="#F2E4CB"/>
+  <rect x="388" y="150" width="32" height="32" fill="#F2E4CB"/>
+  <rect x="452" y="150" width="32" height="32" fill="#F2E4CB"/>
+  <!-- String Lights -->
+  <path d="M202 150 Q380 120 568 150" stroke="#1F4B4F" stroke-width="2.5" fill="none"/>
+  <circle cx="245" cy="142" r="5" fill="#FFE8A3"/>
+  <circle cx="305" cy="135" r="5" fill="#E8B04B"/>
+  <circle cx="365" cy="132" r="5" fill="#FFE8A3"/>
+  <circle cx="425" cy="133" r="5" fill="#E8B04B"/>
+  <circle cx="485" cy="138" r="5" fill="#FFE8A3"/>
+  <circle cx="535" cy="144" r="5" fill="#E8B04B"/>
+
+  <!-- Potted Plants -->
+  <rect x="476" y="254" width="28" height="36" rx="6" fill="#7FBFB0"/>
+  <circle cx="490" cy="242" r="18" fill="#46967D"/>
+  <circle cx="480" cy="246" r="12" fill="#5CB597"/>
+
+  <!-- Neighbor Shop Right (Bookstore / Gaming) -->
+  <rect x="572" y="150" width="175" height="135" rx="16" fill="#1F4B4F"/>
+  <rect x="594" y="190" width="70" height="60" rx="8" fill="#7FBFB0"/>
+  <rect x="678" y="198" width="46" height="87" rx="8" fill="#E8B04B"/>
+  <path d="M564 156 L756 156 L744 182 L576 182 Z" fill="#F07A5B"/>
+
+  <!-- 4 Friends Standing Proudly -->
+  <!-- Friend 1: Manager -->
+  <g transform="translate(275,235)">
+    <rect x="0" y="24" width="28" height="36" rx="10" fill="#1F4B4F"/>
+    <circle cx="14" cy="12" r="13" fill="#D99B72"/>
+    <path d="M2 10 Q14 -4 26 10 Z" fill="#2A2421"/>
+  </g>
+  <!-- Friend 2: Marketing -->
+  <g transform="translate(320,238)">
+    <rect x="0" y="24" width="28" height="34" rx="10" fill="#F07A5B"/>
+    <circle cx="14" cy="12" r="13" fill="#E6AE87"/>
+    <circle cx="14" cy="6" r="9" fill="#3B2B23"/>
+  </g>
+  <!-- Friend 3: Ops -->
+  <g transform="translate(458,236)">
+    <rect x="0" y="24" width="28" height="36" rx="10" fill="#7FBFB0"/>
+    <circle cx="14" cy="12" r="13" fill="#C98A63"/>
+    <path d="M1 10 Q14 -2 27 10 Z" fill="#1B1817"/>
+  </g>
+  <!-- Friend 4: Finance -->
+  <g transform="translate(502,238)">
+    <rect x="0" y="24" width="28" height="34" rx="10" fill="#E8B04B"/>
+    <circle cx="14" cy="12" r="13" fill="#E2A67E"/>
+    <path d="M0 12 Q14 -5 28 12 L26 24 L2 24 Z" fill="#C4623F"/>
+  </g>
+</svg>

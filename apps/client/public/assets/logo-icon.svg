@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="none">
+  <rect width="256" height="256" rx="56" fill="#F2E4CB"/>
+  <circle cx="128" cy="128" r="100" fill="#EDDCC0"/>
+  <!-- Isometric shadow -->
+  <ellipse cx="128" cy="198" rx="74" ry="22" fill="#1F4B4F" opacity="0.16"/>
+  <!-- Shop base -->
+  <path d="M56 116 L128 82 L200 116 L200 176 L128 210 L56 176 Z" fill="#C4623F"/>
+  <path d="M128 82 L200 116 L200 176 L128 210 Z" fill="#A94F30"/>
+  <!-- Warm glowing window & door -->
+  <path d="M72 132 L114 152 L114 190 L72 170 Z" fill="#E8B04B"/>
+  <path d="M142 152 L182 133 L182 184 L142 203 Z" fill="#1F4B4F"/>
+  <path d="M148 158 L176 144 L176 178 L148 192 Z" fill="#E8B04B" opacity="0.9"/>
+  <!-- Striped Awning -->
+  <path d="M48 112 L128 74 L208 112 L196 130 L128 96 L60 130 Z" fill="#F07A5B"/>
+  <path d="M68 102 L86 94 L94 114 L76 122 Z" fill="#F2E4CB"/>
+  <path d="M106 84 L124 76 L132 96 L114 104 Z" fill="#F2E4CB"/>
+  <path d="M144 84 L162 93 L154 112 L136 103 Z" fill="#F2E4CB"/>
+  <!-- Roof Mint trim -->
+  <path d="M56 104 L128 70 L200 104 L128 138 Z" fill="#7FBFB0"/>
+  <path d="M68 102 L128 74 L188 102 L128 130 Z" fill="#95D0C2"/>
+  <!-- Coffee steam / sparkle -->
+  <circle cx="192" cy="64" r="10" fill="#E8B04B"/>
+  <circle cx="174" cy="50" r="6" fill="#7FBFB0"/>
+</svg>

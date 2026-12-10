@@ -1,0 +1,23 @@
+{
+  "name": "@mashro3/client",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "echo \"client tests via tsc\""
+  },
+  "dependencies": {
+    "@mashro3/shared": "workspace:*",
+    "colyseus.js": "^0.15.0",
+    "three": "^0.172.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.172.0",
+    "typescript": "^5.7.3",
+    "vite": "^6.0.11"
+  }
+}

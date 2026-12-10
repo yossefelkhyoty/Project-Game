@@ -1,0 +1,7 @@
+Kenney Isometric Assets (Isometric City, Isometric Buildings, Isometric Landscape)
+Creator: Kenney (https://kenney.nl)
+License: Creative Commons Zero (CC0 1.0 Universal)
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Sprite sheets and JSON atlas layouts sourced via open-source repository:
+DjPale/IsometricEdit (MIT License, https://github.com/DjPale/IsometricEdit)

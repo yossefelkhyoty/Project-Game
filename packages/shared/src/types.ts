@@ -1,0 +1,138 @@
+export type RoleId = "manager" | "marketing" | "ops" | "finance";
+
+export type BusinessType =
+  | "empty"
+  | "cafe"
+  | "bakery"
+  | "supermarket"
+  | "gaming"
+  | "bookstore";
+
+export type PlotPosition = "corner" | "mid" | "end" | "alley";
+
+export interface PlotDefinition {
+  id: string;
+  nameAr: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  zone: "plaza" | "main_street" | "side_alley" | "corner_strip";
+  position: PlotPosition;
+  baseTraffic: number;
+  rentPerDay: number;
+  tier: number;
+  door: { x: number; y: number };
+  neighbors: string[];
+  isRival?: boolean;
+  rivalBusiness?: BusinessType;
+}
+
+export interface DistrictDefinition {
+  id: string;
+  name: string;
+  tileSize: { w: number; h: number };
+  grid: { cols: number; rows: number };
+  plots: PlotDefinition[];
+  synergy: Record<string, number>;
+}
+
+export interface PlotSnapshot {
+  id: string;
+  nameAr: string;
+  ownerId: string;
+  groupId: string;
+  groupName: string;
+  businessType: BusinessType;
+  shopName: string;
+  level: number;
+  rentPerDay: number;
+  reputation: number;
+  hype: number;
+  zone: string;
+  position: PlotPosition;
+  baseTraffic: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  doorX: number;
+  doorY: number;
+  isRival: boolean;
+  reviewsCount: number;
+  avgRating: number;
+}
+
+export interface ChaosEventDef {
+  id: string;
+  titleAr: string;
+  descAr: string;
+  icon: string;
+  targetRole: RoleId | "all";
+  severity: "minor" | "major";
+  hypeDelta: number;
+  reputationDelta: number;
+  cashDelta: number;
+  trafficMultiplier: number;
+  requiresAction: boolean;
+  actionLabelAr: string;
+  failPenaltyCash: number;
+  failPenaltyRep: number;
+}
+
+export interface VoteOption {
+  id: string;
+  labelAr: string;
+}
+
+export interface ActiveVote {
+  id: string;
+  titleAr: string;
+  proposedBy: string;
+  proposedByRole: RoleId;
+  actionType: "upgrade_shop" | "take_loan" | "price_hike" | "marketing_blitz" | "hire_staff";
+  payloadValue: number;
+  options: VoteOption[];
+  votes: Record<string, string>; // playerName -> optionId
+  endsAt: number;
+}
+
+export interface VoteRecord {
+  titleAr: string;
+  winnerLabelAr: string;
+  breakdown: Array<{ playerName: string; choiceLabelAr: string }>;
+  timestamp: number;
+}
+
+export interface ShiftSummary {
+  shiftNumber: number;
+  customersServed: number;
+  customersLost: number;
+  revenue: number;
+  stockCost: number;
+  wagesCost: number;
+  rentCost: number;
+  eventDelta: number;
+  netProfit: number;
+  reputationBefore: number;
+  reputationAfter: number;
+  hypeBefore: number;
+  hypeAfter: number;
+  xpEarned: number;
+  chapterLevel: number;
+  sabersNoteAr: string;
+  eventsTriggered: string[];
+}
+
+export interface CustomerOrder {
+  id: string;
+  nameAr: string;
+  avatarEmoji: string;
+  itemId: string;
+  itemLabelAr: string;
+  itemEmoji: string;
+  price: number;
+  patience: number;
+  maxPatience: number;
+  isVip?: boolean;
+}

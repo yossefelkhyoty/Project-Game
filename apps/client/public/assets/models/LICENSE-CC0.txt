@@ -1,0 +1,6 @@
+3D Models (CC0 1.0 Universal Public Domain)
+Sources:
+- Kenney (https://kenney.nl): mini-shop, city-kit-commercial, city-kit-roads, car-kit, nature-kit, mini-characters
+Normalized GLB distribution via Acuvo Realm CC0 Library:
+https://huggingface.co/datasets/XXIautomate/realm-cc0-library
+License: CC0-1.0 (https://creativecommons.org/publicdomain/zero/1.0/)

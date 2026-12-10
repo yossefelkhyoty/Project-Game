@@ -1,0 +1,19 @@
+{
+  "name": "mashro3",
+  "version": "0.1.0",
+  "private": true,
+  "description": "المشروع (EL-MASHRO3) — لعبة بزنس كو-أوب عربية في حي المشاريع",
+  "scripts": {
+    "dev": "pnpm -r --parallel dev",
+    "dev:server": "pnpm --filter @mashro3/server dev",
+    "dev:client": "pnpm --filter @mashro3/client dev",
+    "build": "pnpm -r build",
+    "test": "pnpm -r test",
+    "typecheck": "pnpm -r typecheck"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.5",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.3"
+  }
+}
