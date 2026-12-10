@@ -1,4 +1,4 @@
-# المشروع — خطة السوفتوير والعالم الافتراضي (نسخة الحي)
+﻿# المشروع — خطة السوفتوير والعالم الافتراضي (نسخة الحي)
 
 > كل حاجة في الملف ده **مجانية 100%** ومفتوحة المصدر. مفيش اشتراك، مفيش كلود.
 
@@ -32,22 +32,25 @@
 
 ```
 ┌─────────────────────────────────────────────┐
-│  المتصفح (Phaser 3 + TypeScript)            │
-│  StreetScene · InteriorScene · UI (HTML)     │
+│  المتصفح (Three.js + TypeScript)             │
+│  World3D · StreetBuilder · Supermarket + UI  │
+│  (panel.ts HTML overlay + HudLayer canvas)   │
 └───────────────┬─────────────────────────────┘
                 │ WebSocket (Colyseus)
 ┌───────────────▼─────────────────────────────┐
 │  Room Server (Node.js + Colyseus)           │  ← الحكم في الاقتصاد
-│  StreetRoom · ShopRoom · ShiftRoom           │
+│  StreetRoom · ShopRoom                       │
 └───────────────┬─────────────────────────────┘
-                │ SQL
+                │ SQL / Json store
 ┌───────────────▼─────────────────────────────┐
 │  PostgreSQL (Supabase / Neon)                │  ← الحفظ الدائم
 │  groups · players · plots · businesses ...   │
+│  (النسخة الحالية: apps/data + GameStore)     │
 └───────────────┬─────────────────────────────┘
                 │ cache / presence
 ┌───────────────▼─────────────────────────────┐
 │  Redis (Upstash)  +  R2 (أصول اللعبة)        │
+│  (النسخة الحالية: أصول CC0 محلية Kenney)     │
 └─────────────────────────────────────────────┘
 ```
 
@@ -62,7 +65,7 @@
 
 | الطبقة | الأداة | الترخيص | ليه |
 |---|---|---|---|
-| المحرك | **Phaser 3** | MIT | أخف محرك ويب 2D، مثالي للأيزومترك |
+| المحرك | **Three.js** (r172) — **3D منظور أول/ثالث** | MIT | أشبه بـ Supermarket Simulator في الإحساس، مجاني ومفتوح |
 | اللغة | **TypeScript** | Apache-2.0 | لو غلطت، الـ AI بيصلح أسرع |
 | البيلد | **Vite** | MIT | HMR فوري |
 | السيرفر | **Colyseus** | MIT | مصمم للـ rooms، state sync تلقائي |
@@ -71,8 +74,8 @@
 | أصول | **Cloudflare R2** | — | 10GB مجانًا، **بدون رسوم egress** |
 | استضافة الكلاينت | **Cloudflare Pages** | — | مجاني غير محدود |
 | استضافة السيرفر | **Fly.io / Render** | — | مجاني بحدود |
-| خرائط | **Tiled** أو **LDtk** | مفتوح | أيزومترك جاهز |
 | مونو ريبو | **pnpm + Turborepo** | مفتوح | تنظيم |
+| أصول 3D | **Kenney CC0** (mini-shop, mini-characters, city-kit, car-kit, nature-kit) | CC0 | كل حاجة مجانية، تقدر تبيع |
 | فورمات | **Biome** | مفتوح | أسرع من ESLint+Prettier |
 | تحليلات | **PostHog** (self-host أو free) | مفتوح | تتبع الـ retention |
 | أخطاء | **Sentry** (free tier) | — | 5k error/شهر |
@@ -86,33 +89,40 @@
 ```
 mashro3/
 ├─ package.json                 # pnpm workspaces
-├─ turbo.json
 ├─ tsconfig.base.json
 ├─ packages/
 │  └─ shared/                   # الكود المشترك client+server
-│     ├─ src/iso.ts             # رياضيات الأيزومترك
-│     ├─ src/types.ts           # الأنواع
+│     ├─ src/types.ts           # الأنواع (PlotSnapshot, RoleId, CustomerOrder...)
 │     ├─ src/economy.ts         # معادلات الفلوس (مهم: في مكان واحد بس)
-│     └─ src/world/district.json # خريطة الحي
+│     ├─ src/roles.ts           # الأدوار: مدير/تسويق/عمليات/مالية + أدوات كل دور
+│     ├─ src/content.ts         # المحتوى: الموردين، الأحداث، التسويق، الفصول
+│     └─ src/world/district.json # خريطة الحي + قطع الأرض (16 قطعة داتا، 8 مبنية بالـ 3D)
 ├─ apps/
 │  ├─ client/
 │  │  ├─ index.html
 │  │  ├─ vite.config.ts
-│  │  ├─ public/assets/         # سبرايت شيتس
+│  │  ├─ public/assets/         # أصول Kenney CC0 + GLB + لوجو
 │  │  └─ src/
-│  │     ├─ main.ts
+│  │     ├─ main.ts             # الربط: شبكة + 3D + واجهة
 │  │     ├─ net.ts              # Colyseus client
-│  │     ├─ scenes/BootScene.ts
-│  │     ├─ scenes/StreetScene.ts
-│  │     ├─ scenes/InteriorScene.ts
-│  │     └─ ui/panel.ts         # HTML overlay (أسرع من رسم UI في الكانفس)
+│  │     ├─ audio/sfx.ts        # مؤثرات صوتية
+│  │     ├─ engine/
+│  │     │  ├─ World3D.ts       # الكاميرا + الحركة + الاصطدام + التفاعل + الأنيميشن
+│  │     │  ├─ StreetBuilder.ts # الشارع + المباني + قطع الأرض + لافتات + خريطة
+│  │     │  ├─ SupermarketBuilder.ts # السوبر ماركت + رفوف + كاشير + زباين + أحداث
+│  │     │  ├─ modelLoader.ts   # تحميل GLB + كاش + SkeletonUtils + AnimationMixer
+│  │     │  └─ textures.ts      # تكستشر Canvas + لافتات عربية + Sprite
+│  │     ├─ ui/
+│  │     │  ├─ panel.ts         # HTML overlay: لوبي + لوحات الأدوار + مساعدة + مودالات
+│  │     │  └─ HudLayer.ts      # HUD: ميني ماب + خريطة كبيرة + كيكاب + نصائح
+│  │     └─ styles/theme.css    # الثيم العام + HUD + خريطة + مودالات
 │  └─ server/
 │     ├─ src/index.ts
-│     ├─ src/rooms/StreetRoom.ts
-│     ├─ src/rooms/ShopRoom.ts
-│     ├─ src/db.ts              # Postgres
-│     └─ src/economy.ts         # نفس ملف shared
-└─ supabase/schema.sql
+│     ├─ src/rooms/StreetRoom.ts # الشارع + اللاعبين + الأراضي + الإيجار
+│     ├─ src/rooms/ShopRoom.ts   # الشيفتات + المخزون + الأحداث + التصويت + التوزيعات
+│     ├─ src/store.ts           # حفظ الحالة (JSON) + تحميل/حفظ
+│     └─ src/*.test.ts
+└─ supabase/schema.sql           # (مستقبلًا: Postgres بدل JSON store)
 ```
 
 ---
@@ -170,119 +180,131 @@ mashro3/
 
 ---
 
-## 5) الكود 1 — رياضيات الأيزومترك
+## 5) نظام الإحداثيات والكاميرا (3D)
 
-`packages/shared/src/iso.ts`
+**مش أيزومترك.** اللعبة **Three.js 3D** بمنظور أول/ثالث شخص، مش سكرين 2D.
 
-```ts
-export const TILE_W = 64;
-export const TILE_H = 32;
+### الأرض والعالم
+- وحدة المسافة: **متر**. الشخصية طولها **1.72m**، خطوة سرعتها ~4.4m/s داخل المحل و~6.4m/s بالشارع، وجري `Shift` ×1.55.
+- اللاعب يتحرك بـ `WASD` / الأسهم؛ الاتجاهات بتُحسب بالـ `yaw` الكاميرا:
+  ```ts
+  const forward = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
+  const right   = new THREE.Vector3( Math.cos(yaw), 0, -Math.sin(yaw));
+  ```
+- **الشارع**: `x` ±34، `z` -20..22؛ طريق عند `z≈2`، أرصفة عند `z≈-4.8` و`z≈6`؛ المحل الرئيسي عند `(0, z≈-12.2)`؛ باب الدخول `z≈-6.2`، `|x| < 2`.
+- **المحل**: أرضية `14.2 × 11.8m` مركزها `z=-12.2`؛ باب أمامي `z≈-6.2`، `|x| < 2`؛ الخروج تلقائي عند `z > -5.3`.
+- **الدخول من الشارع**: `E` عند الباب + الزر، أو امشي للباب. الدخول لقطعة مؤجَرة عبر `E` / الكليك.
 
-/** شبكة → شاشة */
-export function isoToScreen(tx: number, ty: number) {
-  return {
-    x: (tx - ty) * (TILE_W / 2),
-    y: (tx + ty) * (TILE_H / 2),
-  };
-}
+### الكاميرا
+- **منظور ثالث (Third-person)** افتراضي: over-the-shoulder smoothing (`lerp`, `k = 1 - e^(-dt·16)`)، الشخصية **ظاهرة** دايمًا وعليها **«أنت»** فوق راسها و**حلقة بلون الدور** تحتها.
+- **منظور أول (FPS)** بـ `V`؛ `pointer-lock` أو سحب بالماوس أو الأسهم للنظر؛ عجلة الماوس زوم؛ `Esc` لخروج Pointer Lock.
+- `pitch` مقيد `[-0.85, 0.28]`؛ `pitch`/`yaw` الكاميرا منفصلين عن `playerFacingYaw` (اتجاه الشخصية يلحق اتجاه الحركة).
+- الكاميرا في الشارع `streetCamDist 3.2..12`؛ داخل المحل `shopCamDist 2.6..6.0`؛ داخل المحل الكاميرا مقيدة داخل الحدود.
 
-/** شاشة → شبكة */
-export function screenToIso(sx: number, sy: number) {
-  const a = sx / (TILE_W / 2);
-  const b = sy / (TILE_H / 2);
-  return {
-    x: Math.round((a + b) / 2),
-    y: Math.round((b - a) / 2),
-  };
-}
+### الشخصيات (Animated GLB)
+- Kenney **mini-characters** (CC0): `male-a/b`, `female-a/b`, `worker`. نموذج اللاعب بيتختار بالدور.
+- الارتفاع يُطبّع `fitToHeight(1.72)`: feet `y=0`, مركز `x/z=0`. **كل شخصية تأخذ Skeleton منفصل** (`SkeletonUtils.clone`, مش `.clone()`).
+- أنيميشن حقيقي من `AnimationMixer`: **idle / walk / sprint** بتُختار من سرعة الحركة؛ `pick-up`, `holding-right`, ... متاحة. **كل شخصية تحمل Mixer خاص بيها.**
+- **الشخصيات المسماة**: «أنت» للاعب، **اسم اللاعب** للاعبين التانيين، «جار» للمشاة، «زبون»/«VIP زبون» للزباين.
+- زباين السوبر ماركت ومشاة الشارع ولاعبين الشبكة كلهم **Animated rigs** (`CharacterRig`).
 
-/** ترتيب الرسم: اللي تحت يترسم فوق */
-export const depthOf = (tx: number, ty: number) => tx + ty;
-```
+### الاصطدام (Collision)
+- داخل المحل: `shopObstacles` (رفوف، كاشير، تجهيزات) + `resolveShopCollisions` (axis-separation) + حدود الحائط + باب خروج `|x| < 2.1`.
+- شارع المحلات: الحوائط الأمامية `x ±7.3`, `z -5.8..-18.5`, دخول `|x| < 2.0`. (ملاحظة: الاصطدام مع مباني الجيران بره المحل الرئيسي لسه مش مضاف — متاح للتطوير.)
 
-> الحاجة دي هي **قلب** أي لعبة أيزومترك. احفظها.
+### التفاعل (Interaction)
+- `E` أو كليك: أقرب عنصر `interactables` بحد 2.9m أو Raycast بحد 8m؛ `F` إتمام الكاشير (داخل المحل).
+- `actions`: `select_plot`, `enter_shop`, `pickup_box`, `interact_shelf`, `scan_item`, `finish_checkout`, `clean_spill`, `fix_power`.
+- تلميح دائم أسفل الشاشة `[E] ...` + hover `Raycast` + **كيكاب + خريطة + مساعدة F1**.
+
+### الخريطة
+- **ميني ماب** أعلى يسار + **خريطة كبيرة** (`Tab`): شارع، أرصفة، محلك، **قطع فاضية للإيجار**، **محلات جيران** (لاعب/منافس)، **أنت** + زمايلك + NPCs + اتجاهك.
+- **3D markers** في الشارع: «للإيجار» + أسعار، «محلك — ادخل»، «منافسك»، «زور» + لافتات المحلات.
+- **الحدود**: المحل vs الشارع موضحين في الماب والعالم؛ **المدخل** محدد بباب + marker؛ المدخل لمحلك/القطعة محدد.
 
 ---
 
-## 6) الكود 2 — الشارع في Phaser
+## 6) الكود 2 — الشارع والمحل في Three.js
 
-`apps/client/src/scenes/StreetScene.ts`
+`apps/client/src/engine/World3D.ts`
 
 ```ts
-import Phaser from "phaser";
-import { isoToScreen, screenToIso, depthOf, TILE_W, TILE_H } from "@mashro3/shared/iso";
+import * as THREE from "three";
 
-export class StreetScene extends Phaser.Scene {
-  private grid = 40;
-  private marker?: Phaser.GameObjects.Image;
+export class World3D {
+  private scene = new THREE.Scene();
+  private camera: THREE.PerspectiveCamera;
+  private renderer: THREE.WebGLRenderer;
 
-  constructor() {
-    super("street");
-  }
+  // الحركة المستقرة + الكاميرا
+  private keys = new Set<string>();
+  private yaw = 0;
+  private pitch = -0.22;
+  private playerPos = new THREE.Vector3(0, 0.04, -4);
+  private playerFacingYaw = Math.PI;
+  private mode: "street" | "shop" = "street";
+  private cameraMode: "first" | "third" = "third";
+  private streetCamDist = 6.2;
+  private shopCamDist = 4.1;
+  // ... renderer + lights + builders ...
 
-  create() {
-    this.cameras.main.setBackgroundColor("#F2E4CB");
+  setMode(mode: "street" | "shop") { /* reset pos + camera */ }
 
-    // أرضية الحي (مربعات أيزومترك)
-    const g = this.add.graphics();
-    for (let x = 0; x < this.grid; x++) {
-      for (let y = 0; y < this.grid; y++) {
-        const p = isoToScreen(x, y);
-        g.fillStyle((x + y) % 2 ? "#EDDCC0" : "#F2E4CB", 1);
-        g.beginPath();
-        g.moveTo(p.x, p.y);
-        g.lineTo(p.x + TILE_W / 2, p.y + TILE_H / 2);
-        g.lineTo(p.x, p.y + TILE_H);
-        g.lineTo(p.x - TILE_W / 2, p.y + TILE_H / 2);
-        g.closePath();
-        g.fillPath();
-      }
+  updateMovement(dt: number, _elapsed: number) {
+    const baseSpeed = this.mode === "shop" ? 4.4 : 6.4;
+    const isRunning = this.keys.has("ShiftLeft") || this.keys.has("ShiftRight");
+    const speed = isRunning ? baseSpeed * 1.55 : baseSpeed;
+
+    const forward = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
+    const right   = new THREE.Vector3( Math.cos(this.yaw), 0, -Math.sin(this.yaw));
+    const move = new THREE.Vector3();
+
+    if (this.keys.has("KeyW") || this.keys.has("ArrowUp"))    move.add(forward);
+    if (this.keys.has("KeyS") || this.keys.has("ArrowDown"))  move.sub(forward);
+    if (this.keys.has("KeyD") || this.keys.has("ArrowRight")) move.add(right);
+    if (this.keys.has("KeyA") || this.keys.has("ArrowLeft"))  move.sub(right);
+
+    const isMoving = move.lengthSq() > 0;
+    if (isMoving) {
+      move.normalize().multiplyScalar(speed * dt);
+      this.playerPos.add(move);
+
+      // Rotate character smoothly toward movement direction
+      const targetAngle = Math.atan2(move.x, move.z);
+      let diff = targetAngle - this.playerFacingYaw;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      this.playerFacingYaw += diff * Math.min(1, dt * 12);
+      // + bounds + collisions + door logic ...
     }
-    g.setDepth(-1000);
 
-    // كاميرا
-    const cam = this.cameras.main;
-    cam.centerOn(0, 0);
-    cam.setZoom(0.9);
-
-    // سحب للتنقل
-    let dragging = false;
-    let sx = 0, sy = 0;
-    this.input.on("pointerdown", (p: Phaser.Input.Pointer) => {
-      dragging = true; sx = p.x; sy = p.y;
-    });
-    this.input.on("pointerup", () => (dragging = false));
-    this.input.on("pointermove", (p: Phaser.Input.Pointer) => {
-      if (!dragging) return;
-      cam.scrollX -= (p.x - sx) / cam.zoom;
-      cam.scrollY -= (p.y - sy) / cam.zoom;
-      sx = p.x; sy = p.y;
-    });
-
-    // زوم
-    this.input.on("wheel", (_p: unknown, _o: unknown, _dx: number, dy: number) => {
-      cam.zoom = Phaser.Math.Clamp(cam.zoom - dy * 0.001, 0.4, 2.5);
-    });
-
-    // اختيار قطعة أرض
-    this.input.on("pointerdown", (p: Phaser.Input.Pointer) => {
-      const w = cam.getWorldPoint(p.x, p.y);
-      const { x, y } = screenToIso(w.x, w.y);
-      if (x < 0 || y < 0 || x >= this.grid || y >= this.grid) return;
-      this.pickPlot(x, y);
-    });
+    // Player + real animation
+    // playerGroup.position.copy(this.playerPos);
+    // playerModelHolder.rotation.y = this.playerFacingYaw;
+    // playerRig.playLocomotion(isMoving ? speed : 0, baseSpeed * 1.4);
   }
 
-  private pickPlot(tx: number, ty: number) {
-    const p = isoToScreen(tx, ty);
-    this.marker?.destroy();
-    this.marker = this.add
-      .rectangle(p.x, p.y + TILE_H / 2, TILE_W, TILE_H, 0xf07a5b, 0.45)
-      .setDepth(depthOf(tx, ty) + 0.5);
-    this.game.events.emit("plot:selected", { tx, ty });
+  // كاميرا third-person ناعمة
+  updateCameraTransform(dt = 0, immediate = false) {
+    const dist = this.mode === "street" ? this.streetCamDist : this.shopCamDist;
+    const shoulder = this.mode === "shop" ? 0.32 : 0.18;
+    const target = new THREE.Vector3(this.playerPos.x, this.playerPos.y + 1.05, this.playerPos.z);
+
+    const cp = Math.cos(this.pitch);
+    const dir = new THREE.Vector3(Math.sin(this.yaw) * cp, -Math.sin(this.pitch), Math.cos(this.yaw) * cp);
+    const right = new THREE.Vector3(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
+
+    const desired = target.clone().addScaledVector(dir, dist).addScaledVector(right, shoulder);
+    desired.y = Math.max(0.6, desired.y);
+    // smoothing... this.camera.position.lerp(desired, immediate ? 1 : 1 - Math.exp(-dt * 16));
+    // this.camera.lookAt(target.clone().addScaledVector(right, shoulder * 0.3));
   }
 }
 ```
+
+**مبني بالكامل من موديلات Kenney CC0 + نسيج Canvas.** `StreetBuilder` يبني الحي وقطع الأرض واللافتات،
+و`SupermarketBuilder` يبني داخل المحل + طابور الزباين + بلوك الكاشير + أحداث + توزيعات،
+و`modelLoader` يحمّل GLB + يطبّع الارتفاع + **يستنسخ الهياكل العظمية صح** + يشغّل الأنيميشن.
 
 ---
 
@@ -513,17 +535,17 @@ rentPerDay = baseTraffic × 2 + (positionBonus - 1) × 400
 
 ### المسار A — Kenney (ابدأ النهاردة، 0 جنيه)
 **kenney.nl** — أصول CC0 (مجانية تمامًا، حتى للبيع).
-- حزم: `Isometric Miniature`, `Isometric Blocks`, `UI Pack`, `RPG Urban Pack`.
-- كفاية تعمل بيه **كل الـ MVP**.
+- حزم مستخدمة: `Mini Shop`, `Mini Characters`, `City Kit (Commercial + Roads)`, `Car Kit`, `Nature Kit`, `UI Pack`.
+- **كل الـ MVP مبني بيها** + نسيج Canvas + لافتات عربية.
 - ⏱️ يوم واحد وانت شغال بجرافيكس مقبول.
 
 ### المسار B — AI محلي (الشكل النهائي)
 ```
 Blender Blockout (مكعبات بس)
      ↓  render depth/canny
-ComfyUI + SDXL + ControlNet (depth) + Isometric LoRA
+ComfyUI + SDXL + ControlNet (depth)
      ↓  rembg (شيل الخلفية)
-سبرايت PNG → Atlas → Phaser
+سبرايت / Texture / GLB → Three.js
 ```
 **ليه كده؟** لأن الـ AI لوحده بيطلع **غير متسق** (كل صورة شكل). الحل: **البلوك أوت** من Blender بيحدد الشكل، والـ AI بيحط الخامة والستايل. النتيجة **ثابتة 100%**.
 
@@ -531,7 +553,6 @@ ComfyUI + SDXL + ControlNet (depth) + Isometric LoRA
 | الإعداد | القيمة |
 |---|---|
 | Checkpoint | SDXL base 1.0 أو **Flux.1-schnell** |
-| LoRA | "isometric game asset" (Civitai) |
 | ControlNet | `controlnet-depth-sdxl` |
 | Steps | 28 |
 | CFG | 6.5 |
@@ -539,9 +560,9 @@ ComfyUI + SDXL + ControlNet (depth) + Isometric LoRA
 | الحجم | 1024×1024 ثم تصغير لـ 512 |
 | Seed | **ثابت** لكل مبنى |
 
-### المسار C — 3D حقيقي (بعد الإطلاق)
-Blender + **KayKit / Quaternius / Poly Pizza** (CC0) → glTF → **Three.js** أو **Godot**.
-ده ضعف الشغل. **متعملهوش في الـ MVP.**
+### المسار C — 3D حقيقي (اللي مستخدمينه دلوقتي!) ✅
+**Three.js + Kenney / KayKit / Quaternius / Poly Pizza** (CC0) → GLB/glTF. **اللعبة دي 3D.**
+(لو عايز تنقلها لمحرك لعبة أقوى بعدين: **Godot** أو **PlayCanvas**.)
 
 ### جدول الأدوات المجانية
 | المهمة | الأداة | الترخيص |
@@ -570,8 +591,8 @@ Blender + **KayKit / Quaternius / Poly Pizza** (CC0) → glTF → **Three.js** �
 | تحميل بطيء | Lazy load: الشارع الأول، الداخل عند الدخول |
 | حجم الصور | WebP + atlas ≤ 2048×2048 |
 | حسابات كتير | Colyseus patch rate **20Hz**، والحركة interpolation |
-| رسم كتير | Culling: متعملش render للي برا الكاميرا |
-| JS كبير | Code splitting، متحملش Phaser كله لو مش محتاج |
+| رسم كتير | Frustum culling + shadow maps صغيرة + merged geometry + meshopt |
+| JS كبير | Code splitting، tree-shaking، lazy-load المحل + الشخصيات |
 
 **الهدف:** أول تحميل < 3MB، 60fps على موبايل متوسط.
 
@@ -598,7 +619,7 @@ Blender + **KayKit / Quaternius / Poly Pizza** (CC0) → glTF → **Three.js** �
 
 | الأسبوع | الهدف | المخرج الملموس |
 |---|---|---|
-| **1** | الأساس | Monorepo + Phaser أيزومترك شغال + أصول Kenney |
+| **1** | الأساس | Monorepo + Three.js شارع+محل شغال + أصول Kenney + شخصيات animated |
 | **2** | الشبكة | Colyseus + كود دعوة + تشوف صاحبك بيتحرك |
 | **3** | الأرض | استئجار قطعة + حفظ في Postgres + إيجار يومي |
 | **4** | المحل | الداخل + الشيفت + ميني-جيم الكاشير |
@@ -610,13 +631,11 @@ Blender + **KayKit / Quaternius / Poly Pizza** (CC0) → glTF → **Three.js** �
 ### تفصيل الأسبوع 1 (يوم بيوم)
 | اليوم | المهمة |
 |---|---|
-| 1 | `pnpm init` + workspaces + Vite + Phaser |
-| 2 | `iso.ts` + شبكة أيزومترك على الشاشة |
-| 3 | كاميرا: سحب + زوم + حدود |
-| 4 | تحميل أصول Kenney + أول مبنى |
-| 5 | `district.json` + تحويله لبلوتات على الشاشة |
-| 6 | اختيار بلوت + Panel HTML |
-| 7 | Deploy على Cloudflare Pages |
+| 1 | `pnpm init` + workspaces + Vite + Three.js + Scene + Camera + Lights |
+| 2 | `StreetBuilder` + أول مبنى + أصول Kenney + Scale/Center |
+| 3 | الحركة WASD + `Shift` + الكاميرا smoothing + collision |
+| 4 | `district.json` + قطع أرض + Panel HTML |
+| 5 | التفاعل E + labels + minimap + help |
 
 ---
 
@@ -627,17 +646,20 @@ Blender + **KayKit / Quaternius / Poly Pizza** (CC0) → glTF → **Three.js** �
 ### P1 — إعداد المشروع
 ```
 You are a senior TypeScript game developer. Build a pnpm monorepo named
-"mashro3" with: apps/client (Phaser 3 + Vite + TS), apps/server (Colyseus + TS),
-packages/shared (iso math + types). Use strict TS. Client must render a 40x40
-isometric tile grid with 64x32 tiles, pan by drag, zoom by wheel.
+"mashro3" with: apps/client (Three.js + Vite + TS), apps/server (Colyseus + TS),
+packages/shared (types + economy + world data). Use strict TS. Client renders a
+3D district with WASD movement, smooth third-person camera, basic collisions,
+Kenney CC0 GLB assets, Arabic HTML UI overlay.
 Output every file with its full path. No explanations.
 ```
 
-### P2 — معادلات الأيزومترك
+### P2 — الكاميرا والحركة
 ```
-Write packages/shared/src/iso.ts with isoToScreen, screenToIso, depthOf for a
-2:1 isometric grid (64x32). Include a function worldToTile that handles camera
-offset and zoom. Add unit tests using node:test.
+In a Three.js scene, implement WASD + arrow movement relative to camera yaw,
+Shift sprint, smooth third-person over-the-shoulder camera with lerp, first-person
+toggle, pointer-lock + drag mouse look, pitch clamping, and simple AABB collision
+against obstacle rectangles. Add a named animated character (idle/walk/sprint
+from GLB AnimationMixer) that faces movement direction.
 ```
 
 ### P3 — غرفة Colyseus
@@ -666,9 +688,11 @@ Suggest fixes with code.
 
 ### P6 — تحسين الأداء
 ```
-My Phaser scene renders 1600 isometric tiles with Graphics. It drops to 30fps on
-mobile. Refactor to use a pre-rendered texture or TileSprite chunking, add
-culling by camera bounds, and keep 60fps. Show before/after.
+My Three.js scene renders hundreds of meshes + skinned characters and drops to
+30fps on mobile. Find what's rendered per frame, reduce draw calls (merge static
+geometry, reuse materials, shrink shadow maps, disable frustum-culled-off
+meshes, cap pixel ratio), batch updates, cache model clones, and keep 60fps.
+Show before/after renderer.info stats.
 ```
 
 ---
@@ -693,6 +717,60 @@ pnpm init
 git init
 ```
 
-1. حمّل **Kenney Isometric Miniature** — ابدأ بجرافيكس حقيقي في ساعة.
-2. اعمل `iso.ts` والملف اللي فوق — لازم تشوف الشبكة على الشاشة **النهاردة**.
+1. حمّل **Kenney Mini Shop** + **Mini Characters** + **City Kit** — ابدأ بجرافيكس حقيقي في ساعة.
+2. ابدأ `World3D` + `StreetBuilder` + scene + camera + lights — لازم تشوف الشارع على الشاشة **النهاردة**.
 3. اعمل `district.json` فيه 8 بلوتات بس — دي أول نسخة من الحي.
+
+---
+
+## 17) مراجعة التغييرات (Change Review) — جلسة المراجعة والإصلاحات
+
+> الملفات المعدّلة والمضافة في الجلسة دي، ولماذا. كل تعديل تم التحقق منه بـ `pnpm typecheck` + `pnpm test` + تشغيل اللعبة.
+
+### إصلاحات حرجة
+1. **`apps/client/src/engine/modelLoader.ts` (إعادة كتابة)**
+   - **الشخصيات كانت غير ظاهرة!** السبب: `scene.clone(true)` **ما يستنسخش الـ Skeleton** في الـ `SkinnedMesh`. الحل: `SkeletonUtils.clone()`.
+   - **نموذج الشخصية كان غارقاً في الأرض / حجمه غلط.** الحل: `fitToHeight()` يطبّع: feet `y=0`, مركز `x/z=0`, الارتفاع `1.72m`، تعويض `box.min` بعد التصحيح.
+   - **حركة مشي غير حقيقية (نطة رأس + roll).** الحل: `CharacterRig` + `AnimationMixer` حقيقي يشغّل `idle/walk/sprint`، `playLocomotion(speed)`. `walkPhase` اليدوي أُزيل.
+   - `spawnInto()` بقي للأصول الثابتة؛ `spawnCharacter()` للشخصيات animated. نماذج مخزنة cached. `MeshoptDecoder`.
+   - سابقًا كان `loaded.scale.setScalar(1.5)` / `scale:1.5` / `scale:1.45` / `fitHeight:1.5` — الكل اتشال واستُبدل بـ `fitHeight:1.72` / `height:1.72`.
+2. **`apps/client/src/engine/World3D.ts`**
+   - **ميني ماب + خريطة كبيرة**: `HudState` streaming من render loop + `getHudState()`, `getMapRects()`. **«أنت» billboard** فوق شخصية اللاعب + **حلقة بلون الدور** + **smooth ring**. **اسم فوق كل لاعب شبكة** + **شخصيات NPC مسماة**.
+   - **الشخصيات البعيدة**: أصبحت `CharacterRig` animated + تحرك + اتجاه + name tag + `playLocomotion`. أنيميشن idle/walk/sprint للشخصية + customers + walkers + remotes.
+   - **تحكم واضح**: **Shift sprint** (كان معروضاً ولم يكن موجوداً!)، speed scaling، `isMoving`, `isRunning`. `forward/right` بالـ `yaw`. `playerFacingYaw`.
+   - **الكاميرا**: third-person smooth `lerp`, `k = 1 - e^(-dt*16)`, pitch clamp `[-0.85,0.28]`, shoulder, `lookAt`. `camInitialized`, `immediate` reset on `setMode/focusCheckout/focusShelves`. `streetCamDist 3.2..12`, `shopCamDist 2.6..6`. `updateCameraTransform(dt)` يتغذى من render loop. `fov`, `pitch`, `yaw`. Pointer lock + drag + wheel + `mousemove` no longer hard `updateCameraTransform` per event (render loop handles it).
+   - **الحركة الحقيقية**: `playerModelHolder` bob/roll المزيف أُزيل؛ الـ mixer يتحرك. **Spawn** `z=-4`, `playerFacingYaw=π`, `yaw=0`, `pitch=-0.22`. Shop spawn. `setHoldingBox`.
+   - **Scene traversal**: `scene.traverse(o => rig.update(dt))`.
+3. **`apps/client/src/engine/StreetBuilder.ts`**
+   - `makeLabelSprite` **markers 3D عربية**: «للإيجار — اضغط», «محلك — ادخل», «منافسك», «زور»; **«🏠 محلك — ادخل»** + entrance marker محدّد؛ لوحات + شوارع + نور المحلات المفتوحة. **السيارات** تتحرك على الطريق + `city-kit` + `car-kit`.
+   - **محلات الجيران** `syncPlots` + فاضي/مؤجر/منافس + names + rent signs + `myGroupId`. قطع فاضية للإيجار + حدود.
+   - **`getMapRects()`**: مستطيلات المحل الرئيسي + القطع للخريطة. **علامة المدخل**.
+   - **Street collision TODO**: التحقق من اصطدام مباني الجيران متاح للتطوير (الآن المحل الرئيسي فقط).
+4. **`apps/client/src/engine/SupermarketBuilder.ts`**
+   - شخصيات customers `CharacterRig` + name tag + `VIP زبون` + animation + اتجاه. سيناريو **customer queue + checkout** + `syncCounterBelt` + scan. 
+   - Shelves/fridge/spills/power outage/chaos events + delivery boxes + camera + register screen تبقى.
+   - **fallback Fallback** للشخصيات: `models.spawnCharacter` returns null → tag still. (و fallback capsule في اللاعب.)
+5. **`apps/client/src/ui/panel.ts`**
+   - **مساعدة F1 + زر «❔ مساعدة»** `renderHelpModal`: الحركة، Shift، الكاميرا، E/F، H، Tab، F1، الأشخاصيات، المحل، الخريطة، **من يكتب «أنت» والأسماء والألوان**. `Esc` close. 
+   - الشعار + فحوى الدعوة + الأدوار + الكو-أوب سليم. `renderShopPanel` + `renderStreetPanel`. **الشاشة القديمة `.controls-hint` شيل** لصالح **كيكاب + hover + help**.
+6. **`apps/client/src/ui/HudLayer.ts` (جديد)**
+   - `HudLayer`: **Minimap** + **Big map** (`Tab`) + legend + keycap bar + crosshair + player arrow + others + NPCs + shop + rent + rival + owned + map rects + bounds. `paint()`, `roundRect`. `C` colors.
+   - **Mini place** text. FPS crosshair `body.fps-mode`.
+7. **`apps/client/src/styles/theme.css`**
+   - `#hud3d`, `#mini-wrap`, `.keycap-row`, `.kc`, `.bigmap`, `.bigmap-card`, `.bigmap-legend`, `.xhair`, `.help-*`, `.hover-prompt` tuning. `.controls-hint`. RTL + Cairo/Tajawal.
+8. **`apps/client/src/main.ts`**
+   - ربط `HudLayer` + `hud.setPlots(...)` + `hud.setVisible(joined)` + `onHud`. `cachedPlots`. `window.__world` dev hook.
+9. **`apps/client/src/engine/textures.ts`**
+   - `makeLabelSprite(text, bg, fg, width)` — Sprite always-face-camera Arabic label + rounded rect + border.
+10. **`apps/client/src/engine/StreetBuilder.ts` / `World3D.ts` NPC placement** — تحويل walkers + shop + remote NPCs للموديلات animated الصحيحة + `fitHeight`.
+
+### التحقق (Verification)
+- `pnpm typecheck`: shared + client + server **Done**.
+- `pnpm test`: shared (12) + server (2) + client tsc **pass**.
+- Browser checks: اللوبي + الدخول + shop + street + HMR. **تأكيد الشخصية مرسومة** عن طريق `renderer.info.render.calls` + **pixel readback** (رأس/شعر/هدوم/سراويل) + **عظام `leg-left` تتحرك** + idle→walk. **Minimap/Bigmap** + keycaps + help. **Screen projections** `screenHead/screenFeet/screenLabel`.
+- Console errors: **none**.
+- تعذر عرض السكرين شوت للعين البشرية في هذه البيئة؛ التحقق اتم بإحداثيات ورسومات + DOM + pixel checks.
+
+### مصادر مفتوحة
+- **Three.js** (MIT), **Kenney** CC0 packs, **Colyseus** (MIT), **Vite** (MIT), **TypeScript** (Apache-2.0).
+- مرجع الفكرة/الأسلوب: **Supermarket Simulator** + open-source co-op sims (مراجع في `OPEN_SOURCE_REFS.md`, `FREE_AI_STACK.md`) — مش كود مسروق.

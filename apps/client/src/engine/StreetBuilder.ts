@@ -5,9 +5,19 @@ import {
   makeAsphaltTexture,
   makeBrickFacadeTexture,
   makeCardboardTexture,
+  makeLabelSprite,
   makeSidewalkTexture,
   makeSignTexture,
 } from "./textures";
+
+export interface MapRect {
+  id: string;
+  x: number;
+  z: number;
+  w: number;
+  d: number;
+  kind: "hero" | "plot";
+}
 
 export interface PlotMeshEntry {
   plotId: string;
@@ -254,6 +264,11 @@ export class StreetBuilder {
     heroGroup.add(doorTrigger);
     this.interactables.push(doorTrigger);
 
+    // Big readable billboard: "this is YOUR shop, walk in"
+    const heroMarker = makeLabelSprite("🏠 محلك — ادخل", "#C4623F", "#FFF6DF", 5.2);
+    heroMarker.position.set(0, 6.6, -5.9);
+    heroGroup.add(heroMarker);
+
     // Outdoor delivery drop pad highlight
     const dropPad = new THREE.Mesh(
       new THREE.PlaneGeometry(3.4, 2.2),
@@ -358,6 +373,17 @@ export class StreetBuilder {
       );
       sign.position.set(0, 5.2, 4.4);
       grp.add(sign);
+
+      // Floating call-to-action so the street reads like a playable map,
+      // not like a static model viewer.
+      const marker = makeLabelSprite(
+        isEmpty ? "للإيجار — اضغط" : p.isRival ? "😈 منافسك" : "🏪 زيارة — اضغط",
+        isEmpty ? "#E8B04B" : p.isRival ? "#8C1D18" : "#1F4B4F",
+        isEmpty ? "#3B2A06" : "#FFF6DF",
+        4.4,
+      );
+      marker.position.set(0, 7.3, 4.4);
+      grp.add(marker);
 
       // Clickable bounding hit-box
       const hit = new THREE.Mesh(
@@ -480,5 +506,20 @@ export class StreetBuilder {
     if (this.fountainWater) {
       this.fountainWater.position.y = 0.56 + Math.sin(elapsed * 3) * 0.03;
     }
+  }
+
+  /** Static 2D footprint of the district, used by the minimap. */
+  public getMapRects(): MapRect[] {
+    return [
+      { id: "hero", x: 0, z: -12.2, w: 14.8, d: 12.4, kind: "hero" },
+      ...this.buildingSlots.map((s) => ({
+        id: s.plotId,
+        x: s.x,
+        z: s.z,
+        w: 10.5,
+        d: 9.5,
+        kind: "plot" as const,
+      })),
+    ];
   }
 }

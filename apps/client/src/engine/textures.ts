@@ -152,6 +152,53 @@ export function makeRegisterScreenTexture(lines: string[]): THREE.CanvasTexture 
   return tex;
 }
 
+/**
+ * Floating billboard used for readable 3D labels: "أنت", "للإيجار", "محلك".
+ * Sprites always face the camera, so these stay readable from any angle.
+ */
+export function makeLabelSprite(
+  textAr: string,
+  bgHex = "#1F4B4F",
+  fgHex = "#E8B04B",
+  width = 3.4,
+): THREE.Sprite {
+  const [c, ctx] = createCanvas(256, 96);
+  ctx.fillStyle = bgHex;
+  const r = 26;
+  ctx.beginPath();
+  ctx.moveTo(6 + r, 8);
+  ctx.lineTo(250 - r, 8);
+  ctx.quadraticCurveTo(250, 8, 250, 8 + r);
+  ctx.lineTo(250, 88 - r);
+  ctx.quadraticCurveTo(250, 88, 250 - r, 88);
+  ctx.lineTo(6 + r, 88);
+  ctx.quadraticCurveTo(6, 88, 6, 88 - r);
+  ctx.lineTo(6, 8 + r);
+  ctx.quadraticCurveTo(6, 8, 6 + r, 8);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.strokeStyle = fgHex;
+  ctx.lineWidth = 5;
+  ctx.stroke();
+
+  ctx.fillStyle = fgHex;
+  ctx.font = "800 40px Cairo, Tajawal, sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(textAr, 128, 50);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+
+  const sprite = new THREE.Sprite(
+    new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false }),
+  );
+  sprite.scale.set(width, width * (96 / 256), 1);
+  sprite.renderOrder = 20;
+  return sprite;
+}
+
 export function makeCardboardTexture(): THREE.CanvasTexture {
   const [c, ctx] = createCanvas(128, 128);
   ctx.fillStyle = "#b88958";

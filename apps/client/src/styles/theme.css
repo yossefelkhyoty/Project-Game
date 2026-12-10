@@ -510,6 +510,40 @@ body,
   white-space: nowrap;
 }
 
+.help-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 5px 8px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.help-row:nth-child(odd) {
+  background: rgba(31, 75, 79, 0.05);
+}
+
+.help-row kbd {
+  flex-shrink: 0;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 900;
+  padding: 2px 8px;
+  border-radius: 7px;
+  background: var(--teal);
+  color: var(--cream);
+  border: 1px solid rgba(31, 75, 79, 0.2);
+  white-space: nowrap;
+  min-width: 68px;
+  text-align: center;
+}
+
+.help-modal {
+  max-height: 84vh;
+  overflow-y: auto;
+}
+
 .controls-hint {
   position: fixed;
   bottom: 12px;
@@ -524,5 +558,209 @@ body,
   border: 1px solid rgba(31, 75, 79, 0.14);
   pointer-events: none;
   z-index: 12;
+}
+
+.hover-prompt {
+  bottom: 62px;
+}
+
+/* ---------- 3D HUD layer: minimap, keycaps, big map ---------- */
+#hud3d {
+  position: fixed;
+  inset: 0;
+  z-index: 11;
+  pointer-events: none;
+}
+
+#hud3d.hidden {
+  display: none;
+}
+
+#hud3d .xhair {
+  display: none;
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 14px;
+  height: 14px;
+  margin: -7px 0 0 -7px;
+}
+
+#hud3d .xhair::before,
+#hud3d .xhair::after {
+  content: "";
+  position: absolute;
+  background: rgba(255, 255, 255, 0.85);
+  box-shadow: 0 0 4px rgba(0, 0, 0, 0.6);
+}
+
+#hud3d .xhair::before {
+  left: 50%;
+  top: 0;
+  width: 2px;
+  height: 100%;
+  margin-left: -1px;
+}
+
+#hud3d .xhair::after {
+  top: 50%;
+  left: 0;
+  height: 2px;
+  width: 100%;
+  margin-top: -1px;
+}
+
+body.fps-mode #hud3d .xhair {
+  display: block;
+}
+
+#mini-wrap {
+  position: absolute;
+  top: 86px;
+  left: 16px;
+  padding: 9px 10px 10px;
+  width: 240px;
+  border-radius: 16px;
+  background: rgba(18, 41, 43, 0.86);
+  border: 1.5px solid rgba(232, 176, 75, 0.35);
+}
+
+.mini-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--cream);
+  font-size: 11.5px;
+  font-weight: 800;
+  margin-bottom: 6px;
+}
+
+.mini-head span:nth-child(2) {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mini-head kbd,
+.keycap-row kbd,
+.keycap-row b {
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 900;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgba(242, 228, 203, 0.16);
+  border: 1px solid rgba(242, 228, 203, 0.28);
+  color: var(--cream);
+}
+
+#mini-canvas {
+  width: 100%;
+  height: auto;
+  display: block;
+  border-radius: 10px;
+}
+
+.keycap-row {
+  position: absolute;
+  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.keycap-row .kc {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: rgba(18, 41, 43, 0.82);
+  color: var(--cream);
+  border: 1px solid rgba(242, 228, 203, 0.18);
+  border-radius: 999px;
+  padding: 5px 10px;
+  font-size: 11px;
+  font-weight: 800;
+  backdrop-filter: blur(4px);
+}
+
+.bigmap {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: rgba(15, 32, 34, 0.72);
+  backdrop-filter: blur(6px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: auto;
+}
+
+.bigmap.hidden {
+  display: none;
+}
+
+.bigmap-card {
+  background: rgba(18, 41, 43, 0.96);
+  border: 2px solid rgba(232, 176, 75, 0.4);
+  border-radius: 22px;
+  padding: 16px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+  max-width: 92vw;
+}
+
+.bigmap-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 20px;
+  color: var(--cream);
+  font-weight: 900;
+  font-size: 17px;
+  margin-bottom: 10px;
+}
+
+#bigmap-canvas {
+  width: min(880px, 86vw);
+  height: auto;
+  display: block;
+  border-radius: 14px;
+}
+
+.bigmap-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin-top: 10px;
+  color: var(--cream);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.bigmap-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.bigmap-legend i {
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  display: inline-block;
+}
+
+@media (max-width: 900px) {
+  #mini-wrap {
+    width: 170px;
+    top: 74px;
+  }
+  .keycap-row {
+    display: none;
+  }
 }
 

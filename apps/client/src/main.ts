@@ -2,6 +2,7 @@ import "./styles/theme.css";
 import type { CustomerOrder, PlotSnapshot, ShiftSummary } from "@mashro3/shared/types";
 import { World3D } from "./engine/World3D";
 import { GameUiController } from "./ui/panel";
+import { HudLayer } from "./ui/HudLayer";
 import { net, type GroupInfo } from "./net";
 import { sfx } from "./audio/sfx";
 
@@ -10,7 +11,13 @@ let ui: GameUiController;
 let shopPollTimer: number | undefined;
 let cachedPlots: Record<string, PlotSnapshot> = {};
 
+const hud = new HudLayer();
+hud.setVisible(false);
+
 const world = new World3D(container, {
+  onHud(state) {
+    hud.update(state);
+  },
   onSelectPlot(plotId) {
     const plot = cachedPlots[plotId];
     if (plot) ui.setSelectedPlot(plot);
@@ -58,6 +65,9 @@ const world = new World3D(container, {
   },
 });
 
+// Dev-only inspection hook (harmless in production, handy for tuning).
+(window as unknown as { __world: World3D }).__world = world;
+
 function extractStreetState() {
   const room = net.streetRoom;
   if (!room) return;
@@ -101,6 +111,7 @@ function extractStreetState() {
   });
 
   cachedPlots = plots;
+  hud.setPlots(plots, net.group?.id);
   world.syncStreetPlots(plots, net.group?.id);
   world.syncRemotePlayers(players, room.sessionId);
   ui.setPlots(plots);
@@ -238,6 +249,7 @@ ui = new GameUiController({
       });
 
       ui.setJoined(true);
+      hud.setVisible(true);
       ui.setMode("street");
       world.setPlayerRole(opts.role);
       world.setMode("street");

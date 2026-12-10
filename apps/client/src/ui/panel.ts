@@ -47,6 +47,7 @@ export class GameUiController {
   private joined = false;
   private mode: "street" | "shop" = "street";
   private panelCollapsed = false;
+  private helpOpen = false;
   private activeTab: RoleId = "manager";
   private selectedPlot: PlotSnapshot | null = null;
   private plots: Record<string, PlotSnapshot> = {};
@@ -91,6 +92,15 @@ export class GameUiController {
       if (document.activeElement?.tagName === "INPUT" || document.activeElement?.tagName === "SELECT") return;
       if (e.code === "KeyH" && this.joined) {
         this.panelCollapsed = !this.panelCollapsed;
+        this.render();
+      }
+      if (e.code === "F1" && this.joined) {
+        e.preventDefault();
+        this.helpOpen = !this.helpOpen;
+        this.render();
+      }
+      if (e.code === "Escape" && this.helpOpen) {
+        this.helpOpen = false;
         this.render();
       }
     });
@@ -222,6 +232,7 @@ export class GameUiController {
           <button class="clay-btn btn-ghost" id="btn-toggle-cam" title="تبديل المنظور (V)">📷 منظور</button>
           <button class="clay-btn btn-ghost" id="btn-toggle-panel" title="إخفاء/إظهار القائمة (H)">${this.panelCollapsed ? "📋 القائمة" : "👁️ إخفاء"}</button>
           <button class="clay-btn btn-ghost" id="btn-mute" title="الصوت">${sfx.muted ? "🔇" : "🔊"}</button>
+          <button class="clay-btn btn-ghost" id="btn-help" title="مساعدة (F1)">❔ مساعدة</button>
         </div>
       </div>
 
@@ -237,16 +248,8 @@ export class GameUiController {
         </div>
       </div>
 
-      <div class="crosshair"></div>
-      <div class="controls-hint">
-        ${
-          this.mode === "shop"
-            ? "WASD للمشي بالشخصية · V تبديل المنظور · E تفاعل مع القريب · F إتمام الكاشير"
-            : "WASD للمشي في الشارع · ادخل من الباب الزجاجي للسوبر ماركت 🚪 · V تبديل المنظور · H إخفاء القائمة"
-        }
-      </div>
-
       ${this.shiftSummary ? this.renderShiftSummaryModal(this.shiftSummary) : ""}
+      ${this.helpOpen ? this.renderHelpModal() : ""}
     `;
 
     this.bindEvents(myOwnedPlot);
@@ -734,6 +737,55 @@ export class GameUiController {
     `;
   }
 
+  private renderHelpModal(): string {
+    const shopRows =
+      this.mode === "shop"
+        ? `
+          <div class="help-row"><kbd>E</kbd><span>التفاعل مع الأقرب: الرفوف، الكاشير، الأضواء، البقع، الصناديق...</span></div>
+          <div class="help-row"><kbd>F</kbd><span>إتمام الكاشير للزبون الجالس دلوقتي</span></div>
+          <div class="help-row"><kbd>كاشير</kbd><span>وصّل طلب الزبون للكاشير وامسح/اضغط عشان تدفع</span></div>
+          <div class="help-row"><kbd>خروج</kbd><span>امشِ لباب المحل الأمامي للخروج للشارع</span></div>
+        `
+        : `
+          <div class="help-row"><kbd>E</kbd><span>التفاعل: ادخل محلك، اختار قطعة للإيجار، زور جيرانك، خذ صناديق...</span></div>
+          <div class="help-row"><kbd>باب المحل</kbd><span>امشِ لباب السوبر ماركت (الأمامي) — أو الزر «ادخل السوبر ماركت»</span></div>
+          <div class="help-row"><kbd>الخريطة</kbd><span>المحلات الفاضية للإيجار، محلك الذهبي، محلات جيرانك، أنت وزمايلك</span></div>
+        `;
+
+    return `
+      <div class="modal-backdrop" id="help-backdrop">
+        <div class="clay-card help-modal" style="max-width:560px; width:100%;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+            <h2 style="font-weight:900; color:var(--teal);">❔ دليل التحكم</h2>
+            <button class="clay-btn btn-ghost" id="btn-help-close">إغلاق ✕</button>
+          </div>
+
+          <h4 style="color:var(--terracotta); margin:6px 0 6px;">🚶 الحركة والكاميرا</h4>
+          <div class="help-row"><kbd>W A S D</kbd><span>مشي · أو مفاتيح الأسهم</span></div>
+          <div class="help-row"><kbd>Shift</kbd><span>جري</span></div>
+          <div class="help-row"><kbd>سحب بالماوس</kbd><span>تدوير الكاميرا حواليك</span></div>
+          <div class="help-row"><kbd>عجلة الماوس</kbd><span>قرّب / البعد</span></div>
+          <div class="help-row"><kbd>V</kbd><span>تبديل منظور أول شخص / شخص ثالث</span></div>
+          <div class="help-row"><kbd>مؤشر الماوس</kbd><span>ركّز بالسحب؛ أو كليك يمين على الأشياء</span></div>
+
+          <h4 style="color:var(--terracotta); margin:12px 0 6px;">💬 التفاعل والواجهة</h4>
+          ${shopRows}
+          <div class="help-row"><kbd>H</kbd><span>إخفاء / إظهار القائمة الجانبية</span></div>
+          <div class="help-row"><kbd>Tab</kbd><span>خريطة حي المشاريع الكاملة</span></div>
+          <div class="help-row"><kbd>F1</kbd><span>هذه المساعدة · Esc للإغلاق</span></div>
+
+          <h4 style="color:var(--terracotta); margin:12px 0 6px;">👤 ماذا تعرف؟</h4>
+          <p style="font-size:12.5px; color:var(--muted); line-height:1.7;">
+            شخصيتك مكتوب عليها <b>«أنت»</b> وحلقة بلون دورك، واسمك ظاهر فوق رؤوس اللاعبين التانيين.
+            <b>محلك</b> الذهبي في الشارع، و<b>القطع الفاضية</b> المكتوب عليها «للإيجار» مقصورة،
+            والمحلات الخضرا/الحمرا دي محلات الجيران. الهيدر العلوي فيه كاشك وسمعتك ودورك،
+            واللوحة الجانبية فيها أدوات دورك.
+          </p>
+        </div>
+      </div>
+    `;
+  }
+
   private renderShiftSummaryModal(s: ShiftSummary): string {
     const netColor = s.netProfit >= 0 ? "#2f7a68" : "#b53d2a";
     return `
@@ -764,6 +816,21 @@ export class GameUiController {
   }
 
   private bindEvents(myOwnedPlot?: PlotSnapshot) {
+    document.getElementById("btn-help")?.addEventListener("click", () => {
+      this.helpOpen = !this.helpOpen;
+      sfx.playPop();
+      this.render();
+    });
+    document.getElementById("btn-help-close")?.addEventListener("click", () => {
+      this.helpOpen = false;
+      this.render();
+    });
+    document.getElementById("help-backdrop")?.addEventListener("click", (ev) => {
+      if (ev.target === ev.currentTarget) {
+        this.helpOpen = false;
+        this.render();
+      }
+    });
     document.getElementById("btn-copy-code")?.addEventListener("click", () => {
       const code = this.group?.inviteCode || "MASH33";
       navigator.clipboard?.writeText(code).catch(() => {});

@@ -1,10 +1,11 @@
 import * as THREE from "three";
 import type { CustomerOrder } from "@mashro3/shared/types";
-import { models } from "./modelLoader";
+import { models, type CharacterRig } from "./modelLoader";
 import {
   makeRegisterScreenTexture,
   makeSignTexture,
   makeSupermarketFloorTexture,
+  makeLabelSprite,
 } from "./textures";
 
 interface Customer3D {
@@ -12,6 +13,7 @@ interface Customer3D {
   group: THREE.Group;
   targetPos: THREE.Vector3;
   isVip: boolean;
+  rig?: CharacterRig;
 }
 
 export interface CounterScanItem {
@@ -392,7 +394,10 @@ export class SupermarketBuilder {
         const grp = new THREE.Group();
         grp.position.set(0, 0.02, -6.2); // Enter right from the street glass door!
         const file = charFiles[idx % charFiles.length];
-        models.spawnInto(grp, file, { scale: 1.55, rotY: Math.PI });
+        const created: Customer3D = { orderId: order.id, group: grp, targetPos, isVip: Boolean(order.isVip) };
+        models.spawnCharacter(grp, file, { height: 1.7, rotY: Math.PI }).then((rig) => {
+          if (rig && this.customerVisuals.get(order.id) === created) created.rig = rig;
+        });
 
         // Overhead status ring
         const halo = new THREE.Mesh(
@@ -406,8 +411,12 @@ export class SupermarketBuilder {
         halo.position.y = 1.9;
         grp.add(halo);
 
+        const tag = makeLabelSprite(order.isVip ? "VIP زبون" : "زبون", "#1F4B4F", "#FFF6DF", 1.3);
+        tag.position.set(0, 2.22, 0);
+        grp.add(tag);
+
         this.customersGroup.add(grp);
-        vis = { orderId: order.id, group: grp, targetPos, isVip: Boolean(order.isVip) };
+        vis = created;
         this.customerVisuals.set(order.id, vis);
       }
       vis.targetPos.copy(targetPos);
@@ -512,8 +521,19 @@ export class SupermarketBuilder {
     // Customer queue smooth walk
     const lerp = Math.min(1, dt * 3.5);
     for (const c of this.customerVisuals.values()) {
+      const before = c.group.position.clone();
       c.group.position.lerp(c.targetPos, lerp);
-      c.group.position.y = 0.02 + Math.abs(Math.sin(elapsed * 4)) * 0.03;
+      c.group.position.y = 0.02;
+      const moved = dt > 0 ? before.distanceTo(c.group.position) / dt : 0;
+
+      if (c.rig) {
+        c.rig.playLocomotion(Math.min(moved, 4), 4.4);
+        // Face the checkout queue destination while walking
+        const dir = c.targetPos.clone().sub(c.group.position);
+        if (dir.lengthSq() > 0.004) {
+          c.group.rotation.y = Math.atan2(dir.x, dir.z);
+        }
+      }
     }
 
     // Laser beam fade
