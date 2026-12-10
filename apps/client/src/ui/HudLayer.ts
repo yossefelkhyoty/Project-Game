@@ -8,18 +8,27 @@ interface Rect2D {
   d: number;
 }
 
-const STREET_BOUNDS = { minX: -36, maxX: 36, minZ: -22, maxZ: 24 };
+const STREET_BOUNDS = { minX: -43, maxX: 43, minZ: -25, maxZ: 51 };
 const SHOP_BOUNDS = { minX: -7.6, maxX: 7.6, minZ: -18.6, maxZ: -5.4 };
 
-/** Mirrors StreetBuilder.buildingSlots so the minimap matches the 3D world. */
+/** Mirrors StreetBuilder DISTRICT_SLOTS so the minimap matches the full 3x3 city. */
 const STREET_SLOTS: Array<Rect2D & { plotId: string }> = [
-  { plotId: "p_002", x: -16, z: -11, w: 10.5, d: 9.5 },
-  { plotId: "p_001", x: 16, z: -11, w: 10.5, d: 9.5 },
-  { plotId: "p_004", x: 27, z: -11, w: 10.5, d: 9.5 },
-  { plotId: "p_003", x: 0, z: 12.5, w: 10.5, d: 9.5 },
-  { plotId: "p_005", x: -15, z: 12.5, w: 10.5, d: 9.5 },
-  { plotId: "p_007", x: 15, z: 12.5, w: 10.5, d: 9.5 },
-  { plotId: "p_008", x: 27, z: 12.5, w: 10.5, d: 9.5 },
+  { plotId: "p_002", x: -24.5, z: -8.5, w: 8.2, d: 7.2 },
+  { plotId: "p_001", x: 24.5, z: -8.5, w: 8.2, d: 7.2 },
+  { plotId: "p_015", x: 24.5, z: -17.5, w: 8.2, d: 7.2 },
+  { plotId: "p_005", x: -25.0, z: 9.2, w: 8.2, d: 7.2 },
+  { plotId: "p_013", x: -25.0, z: 18.2, w: 8.2, d: 7.2 },
+  { plotId: "p_014", x: -34.5, z: 13.5, w: 8.2, d: 7.2 },
+  { plotId: "p_003", x: 25.0, z: 9.2, w: 8.2, d: 7.2 },
+  { plotId: "p_004", x: 25.0, z: 18.2, w: 8.2, d: 7.2 },
+  { plotId: "p_016", x: 34.5, z: 13.5, w: 8.2, d: 7.2 },
+  { plotId: "p_009", x: -25.0, z: 35.2, w: 8.2, d: 7.2 },
+  { plotId: "p_010", x: -34.2, z: 35.2, w: 8.2, d: 7.2 },
+  { plotId: "p_006", x: -8.6, z: 35.2, w: 8.2, d: 7.2 },
+  { plotId: "p_007", x: 0.0, z: 35.2, w: 8.2, d: 7.2 },
+  { plotId: "p_011", x: 8.6, z: 35.2, w: 8.2, d: 7.2 },
+  { plotId: "p_008", x: 25.0, z: 35.2, w: 8.2, d: 7.2 },
+  { plotId: "p_012", x: 34.2, z: 35.2, w: 8.2, d: 7.2 },
 ];
 
 const SHOP_FIXTURES: Rect2D[] = [
@@ -78,8 +87,10 @@ export class HudLayer {
       <div class="keycap-row">
         <span class="kc"><b>W A S D</b> مشي</span>
         <span class="kc"><b>Shift</b> جري</span>
+        <span class="kc"><b>سحب / L</b> كاميرا ماوس</span>
         <span class="kc"><b>E</b> تفاعل</span>
-        <span class="kc"><b>V</b> كاميرا</span>
+        <span class="kc"><b>V</b> منظور</span>
+        <span class="kc"><b>I</b> نظرة الحي</span>
         <span class="kc"><b>Tab</b> خريطة</span>
         <span class="kc"><b>H</b> قائمة</span>
       </div>
@@ -175,24 +186,25 @@ export class HudLayer {
     };
 
     if (state.mode === "street") {
-      // Road + sidewalks
-      rect(0, 2, 72, 8, C.road);
-      ctx.fillStyle = "rgba(242,228,203,0.5)";
-      const dashY = tz(2);
-      for (let x = -34; x < 36; x += 6) {
-        ctx.fillRect(tx(x), dashY - 1, 3 * scale, Math.max(1.5, 0.3 * scale));
-      }
-      rect(0, -6, 72, 4, C.sidewalk);
-      rect(0, 10, 72, 4, C.sidewalk);
+      // Island base & 4 intersecting avenues (3x3 district grid)
+      rect(0, 13, 84, 74, C.sidewalk);
+      rect(0, 0.5, 81, 6.4, C.road);
+      rect(0, 26.5, 81, 6.4, C.road);
+      rect(-17.5, 13, 6.4, 71, C.road);
+      rect(17.5, 13, 6.4, 71, C.road);
 
-      // Fountain plaza
+      // Central Fountain Plaza at (0, 13.5)
+      rect(0, 13.5, 25.8, 17.2, "#465b58");
       ctx.beginPath();
-      ctx.arc(tx(-20), tz(-10), 3.4 * scale, 0, Math.PI * 2);
-      ctx.fillStyle = "rgba(86,185,200,0.55)";
+      ctx.arc(tx(0), tz(13.5), 4.1 * scale, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(86,185,200,0.68)";
       ctx.fill();
-      ctx.strokeStyle = "rgba(242,228,203,0.5)";
-      ctx.lineWidth = 1;
+      ctx.strokeStyle = "rgba(242,228,203,0.65)";
+      ctx.lineWidth = 1.5;
       ctx.stroke();
+
+      // Grand Emerald landmark
+      rect(33.2, -10.5, 11.4, 8.4, "#185c5e", C.heroEdge, 1.5);
 
       // Your shop
       rect(0, -12.2, 14.8, 12.4, C.hero, C.heroEdge, big ? 3 : 2);

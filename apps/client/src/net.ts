@@ -32,6 +32,21 @@ class NetworkClient {
   public playerName = "يوسف";
   public role: RoleId = "manager";
 
+  private async withRetry<T>(fn: () => Promise<T>, attempts = 3): Promise<T> {
+    let lastErr: unknown;
+    for (let i = 0; i < attempts; i++) {
+      try {
+        return await fn();
+      } catch (err) {
+        lastErr = err;
+        if (i < attempts - 1) {
+          await new Promise((r) => setTimeout(r, 450 * (i + 1)));
+        }
+      }
+    }
+    throw lastErr;
+  }
+
   async connectStreet(opts: {
     playerName: string;
     role: RoleId;
@@ -43,7 +58,7 @@ class NetworkClient {
     if (this.streetRoom) {
       await this.streetRoom.leave();
     }
-    this.streetRoom = await this.client.joinOrCreate("street", opts);
+    this.streetRoom = await this.withRetry(() => this.client.joinOrCreate("street", opts));
     return this.streetRoom;
   }
 
@@ -51,7 +66,14 @@ class NetworkClient {
     if (this.shopRoom) {
       await this.shopRoom.leave();
     }
-    this.shopRoom = await this.client.joinOrCreate("shop", { groupId, plotId });
+    this.shopRoom = await this.withRetry(() =>
+      this.client.joinOrCreate("shop", {
+        groupId,
+        plotId,
+        playerName: this.playerName,
+        role: this.role,
+      }),
+    );
     return this.shopRoom;
   }
 

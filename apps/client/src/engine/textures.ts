@@ -10,19 +10,19 @@ function createCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRendering
 
 export function makeAsphaltTexture(): THREE.CanvasTexture {
   const [c, ctx] = createCanvas(512, 512);
-  ctx.fillStyle = "#2b2f36";
+  ctx.fillStyle = "#484d56";
   ctx.fillRect(0, 0, 512, 512);
-  for (let i = 0; i < 6500; i++) {
+  for (let i = 0; i < 3200; i++) {
     const x = Math.random() * 512;
     const y = Math.random() * 512;
-    const v = 32 + Math.floor(Math.random() * 32);
-    ctx.fillStyle = `rgb(${v},${v + 2},${v + 5})`;
+    const v = 64 + Math.floor(Math.random() * 20);
+    ctx.fillStyle = `rgb(${v},${v + 3},${v + 8})`;
     ctx.fillRect(x, y, 2, 2);
   }
-  // Road lane dashes
-  ctx.fillStyle = "#e8e3d5";
+  // Subtle cream road lane dashes
+  ctx.fillStyle = "rgba(244, 236, 221, 0.72)";
   for (let y = 24; y < 512; y += 96) {
-    ctx.fillRect(250, y, 12, 48);
+    ctx.fillRect(251, y, 10, 44);
   }
   const tex = new THREE.CanvasTexture(c);
   tex.wrapS = THREE.RepeatWrapping;
@@ -54,25 +54,23 @@ export function makeSidewalkTexture(): THREE.CanvasTexture {
 
 export function makeSupermarketFloorTexture(): THREE.CanvasTexture {
   const [c, ctx] = createCanvas(512, 512);
-  ctx.fillStyle = "#d6d0c4";
-  ctx.fillRect(0, 0, 512, 512);
   const size = 64;
   for (let y = 0; y < 512; y += size) {
     for (let x = 0; x < 512; x += size) {
       const alt = ((x / size + y / size) % 2) === 0;
-      ctx.fillStyle = alt ? "#f3efe6" : "#e7e0d2";
-      ctx.fillRect(x + 2, y + 2, size - 4, size - 4);
-      // subtle marble speckle
-      ctx.fillStyle = "rgba(180,170,155,0.22)";
-      ctx.fillRect(x + 14, y + 18, 8, 3);
-      ctx.fillRect(x + 36, y + 40, 6, 2);
+      ctx.fillStyle = alt ? "#f6e7cf" : "#cd724b";
+      ctx.fillRect(x, y, size, size);
+      // Warm grout bevel
+      ctx.strokeStyle = "rgba(128, 62, 34, 0.14)";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(x + 1, y + 1, size - 2, size - 2);
     }
   }
   const tex = new THREE.CanvasTexture(c);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.repeat.set(5, 5);
+  tex.repeat.set(4.5, 4);
   return tex;
 }
 
@@ -211,6 +209,158 @@ export function makeCardboardTexture(): THREE.CanvasTexture {
   for (let x = 20; x < 54; x += 4) {
     ctx.fillRect(x, 20, 2, 18);
   }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+export function makeClayStuccoTexture(baseHex = "#f0d9bc"): THREE.CanvasTexture {
+  const [c, ctx] = createCanvas(256, 256);
+  ctx.fillStyle = baseHex;
+  ctx.fillRect(0, 0, 256, 256);
+  const col = new THREE.Color(baseHex);
+  const r = Math.round(col.r * 255);
+  const g = Math.round(col.g * 255);
+  const b = Math.round(col.b * 255);
+  for (let i = 0; i < 900; i++) {
+    const x = Math.random() * 256;
+    const y = Math.random() * 256;
+    const d = Math.floor(Math.random() * 14) - 7;
+    ctx.fillStyle = `rgba(${Math.min(255, Math.max(0, r + d))},${Math.min(255, Math.max(0, g + d))},${Math.min(255, Math.max(0, b + d))},0.35)`;
+    ctx.fillRect(x, y, 6 + Math.random() * 10, 4 + Math.random() * 8);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+export function makeWarmSidewalkTexture(): THREE.CanvasTexture {
+  const [c, ctx] = createCanvas(256, 256);
+  ctx.fillStyle = "#d9a98b";
+  ctx.fillRect(0, 0, 256, 256);
+  const tile = 32;
+  for (let y = 0; y < 256; y += tile) {
+    for (let x = 0; x < 256; x += tile) {
+      const d = Math.floor(Math.random() * 14) - 7;
+      ctx.fillStyle = `rgb(${232 + d}, ${194 + d}, ${166 + d})`;
+      ctx.fillRect(x + 1.5, y + 1.5, tile - 3, tile - 3);
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.repeat.set(10, 10);
+  return tex;
+}
+
+export function makeCobbleStreetTexture(): THREE.CanvasTexture {
+  const [c, ctx] = createCanvas(256, 256);
+  ctx.fillStyle = "#b58f70";
+  ctx.fillRect(0, 0, 256, 256);
+  const rows = 8;
+  const rowH = 256 / rows;
+  for (let r = 0; r < rows; r++) {
+    const offset = (r % 2) * 20;
+    let x = -offset;
+    while (x < 256) {
+      const w = 34 + Math.floor(Math.random() * 14);
+      const d = Math.floor(Math.random() * 20) - 10;
+      ctx.fillStyle = `rgb(${204 + d}, ${172 + d}, ${138 + d})`;
+      ctx.beginPath();
+      ctx.roundRect(x + 2, r * rowH + 2, w - 4, rowH - 4, 6);
+      ctx.fill();
+      x += w;
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.repeat.set(3, 8);
+  return tex;
+}
+
+export function makePlazaMosaicTexture(): THREE.CanvasTexture {
+  const [c, ctx] = createCanvas(512, 512);
+  ctx.fillStyle = "#ead2b5";
+  ctx.fillRect(0, 0, 512, 512);
+
+  // Subtle radial courtyard stone rings
+  const cx = 256;
+  const cy = 256;
+  const ringColors = ["#dfbe98", "#d1936f", "#f2dfc3", "#c97d5a"];
+  for (let r = 240; r >= 55; r -= 32) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fillStyle = ringColors[(r / 32) % ringColors.length | 0];
+    ctx.fill();
+    ctx.strokeStyle = "#b46c4c";
+    ctx.lineWidth = 3;
+    ctx.stroke();
+  }
+
+  // Geometric spoke inlays
+  ctx.strokeStyle = "rgba(180, 108, 76, 0.35)";
+  ctx.lineWidth = 4;
+  for (let i = 0; i < 16; i++) {
+    const a = (i / 16) * Math.PI * 2;
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(a) * 60, cy + Math.sin(a) * 60);
+    ctx.lineTo(cx + Math.cos(a) * 245, cy + Math.sin(a) * 245);
+    ctx.stroke();
+  }
+
+  // Corner warm tiles
+  ctx.strokeStyle = "rgba(165, 98, 68, 0.2)";
+  ctx.lineWidth = 2;
+  for (let i = 0; i < 512; i += 32) {
+    ctx.strokeRect(i, 0, 32, 32);
+    ctx.strokeRect(i, 480, 32, 32);
+    ctx.strokeRect(0, i, 32, 32);
+    ctx.strokeRect(480, i, 32, 32);
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+export function makeStripedAwningTexture(
+  stripeA = "#e56e52",
+  stripeB = "#fbf1df",
+  stripes = 8,
+): THREE.CanvasTexture {
+  const [c, ctx] = createCanvas(256, 128);
+  const w = 256 / stripes;
+  for (let i = 0; i < stripes; i++) {
+    ctx.fillStyle = i % 2 === 0 ? stripeA : stripeB;
+    ctx.fillRect(i * w, 0, w + 1, 128);
+  }
+  // Scallop shadow along bottom edge
+  ctx.fillStyle = "rgba(60, 28, 16, 0.16)";
+  ctx.fillRect(0, 114, 256, 14);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+export function makeNeonSignTexture(titleAr: string, accentHex = "#3df2ff"): THREE.CanvasTexture {
+  const [c, ctx] = createCanvas(512, 160);
+  ctx.fillStyle = "#191c2b";
+  ctx.fillRect(0, 0, 512, 160);
+  ctx.strokeStyle = accentHex;
+  ctx.lineWidth = 8;
+  ctx.strokeRect(10, 10, 492, 140);
+  ctx.shadowColor = accentHex;
+  ctx.shadowBlur = 18;
+  ctx.fillStyle = "#ffffff";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.font = "900 44px Cairo, Tajawal, sans-serif";
+  ctx.fillText(titleAr, 256, 82);
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;

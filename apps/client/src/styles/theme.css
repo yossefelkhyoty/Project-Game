@@ -764,3 +764,924 @@ body.fps-mode #hud3d .xhair {
   }
 }
 
+/* =========================================================
+   COZY CLAY & CARVED WOOD MAIN MENU (Image 2 Aesthetic)
+   ========================================================= */
+.menu-stage {
+  position: fixed;
+  inset: 0;
+  z-index: 45;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: radial-gradient(circle at 50% 42%, rgba(255, 232, 195, 0.08) 0%, rgba(74, 42, 20, 0.16) 100%);
+}
+
+.menu-stage.diorama-mode {
+  background: transparent;
+  justify-content: flex-end;
+  padding-bottom: 28px;
+}
+
+.menu-top-bar {
+  position: fixed;
+  top: 20px;
+  left: 22px;
+  right: 22px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  direction: ltr;
+  pointer-events: none;
+  z-index: 48;
+}
+
+.clay-pill-profile,
+.clay-square-btn {
+  pointer-events: auto;
+  border: none;
+  cursor: pointer;
+  background: linear-gradient(180deg, #fbf1df 0%, #eedcc0 100%);
+  color: #8f5c3a;
+  box-shadow:
+    0 6px 0 #c9aa82,
+    0 12px 24px rgba(58, 32, 14, 0.24),
+    inset 0 2px 1px rgba(255, 255, 255, 0.92);
+  transition: transform 0.14s ease, box-shadow 0.14s ease;
+  font-family: inherit;
+}
+
+.clay-pill-profile {
+  height: 56px;
+  min-width: 185px;
+  padding: 0 18px 0 14px;
+  border-radius: 20px;
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  direction: ltr;
+}
+
+.clay-pill-profile .profile-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  direction: rtl;
+  flex: 1;
+}
+
+.clay-pill-profile .profile-name {
+  font-size: 15px;
+  font-weight: 900;
+  color: #6a3d20;
+  line-height: 1.1;
+}
+
+.clay-pill-profile .profile-role {
+  font-size: 11px;
+  font-weight: 800;
+  color: #9e6b47;
+}
+
+.clay-square-group {
+  display: flex;
+  gap: 12px;
+}
+
+.clay-square-btn {
+  width: 56px;
+  height: 56px;
+  border-radius: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.clay-pill-profile:hover,
+.clay-square-btn:hover {
+  transform: translateY(-2px);
+}
+
+.clay-pill-profile:active,
+.clay-square-btn:active {
+  transform: translateY(3px);
+  box-shadow:
+    0 2px 0 #c9aa82,
+    0 6px 14px rgba(58, 32, 14, 0.22),
+    inset 0 2px 1px rgba(255, 255, 255, 0.92);
+}
+
+.menu-center-stack {
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  max-width: 440px;
+  width: 100%;
+  margin-top: 12px;
+}
+
+/* Carved Wooden Title Plaque */
+.wood-plaque {
+  position: relative;
+  width: 100%;
+  max-width: 430px;
+  padding: 28px 26px 22px;
+  border-radius: 34px;
+  background: linear-gradient(180deg, #ca7e53 0%, #b4653d 55%, #9a4f2c 100%);
+  border: 4px solid #8a4324;
+  box-shadow:
+    0 10px 0 #703319,
+    0 22px 38px rgba(45, 22, 10, 0.36),
+    inset 0 4px 2px rgba(255, 214, 178, 0.45),
+    inset 0 -4px 8px rgba(72, 28, 12, 0.35);
+  text-align: center;
+  margin-bottom: 6px;
+}
+
+.wood-plaque-crest {
+  position: absolute;
+  top: -26px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 176px;
+  height: 36px;
+  background: linear-gradient(180deg, #cf865b 0%, #b86940 100%);
+  border: 4px solid #8a4324;
+  border-bottom: none;
+  border-radius: 90px 90px 0 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  box-shadow: inset 0 3px 2px rgba(255, 220, 188, 0.45);
+}
+
+.wood-carve-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #e5a373;
+  box-shadow: inset 0 -2px 0 #914726, 0 2px 0 #7a371a;
+}
+
+.wood-carve-wing {
+  width: 24px;
+  height: 10px;
+  border-radius: 8px;
+  background: #df9868;
+  box-shadow: inset 0 -2px 0 #8d4525;
+}
+
+.wood-rivet {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #874021;
+  box-shadow: inset 0 2px 2px rgba(255, 200, 160, 0.35);
+}
+
+.wood-rivet.tl { top: 14px; left: 16px; }
+.wood-rivet.tr { top: 14px; right: 16px; }
+.wood-rivet.bl { bottom: 14px; left: 16px; }
+.wood-rivet.br { bottom: 14px; right: 16px; }
+
+.wood-title {
+  font-size: 42px;
+  font-weight: 900;
+  color: #fff4df;
+  line-height: 1.05;
+  text-shadow:
+    0 4px 0 #6e3117,
+    0 6px 14px rgba(40, 16, 6, 0.35);
+  letter-spacing: -0.5px;
+  margin-bottom: 12px;
+}
+
+.wood-subtitle-pill {
+  display: inline-block;
+  min-width: 240px;
+  padding: 7px 22px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #faf0de 0%, #ead6b5 100%);
+  color: #773f20;
+  font-size: 14px;
+  font-weight: 900;
+  box-shadow:
+    0 4px 0 #8a4a2a,
+    inset 0 2px 1px rgba(255, 255, 255, 0.85);
+}
+
+/* Chunky Tactile Clay Menu Buttons (Image 2) */
+.clay-menu-btn {
+  width: 100%;
+  max-width: 356px;
+  height: 68px;
+  border: none;
+  border-radius: 24px;
+  padding: 10px 14px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  direction: ltr;
+  font-family: inherit;
+  transition: transform 0.14s ease, box-shadow 0.14s ease, filter 0.14s ease;
+}
+
+.clay-menu-btn:hover {
+  transform: translateY(-2px);
+  filter: brightness(1.03);
+}
+
+.clay-menu-btn:active {
+  transform: translateY(4px);
+}
+
+.clay-menu-btn .btn-icon-box {
+  width: 44px;
+  height: 44px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  filter: drop-shadow(0 3px 0 rgba(70, 30, 14, 0.28));
+}
+
+.clay-menu-btn .btn-label-slot {
+  flex: 1;
+  height: 36px;
+  border-radius: 999px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 17px;
+  font-weight: 900;
+  color: #fff9ee;
+  direction: rtl;
+  text-shadow: 0 2px 0 rgba(0, 0, 0, 0.22);
+}
+
+.clay-coral {
+  background: linear-gradient(180deg, #f37d61 0%, #e16448 100%);
+  box-shadow:
+    0 8px 0 #b8442a,
+    0 16px 28px rgba(58, 24, 12, 0.28),
+    inset 0 3px 2px rgba(255, 215, 200, 0.55);
+}
+.clay-coral:active {
+  box-shadow: 0 3px 0 #b8442a, 0 8px 16px rgba(58, 24, 12, 0.25);
+}
+.clay-coral .btn-label-slot {
+  background: rgba(162, 49, 25, 0.34);
+  box-shadow: inset 0 3px 5px rgba(105, 26, 12, 0.28);
+}
+
+.clay-mint {
+  background: linear-gradient(180deg, #7ec9ba 0%, #60b1a1 100%);
+  box-shadow:
+    0 8px 0 #3f8275,
+    0 16px 28px rgba(24, 52, 48, 0.26),
+    inset 0 3px 2px rgba(220, 255, 248, 0.55);
+}
+.clay-mint:active {
+  box-shadow: 0 3px 0 #3f8275, 0 8px 16px rgba(24, 52, 48, 0.24);
+}
+.clay-mint .btn-label-slot {
+  background: rgba(36, 99, 88, 0.28);
+  box-shadow: inset 0 3px 5px rgba(22, 68, 60, 0.25);
+}
+
+.clay-mustard {
+  background: linear-gradient(180deg, #f0be53 0%, #dfaa3b 100%);
+  box-shadow:
+    0 8px 0 #ad7b1d,
+    0 16px 28px rgba(64, 44, 12, 0.26),
+    inset 0 3px 2px rgba(255, 242, 198, 0.65);
+}
+.clay-mustard:active {
+  box-shadow: 0 3px 0 #ad7b1d, 0 8px 16px rgba(64, 44, 12, 0.24);
+}
+.clay-mustard .btn-label-slot {
+  background: rgba(146, 98, 16, 0.28);
+  box-shadow: inset 0 3px 5px rgba(105, 68, 8, 0.25);
+}
+
+.menu-drawer-card {
+  width: 100%;
+  max-width: 480px;
+  background: linear-gradient(180deg, #fcf4e6 0%, #f3e2c4 100%);
+  border: 3px solid #b88a5e;
+  border-radius: 26px;
+  padding: 18px 20px;
+  box-shadow:
+    0 10px 0 #9f7148,
+    0 24px 48px rgba(45, 24, 10, 0.36);
+  pointer-events: auto;
+  direction: rtl;
+}
+
+.diorama-bar {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: linear-gradient(180deg, #fbf1df 0%, #eedcc0 100%);
+  padding: 10px 16px;
+  border-radius: 999px;
+  box-shadow:
+    0 6px 0 #c9aa82,
+    0 14px 28px rgba(58, 32, 14, 0.28);
+}
+
+@media (max-width: 560px) {
+  .wood-title {
+    font-size: 32px;
+  }
+  .clay-pill-profile {
+    min-width: 145px;
+    padding: 0 12px;
+  }
+  .clay-menu-btn {
+    height: 60px;
+  }
+}
+
+/* =========================================================
+   4-STEP CLAY ONBOARDING SCREENS (Join, Project, Roles, Rent)
+   ========================================================= */
+.clay-screen-canvas {
+  position: fixed;
+  inset: 0;
+  z-index: 46;
+  background: radial-gradient(circle at 50% 38%, #fbf2e1 0%, #f3e2c4 100%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  padding: 22px 24px 24px;
+  overflow-y: auto;
+  pointer-events: auto;
+}
+
+.clay-cream-pill {
+  background: linear-gradient(180deg, #fcf5e8 0%, #efdec0 100%);
+  border: 2px solid rgba(173, 134, 92, 0.35);
+  border-radius: 999px;
+  padding: 8px 18px;
+  font-weight: 900;
+  color: #6c3e20;
+  box-shadow:
+    0 5px 0 #cbb08b,
+    0 10px 20px rgba(74, 42, 18, 0.14),
+    inset 0 2px 1px rgba(255, 255, 255, 0.9);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.clay-cta-coral {
+  border: none;
+  cursor: pointer;
+  font-family: inherit;
+  font-weight: 900;
+  font-size: 16px;
+  color: #fff8ed;
+  padding: 13px 34px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #f37d61 0%, #e16448 100%);
+  box-shadow:
+    0 7px 0 #b8442a,
+    0 14px 26px rgba(78, 30, 14, 0.24),
+    inset 0 3px 2px rgba(255, 220, 206, 0.55);
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+
+.clay-cta-coral:hover {
+  transform: translateY(-2px);
+}
+
+.clay-cta-coral:active {
+  transform: translateY(3px);
+  box-shadow: 0 3px 0 #b8442a, 0 6px 14px rgba(78, 30, 14, 0.22);
+}
+
+/* --- Screen 1: Join Lobby with Friends --- */
+.code-board-mustard {
+  background: linear-gradient(180deg, #f1be55 0%, #e0ab3c 100%);
+  border: 3px solid #c99124;
+  border-radius: 26px;
+  padding: 16px 22px 18px;
+  box-shadow:
+    0 8px 0 #b67e19,
+    0 18px 34px rgba(84, 52, 12, 0.22),
+    inset 0 3px 2px rgba(255, 245, 208, 0.65);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  max-width: 560px;
+  width: 100%;
+}
+
+.code-slots-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  direction: ltr;
+}
+
+.code-slot-input {
+  width: 50px;
+  height: 54px;
+  border-radius: 14px;
+  border: 2px solid #b8811e;
+  background: linear-gradient(180deg, #c9922c 0%, #d9a33c 100%);
+  box-shadow: inset 0 4px 6px rgba(96, 62, 10, 0.35), 0 2px 0 rgba(255, 242, 198, 0.45);
+  color: #fffaf0;
+  font-family: inherit;
+  font-size: 24px;
+  font-weight: 900;
+  text-align: center;
+  text-transform: uppercase;
+  outline: none;
+}
+
+.code-slot-input:focus {
+  border-color: #fff6dc;
+  background: #b9821e;
+}
+
+.copy-link-btn {
+  width: 52px;
+  height: 54px;
+  border-radius: 14px;
+  border: none;
+  cursor: pointer;
+  background: linear-gradient(180deg, #83cec0 0%, #64b4a5 100%);
+  box-shadow: 0 5px 0 #3f8477, inset 0 2px 1px rgba(230, 255, 250, 0.6);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.12s ease;
+}
+
+.copy-link-btn:active {
+  transform: translateY(3px);
+}
+
+.pedestals-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(135px, 195px));
+  gap: 18px;
+  align-items: end;
+  justify-content: center;
+  width: 100%;
+  max-width: 880px;
+  margin: 12px 0;
+}
+
+.pedestal-slot {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.pedestal-check {
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  background: linear-gradient(180deg, #74cc68 0%, #56ae4b 100%);
+  box-shadow: 0 4px 0 #3b8232, 0 8px 16px rgba(48, 96, 36, 0.22);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  font-size: 20px;
+  font-weight: 900;
+}
+
+.pedestal-plus-btn {
+  width: 56px;
+  height: 56px;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  color: #f07a5b;
+  font-size: 54px;
+  font-weight: 900;
+  line-height: 1;
+  text-shadow: 0 5px 0 #bd4b2f;
+  margin-bottom: 24px;
+  transition: transform 0.15s ease;
+}
+
+.pedestal-plus-btn:hover {
+  transform: scale(1.1);
+}
+
+.pedestal-disc {
+  width: 152px;
+  height: 44px;
+  border-radius: 50%;
+  background: linear-gradient(180deg, #d7825a 0%, #ba623e 55%, #9f4f2e 100%);
+  border: 3px solid #96492a;
+  box-shadow:
+    0 9px 0 #7a381e,
+    0 16px 26px rgba(68, 30, 12, 0.25),
+    inset 0 4px 2px rgba(255, 212, 184, 0.45);
+  position: relative;
+}
+
+.pedestal-disc::after {
+  content: "";
+  position: absolute;
+  inset: 6px 14px;
+  border-radius: 50%;
+  border: 2px dashed rgba(94, 38, 16, 0.35);
+}
+
+/* --- Screen 2: Choose Project Cards --- */
+.project-cards-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(220px, 278px));
+  gap: 20px;
+  justify-content: center;
+  width: 100%;
+  max-width: 900px;
+}
+
+.project-clay-card {
+  background: linear-gradient(180deg, #fcf6eb 0%, #f5e6cc 100%);
+  border: 3px solid rgba(182, 143, 98, 0.35);
+  border-radius: 26px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  box-shadow:
+    0 9px 0 #cfb38c,
+    0 20px 36px rgba(74, 42, 18, 0.18),
+    inset 0 2px 1px rgba(255, 255, 255, 0.92);
+  cursor: pointer;
+  transition: transform 0.15s ease, border-color 0.15s ease;
+}
+
+.project-clay-card:hover {
+  transform: translateY(-4px);
+}
+
+.project-clay-card.selected {
+  border-color: #e47052;
+  box-shadow:
+    0 9px 0 #c9583c,
+    0 22px 40px rgba(196, 98, 63, 0.28),
+    inset 0 2px 1px rgba(255, 255, 255, 0.95);
+}
+
+.project-art-box {
+  width: 100%;
+  height: 158px;
+  border-radius: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  box-shadow: inset 0 3px 10px rgba(74, 42, 18, 0.08);
+}
+
+.gauge-trio {
+  display: flex;
+  gap: 12px;
+  justify-content: center;
+  margin: 2px 0;
+}
+
+.clay-gauge {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+}
+
+.clay-gauge-ring {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #fbf4e6;
+  box-shadow: 0 3px 0 rgba(120, 82, 42, 0.22), inset 0 2px 4px rgba(0, 0, 0, 0.08);
+  font-size: 19px;
+}
+
+.clay-gauge-val {
+  font-size: 11px;
+  font-weight: 900;
+  color: #6b4122;
+}
+
+.mustard-check-btn {
+  width: 120px;
+  height: 42px;
+  border: none;
+  border-radius: 14px;
+  cursor: pointer;
+  background: linear-gradient(180deg, #f1bf55 0%, #dfaa3b 100%);
+  color: #fff;
+  font-size: 20px;
+  font-weight: 900;
+  box-shadow: 0 5px 0 #b17d1d, inset 0 2px 1px rgba(255, 245, 200, 0.65);
+}
+
+.project-clay-card.selected .mustard-check-btn {
+  background: linear-gradient(180deg, #6dc863 0%, #4fa746 100%);
+  box-shadow: 0 5px 0 #377a30;
+}
+
+/* --- Screen 3: 4 Colored Role Cards --- */
+.roles-clay-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(175px, 224px));
+  gap: 18px;
+  justify-content: center;
+  width: 100%;
+  max-width: 960px;
+}
+
+.role-clay-pillar {
+  position: relative;
+  border-radius: 26px;
+  padding: 18px 14px 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  transition: transform 0.15s ease, filter 0.15s ease;
+  color: #fff9ef;
+  text-align: center;
+}
+
+.role-clay-pillar:hover {
+  transform: translateY(-4px);
+}
+
+.role-clay-pillar.selected {
+  outline: 4px solid #fff8eb;
+  transform: translateY(-6px);
+}
+
+.role-clay-pillar.r-manager {
+  background: linear-gradient(180deg, #cf643c 0%, #b54d29 100%);
+  box-shadow: 0 9px 0 #893418, 0 18px 34px rgba(84, 30, 14, 0.25);
+}
+.role-clay-pillar.r-marketing {
+  background: linear-gradient(180deg, #82cab9 0%, #64b09f 100%);
+  box-shadow: 0 9px 0 #428375, 0 18px 34px rgba(28, 68, 60, 0.22);
+}
+.role-clay-pillar.r-ops {
+  background: linear-gradient(180deg, #f0be53 0%, #dc9f32 100%);
+  box-shadow: 0 9px 0 #ad771a, 0 18px 34px rgba(84, 56, 12, 0.22);
+}
+.role-clay-pillar.r-finance {
+  background: linear-gradient(180deg, #f37f5e 0%, #de6444 100%);
+  box-shadow: 0 9px 0 #b14326, 0 18px 34px rgba(84, 30, 14, 0.24);
+}
+
+.role-avatar-medal {
+  position: absolute;
+  top: -12px;
+  right: -10px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: #fbf2e1;
+  border: 3px solid #6b3e20;
+  color: #5b3218;
+  font-size: 11px;
+  font-weight: 900;
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.22);
+  z-index: 2;
+}
+
+.role-title-slot {
+  width: 92%;
+  padding: 7px 10px;
+  border-radius: 999px;
+  background: rgba(255, 248, 236, 0.85);
+  color: #4f2c15;
+  font-weight: 900;
+  font-size: 15px;
+  box-shadow: 0 3px 0 rgba(0, 0, 0, 0.16);
+}
+
+.role-desc-text {
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.5;
+  opacity: 0.95;
+  min-height: 54px;
+}
+
+.role-pick-pill {
+  width: 86%;
+  padding: 8px 12px;
+  border-radius: 14px;
+  background: rgba(0, 0, 0, 0.16);
+  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.18);
+  font-weight: 900;
+  font-size: 13px;
+}
+
+/* --- Screen 4: Rent Place for Shop over Live 3D Map --- */
+.rent-overlay-stage {
+  position: fixed;
+  inset: 0;
+  z-index: 46;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 16px 20px;
+}
+
+.rent-top-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  pointer-events: none;
+}
+
+.rent-top-bar > * {
+  pointer-events: auto;
+}
+
+.rent-stat-chip {
+  background: #1a474b;
+  color: #fff8eb;
+  border: 2px solid #e6b44c;
+  border-radius: 999px;
+  padding: 6px 14px;
+  font-size: 13px;
+  font-weight: 900;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  box-shadow: 0 4px 12px rgba(18, 41, 43, 0.25);
+}
+
+.rent-bottom-row {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  pointer-events: none;
+}
+
+.rent-drawer-card {
+  pointer-events: auto;
+  width: 345px;
+  max-width: calc(100vw - 32px);
+  background: linear-gradient(180deg, #fdf6ea 0%, #f5e5cb 100%);
+  border: 3px solid rgba(180, 140, 96, 0.4);
+  border-radius: 26px;
+  padding: 14px 16px 16px;
+  box-shadow:
+    0 10px 0 #cbb08b,
+    0 24px 48px rgba(58, 32, 12, 0.3),
+    inset 0 2px 1px rgba(255, 255, 255, 0.92);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-right: auto;
+}
+
+.rent-plot-preview {
+  background: linear-gradient(180deg, #f8ead2 0%, #edd3ae 100%);
+  border-radius: 18px;
+  padding: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border: 2px solid rgba(180, 134, 86, 0.25);
+}
+
+@media (max-width: 860px) {
+  .pedestals-row {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .project-cards-row {
+    grid-template-columns: 1fr;
+    max-width: 340px;
+  }
+  .roles-clay-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .rent-bottom-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .rent-drawer-card {
+    width: 100%;
+    margin-right: 0;
+  }
+}
+
+/* =========================================================
+   MARKETOS PC & CASHIER STATION MODALS
+   ========================================================= */
+.marketos-modal {
+  width: 100%;
+  max-width: 780px;
+  max-height: 88vh;
+  overflow-y: auto;
+}
+
+.marketos-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+}
+
+.marketos-item-card {
+  background: #fff;
+  border: 2px solid rgba(31, 75, 79, 0.12);
+  border-radius: 14px;
+  padding: 10px 12px;
+}
+
+.cashier-modal {
+  width: 100%;
+  max-width: 740px;
+  max-height: 90vh;
+  overflow-y: auto;
+}
+
+.cashier-split {
+  display: grid;
+  grid-template-columns: 1.15fr 1fr;
+  gap: 12px;
+}
+
+.conveyor-belt {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  background: #2f343a;
+  padding: 10px;
+  border-radius: 14px;
+  border: 3px solid #1f2428;
+}
+
+.belt-item-btn {
+  flex: 1 1 92px;
+  max-width: 112px;
+  background: #fbf5ea;
+  border: 2px solid #d4b995;
+  border-radius: 12px;
+  padding: 7px 6px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  cursor: pointer;
+  font-family: inherit;
+  transition: transform 0.12s ease;
+}
+
+.belt-item-btn.next {
+  border-color: #f07a5b;
+  box-shadow: 0 0 0 3px rgba(240, 122, 91, 0.28);
+  transform: translateY(-2px);
+}
+
+.belt-item-btn.scanned {
+  background: #dff5ea;
+  border-color: #4e9484;
+  opacity: 0.72;
+  cursor: default;
+}
+
+.pos-keypad {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+@media (max-width: 720px) {
+  .marketos-grid,
+  .cashier-split {
+    grid-template-columns: 1fr;
+  }
+}
+

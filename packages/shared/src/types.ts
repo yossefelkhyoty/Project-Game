@@ -136,3 +136,76 @@ export interface CustomerOrder {
   maxPatience: number;
   isVip?: boolean;
 }
+
+export type ProductCategory = "shelf" | "fridge";
+
+export interface MarketProductDef {
+  id: string;
+  labelAr: string;
+  emoji: string;
+  category: ProductCategory;
+  wholesaleCost: number;
+  recommendedPrice: number;
+  boxCapacity: number;
+  colorHex: string;
+}
+
+export type FurnitureKind =
+  | "shelf_mint"
+  | "fridge_double"
+  | "counter_coral"
+  | "storage_rack";
+
+export interface PlacedFurnitureRecord {
+  id: string;
+  kind: FurnitureKind;
+  gx: number;
+  gz: number;
+  rot: number; // 0..3 (90 deg steps)
+  productA: string;
+  countA: number;
+  productB: string;
+  countB: number;
+}
+
+export interface PendingDeliveryRecord {
+  id: string;
+  productId: string;
+  units: number;
+  arrivesAt: number;
+}
+
+export interface SidewalkBoxRecord {
+  id: string;
+  productId: string;
+  units: number;
+  maxUnits: number;
+}
+
+export interface CustomerCartItem {
+  productId: string;
+  labelAr: string;
+  emoji: string;
+  unitPrice: number;
+  qty: number;
+}
+
+export interface CustomerSimSnapshot {
+  id: string;
+  nameAr: string;
+  avatarEmoji: string;
+  state: "shopping" | "queued" | "checking_out" | "leaving";
+  gx: number;
+  gz: number;
+  targetGx: number;
+  targetGz: number;
+  cartItems: CustomerCartItem[];
+  totalPrice: number;
+  paymentMethod: "cash" | "card";
+  cashTendered: number;
+  patience: number;
+  maxPatience: number;
+  thoughtBubble: string;
+  isShoplifter: boolean;
+  isVip: boolean;
+}

@@ -13,6 +13,14 @@ const app = express();
 app.use(cors());
 app.use(express.json());
 
+app.get("/", (_req, res) => {
+  res.json({ ok: true, game: "EL-MASHRO3", district: "masharee_01" });
+});
+
+app.get("/.well-known/appspecific/com.chrome.devtools.json", (_req, res) => {
+  res.json({});
+});
+
 app.get("/health", (_req, res) => {
   res.json({ ok: true, game: "EL-MASHRO3", district: "masharee_01" });
 });
@@ -47,6 +55,31 @@ const gameServer = new Server({
 gameServer.define("street", StreetRoom);
 gameServer.define("shop", ShopRoom).filterBy(["groupId"]);
 
-gameServer.listen(port).then(() => {
-  console.log(`☕ EL-MASHRO3 Colyseus server listening on http://localhost:${port}`);
-});
+let listenRetries = 0;
+async function startListening() {
+  try {
+    await gameServer.listen(port);
+    console.log(`☕ EL-MASHRO3 Colyseus server listening on http://localhost:${port}`);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === "EADDRINUSE" && listenRetries < 8) {
+      listenRetries += 1;
+      setTimeout(() => void startListening(), 400);
+      return;
+    }
+    throw err;
+  }
+}
+
+const shutdown = async () => {
+  try {
+    await gameServer.gracefullyShutdown(false);
+  } catch {
+    httpServer.close();
+  }
+  process.exit(0);
+};
+process.on("SIGINT", () => void shutdown());
+process.on("SIGTERM", () => void shutdown());
+
+void startListening();

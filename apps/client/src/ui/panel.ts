@@ -14,15 +14,43 @@ import districtJson from "@mashro3/shared/district";
 import type {
   BusinessType,
   CustomerOrder,
+  CustomerSimSnapshot,
   DistrictDefinition,
+  FurnitureKind,
+  PlacedFurnitureRecord,
   PlotSnapshot,
   RoleId,
   ShiftSummary,
 } from "@mashro3/shared/types";
 import { net, type GroupInfo } from "../net";
 import { sfx } from "../audio/sfx";
+import {
+  renderCharacterSvg,
+  renderEmptyPlotPreviewSvg,
+  renderRoleCardArtSvg,
+  renderShopPreviewSvg,
+} from "./clayArt";
+import {
+  formatDayClock,
+  renderShelfInspectModal,
+  type DeliveryView,
+  type HeldBoxView,
+  type ProductStateView,
+  type SidewalkBoxView,
+} from "./MarketModals";
+import { renderMarketOS } from "./MarketOS";
+import { renderCashierUI } from "./CashierUI";
 
 const district = districtJson as DistrictDefinition;
+
+export interface StreetPlayerSummary {
+  sessionId: string;
+  name: string;
+  groupId: string;
+  role: RoleId;
+  x: number;
+  y: number;
+}
 
 export interface UiHandlers {
   onJoinGame: (opts: {
@@ -31,11 +59,23 @@ export interface UiHandlers {
     inviteCode?: string;
     createGroupName?: string;
   }) => Promise<void>;
+  onConnectLobby?: (opts: {
+    playerName: string;
+    role: RoleId;
+    inviteCode?: string;
+    createGroupName?: string;
+  }) => Promise<boolean>;
+  onRoleChange?: (role: RoleId) => void;
+  onEnterWorld?: (role: RoleId) => void;
+  onRentFocusPlot?: (plotId: string) => void;
   onEnterShop: (plot: PlotSnapshot) => void;
   onExitShop: () => void;
   onSendShopMsg: (type: string, data?: unknown) => void;
-  onCameraPreset?: (preset: "checkout" | "shelves" | "fps" | "toggle_cam") => void;
+  onCameraPreset?: (preset: "checkout" | "shelves" | "fps" | "toggle_cam" | "toggle_iso") => void;
+  onMenuViewChange?: (view: "cafe" | "diorama" | "rent" | "none") => void;
   onSpawnDeliveryBox?: () => void;
+  onStartPlacement?: (kind: FurnitureKind) => void;
+  onLogoutToMenu?: () => void;
 }
 
 export class GameUiController {
@@ -46,6 +86,14 @@ export class GameUiController {
 
   private joined = false;
   private mode: "street" | "shop" = "street";
+  private lobbyScreen: "main" | "join_friends" | "choose_project" | "choose_roles" | "rent_place" = "main";
+  private lobbyDrawer: "none" | "profile" | "coop" | "settings" = "none";
+  private lobbyDioramaPreview = false;
+  private lobbyInviteCode = "MASH33";
+  private lobbyGroupName = "";
+  private streetPlayers: StreetPlayerSummary[] = [];
+  private selfSessionId = "";
+  private selectedRentPlotId = "";
   private panelCollapsed = false;
   private helpOpen = false;
   private activeTab: RoleId = "manager";
@@ -56,9 +104,33 @@ export class GameUiController {
 
   // Shop live state mirror
   private shopState: Record<string, unknown> = {};
-  private orders: CustomerOrder[] = [];
   private logs: string[] = [];
   private votes: Array<{ playerName: string; role: string; choice: string }> = [];
+  private products: ProductStateView[] = [];
+  private deliveries: DeliveryView[] = [];
+  private sidewalkBoxes: SidewalkBoxView[] = [];
+  private heldBox: HeldBoxView | null = null;
+  private furniture: PlacedFurnitureRecord[] = [];
+  private simCustomers: CustomerSimSnapshot[] = [];
+
+  // Supermarket Simulator Interactive Modals
+  private marketOsOpen = false;
+  private marketOsTab: "orders" | "pricing" | "furniture" = "orders";
+  private pcCart: Record<string, number> = {};
+  private cashierCustomerId: string | null = null;
+  private cashierScannedCount = 0;
+  private cashierCashSum = 0;
+  private cashierCardStr = "";
+  private activeFurnitureId: string | null = null;
+  private draftPrices: Record<string, number> = {};
+
+  // Render stability guards so live 250ms server ticks never break button clicks or inputs
+  private isPointerDown = false;
+  private pendingBgRender = false;
+  private lastRenderAt = 0;
+  private bgRenderTimer: number | null = null;
+  private lastRenderedHtml = "";
+
   private shiftSummary: ShiftSummary | null = null;
   private dmReply = "";
   private postFeedback = "";
@@ -88,6 +160,12 @@ export class GameUiController {
     this.hoverEl.className = "hover-prompt";
     this.hoverEl.style.display = "none";
     document.body.appendChild(this.hoverEl);
+    const urlCode = new URLSearchParams(window.location.search).get("code")?.trim().toUpperCase();
+    if (urlCode && urlCode.length >= 4) {
+      this.lobbyInviteCode = urlCode.slice(0, 6);
+      this.lobbyScreen = "join_friends";
+      void this.ensureLobbyConnected();
+    }
     window.addEventListener("keydown", (e) => {
       if (document.activeElement?.tagName === "INPUT" || document.activeElement?.tagName === "SELECT") return;
       if (e.code === "KeyH" && this.joined) {
@@ -104,7 +182,65 @@ export class GameUiController {
         this.render();
       }
     });
+    window.addEventListener("pointerdown", () => {
+      this.isPointerDown = true;
+    });
+    const releasePointer = () => {
+      if (!this.isPointerDown) return;
+      this.isPointerDown = false;
+      if (this.pendingBgRender) {
+        this.pendingBgRender = false;
+        window.setTimeout(() => this.scheduleStateRender(), 90);
+      }
+    };
+    window.addEventListener("pointerup", releasePointer);
+    window.addEventListener("pointercancel", releasePointer);
+    this.root.addEventListener("focusout", () => {
+      if (this.pendingBgRender) {
+        window.setTimeout(() => {
+          if (!this.hasFocusedInput()) {
+            this.pendingBgRender = false;
+            this.scheduleStateRender();
+          }
+        }, 100);
+      }
+    });
     this.render();
+  }
+
+  private hasFocusedInput(): boolean {
+    const active = document.activeElement;
+    return Boolean(
+      active &&
+        this.root.contains(active) &&
+        (active.tagName === "INPUT" || active.tagName === "SELECT" || active.tagName === "TEXTAREA"),
+    );
+  }
+
+  private scheduleStateRender() {
+    if (this.isPointerDown || this.hasFocusedInput()) {
+      this.pendingBgRender = true;
+      return;
+    }
+    const elapsed = performance.now() - this.lastRenderAt;
+    if (elapsed < 450) {
+      if (this.bgRenderTimer === null) {
+        this.bgRenderTimer = window.setTimeout(() => {
+          this.bgRenderTimer = null;
+          this.scheduleStateRender();
+        }, 460 - elapsed);
+      }
+      return;
+    }
+    this.render();
+  }
+
+  private setRootHtml(html: string): boolean {
+    if (html === this.lastRenderedHtml) return false;
+    this.lastRenderedHtml = html;
+    this.lastRenderAt = performance.now();
+    this.root.innerHTML = html;
+    return true;
   }
 
   public setHoverPrompt(text: string) {
@@ -140,7 +276,18 @@ export class GameUiController {
 
   public setGroup(g: GroupInfo) {
     this.group = g;
-    this.render();
+    if (g.inviteCode) {
+      this.lobbyInviteCode = g.inviteCode;
+    }
+    this.scheduleStateRender();
+  }
+
+  public setStreetPlayers(players: StreetPlayerSummary[], selfId: string) {
+    this.streetPlayers = players;
+    this.selfSessionId = selfId;
+    if (!this.joined && (this.lobbyScreen === "join_friends" || this.lobbyScreen === "choose_roles")) {
+      this.scheduleStateRender();
+    }
   }
 
   public setPlots(plots: Record<string, PlotSnapshot>) {
@@ -148,25 +295,95 @@ export class GameUiController {
     if (this.selectedPlot && plots[this.selectedPlot.id]) {
       this.selectedPlot = plots[this.selectedPlot.id];
     }
-    this.render();
+    if (!this.selectedRentPlotId || plots[this.selectedRentPlotId]?.businessType !== "empty") {
+      const firstEmpty = Object.values(plots).find((p) => p.businessType === "empty");
+      if (firstEmpty) {
+        this.selectedRentPlotId = firstEmpty.id;
+        if (!this.joined && this.lobbyScreen === "rent_place") {
+          this.handlers.onRentFocusPlot?.(firstEmpty.id);
+        }
+      }
+    }
+    if (this.joined || this.lobbyScreen === "rent_place") {
+      this.scheduleStateRender();
+    }
   }
 
   public setSelectedPlot(plot: PlotSnapshot | null) {
     this.selectedPlot = plot;
     if (plot) sfx.playPop();
+    if (!this.joined && this.lobbyScreen === "rent_place" && plot && plot.businessType === "empty") {
+      this.selectedRentPlotId = plot.id;
+      this.handlers.onRentFocusPlot?.(plot.id);
+    }
     this.render();
+  }
+
+  private async ensureLobbyConnected(createGroupName?: string) {
+    if (!this.handlers.onConnectLobby) return false;
+    return this.handlers.onConnectLobby({
+      playerName: net.playerName || "يوسف",
+      role: net.role,
+      inviteCode: createGroupName ? undefined : this.lobbyInviteCode || "MASH33",
+      createGroupName,
+    });
   }
 
   public updateShopSnapshot(
     snapshot: Record<string, unknown>,
-    orders: CustomerOrder[],
+    _orders: CustomerOrder[],
     logs: string[],
     votes: Array<{ playerName: string; role: string; choice: string }>,
+    extended?: {
+      products: ProductStateView[];
+      deliveries: DeliveryView[];
+      sidewalkBoxes: SidewalkBoxView[];
+      heldBox: HeldBoxView | null;
+      furniture: PlacedFurnitureRecord[];
+      simCustomers: CustomerSimSnapshot[];
+    },
   ) {
     this.shopState = snapshot;
-    this.orders = orders;
     this.logs = logs;
     this.votes = votes;
+    if (extended) {
+      this.products = extended.products;
+      this.deliveries = extended.deliveries;
+      this.sidewalkBoxes = extended.sidewalkBoxes;
+      this.heldBox = extended.heldBox;
+      this.furniture = extended.furniture;
+      this.simCustomers = extended.simCustomers;
+      if (this.cashierCustomerId && !this.simCustomers.some((c) => c.id === this.cashierCustomerId)) {
+        this.cashierCustomerId = null;
+      }
+    }
+    this.scheduleStateRender();
+  }
+
+  public openMarketOs(tab?: "orders" | "pricing" | "furniture") {
+    if (tab) this.marketOsTab = tab;
+    this.marketOsOpen = true;
+    this.render();
+  }
+
+  public openCashier(customerId?: string) {
+    const target =
+      (customerId && this.simCustomers.find((c) => c.id === customerId)) ||
+      this.simCustomers.find((c) => c.state === "checking_out" || c.state === "queued") ||
+      this.simCustomers[0];
+    if (!target) {
+      this.showToast("مفيش زباين عند الكاشير دلوقتي! افتح المحل الأول 🟢", "info");
+      return;
+    }
+    this.cashierCustomerId = target.id;
+    this.cashierScannedCount = 0;
+    this.cashierCashSum = 0;
+    this.cashierCardStr = "";
+    this.render();
+  }
+
+  public openFurnitureModal(furnitureId: string) {
+    this.activeFurnitureId = furnitureId;
     this.render();
   }
 
@@ -196,7 +413,7 @@ export class GameUiController {
 
     const myOwnedPlot = Object.values(this.plots).find((p) => p.groupId === this.group?.id);
 
-    this.root.innerHTML = `
+    const html = `
       <div class="top-hud">
         <div class="clay-card interactive hud-brand" style="padding: 8px 14px;">
           <img src="/assets/logo-icon.svg" alt="المشروع" />
@@ -219,22 +436,42 @@ export class GameUiController {
           <div class="stat-pill hype">⚡ هايب ${hype}</div>
           ${
             this.mode === "street"
-              ? `<button class="clay-btn btn-primary" id="btn-quick-enter">🛒 ادخل السوبر ماركت</button>`
+              ? `<button class="clay-btn btn-primary" id="btn-quick-enter">🛒 ادخل السوبر ماركت</button>
+                 <button class="clay-btn btn-mustard" id="btn-toggle-iso" title="نظرة عامة للحي (I)">🏙️ نظرة الحي</button>`
               : ""
           }
           ${
             this.mode === "shop"
-              ? `<button class="clay-btn btn-mustard" id="btn-cam-checkout">🎯 الكاشير</button>
-                 <button class="clay-btn btn-mint" id="btn-cam-shelves">🛒 الرفوف</button>
-                 <button class="clay-btn btn-teal" id="btn-back-street">🗺️ اخرج للشارع</button>`
+              ? `<button class="clay-btn ${this.shopState.shopOpen ? "btn-mint" : "btn-coral"}" id="btn-toggle-open" title="قلب لوحة مفتوح / مغلق">
+                   ${this.shopState.shopOpen ? `🟢 مفتوح (${formatDayClock(Number(this.shopState.dayClockMinutes || 540))})` : "🔴 مغلق — افتح المحل"}
+                 </button>
+                 <button class="clay-btn btn-teal" id="btn-open-pc">🖥️ MarketOS</button>
+                 <button class="clay-btn btn-mustard" id="btn-open-cashier">🧾 الكاشير</button>
+                 <button class="clay-btn btn-ghost" id="btn-back-street">🗺️ الشارع</button>`
               : ""
           }
           <button class="clay-btn btn-ghost" id="btn-toggle-cam" title="تبديل المنظور (V)">📷 منظور</button>
+          <button class="clay-btn btn-ghost" id="btn-fps-lock" title="تحكم حر بالماوس (L)">🖱️ الماوس</button>
           <button class="clay-btn btn-ghost" id="btn-toggle-panel" title="إخفاء/إظهار القائمة (H)">${this.panelCollapsed ? "📋 القائمة" : "👁️ إخفاء"}</button>
           <button class="clay-btn btn-ghost" id="btn-mute" title="الصوت">${sfx.muted ? "🔇" : "🔊"}</button>
-          <button class="clay-btn btn-ghost" id="btn-help" title="مساعدة (F1)">❔ مساعدة</button>
+          <button class="clay-btn btn-ghost" id="btn-help" title="مساعدة (F1)">❔</button>
+          <button class="clay-btn btn-ghost" id="btn-logout-menu" title="العودة لقائمة البداية">🚪</button>
         </div>
       </div>
+
+      ${
+        this.heldBox
+          ? `<div class="chaos-banner" style="margin-top:8px; background:linear-gradient(135deg,#9a5f32,#c9864c);">
+               <div>
+                 <b>📦 في إيدك كرتونة ${this.heldBox.emoji} ${this.heldBox.labelAr} (${this.heldBox.units}/${this.heldBox.maxUnits})</b>
+                 <div style="font-size:11.5px;">${this.heldBox.units > 0 ? "ادخل المحل واضغط على الرف المناسب لرص البضاعة!" : "الكرتونة فضيت! اخرج ارميها في صندوق الزبالة 🗑️"}</div>
+               </div>
+               <div style="display:flex; gap:6px;">
+                 ${this.heldBox.units === 0 ? `<button class="clay-btn btn-mustard" id="btn-dump-floor">سيبها عالأرض</button>` : ""}
+               </div>
+             </div>`
+          : ""
+      }
 
       ${this.mode === "shop" ? this.renderShopBanners() : ""}
 
@@ -248,98 +485,820 @@ export class GameUiController {
         </div>
       </div>
 
+      ${
+        this.marketOsOpen
+          ? renderMarketOS({
+              tab: this.marketOsTab,
+              cash,
+              shopOpen: Boolean(this.shopState.shopOpen),
+              gridTier: Number(this.shopState.gridTier || 1),
+              gridSize: Number(this.shopState.gridSize || 10),
+              cameraInstalled: Boolean(this.shopState.cameraInstalled),
+              aiCashierHired: Boolean(this.shopState.aiCashierHired),
+              products: this.products.map((p) =>
+                this.draftPrices[p.id] !== undefined ? { ...p, retailPrice: this.draftPrices[p.id] } : p,
+              ),
+              cart: this.pcCart,
+              deliveries: this.deliveries,
+              sidewalkBoxes: this.sidewalkBoxes,
+            })
+          : ""
+      }
+      ${
+        this.cashierCustomerId && this.simCustomers.find((c) => c.id === this.cashierCustomerId)
+          ? renderCashierUI({
+              customer: this.simCustomers.find((c) => c.id === this.cashierCustomerId)!,
+              queueCount: this.simCustomers.filter((c) => c.state === "checking_out" || c.state === "queued").length,
+              scannedCount: this.cashierScannedCount,
+              cashChangeSum: this.cashierCashSum,
+              cardKeypadStr: this.cashierCardStr,
+            })
+          : ""
+      }
+      ${
+        this.activeFurnitureId && this.furniture.find((f) => f.id === this.activeFurnitureId)
+          ? renderShelfInspectModal({
+              furniture: this.furniture.find((f) => f.id === this.activeFurnitureId)!,
+              products: this.products,
+              heldBox: this.heldBox,
+            })
+          : ""
+      }
       ${this.shiftSummary ? this.renderShiftSummaryModal(this.shiftSummary) : ""}
       ${this.helpOpen ? this.renderHelpModal() : ""}
     `;
 
-    this.bindEvents(myOwnedPlot);
+    if (this.setRootHtml(html)) {
+      this.bindEvents(myOwnedPlot);
+    }
   }
 
   private renderLobby() {
-    this.root.innerHTML = `
-      <div class="modal-backdrop">
-        <div class="clay-card lobby-modal">
-          <div style="display:flex; flex-direction:column; gap:10px; justify-content:space-between;">
-            <div>
-              <div style="display:flex; align-items:center; gap:10px; margin-bottom:8px;">
-                <img src="/assets/logo-icon.svg" style="width:44px; height:44px; border-radius:12px;" />
+    if (this.lobbyScreen === "join_friends") {
+      this.renderJoinFriendsScreen();
+      return;
+    }
+    if (this.lobbyScreen === "choose_project") {
+      this.renderChooseProjectScreen();
+      return;
+    }
+    if (this.lobbyScreen === "choose_roles") {
+      this.renderChooseRolesScreen();
+      return;
+    }
+    if (this.lobbyScreen === "rent_place") {
+      this.renderRentPlaceScreen();
+      return;
+    }
+
+    const roleInfo = ROLES[net.role];
+    const profileSvg = `<svg width="26" height="26" viewBox="0 0 24 24" fill="#9c6844"><circle cx="12" cy="8" r="4.2"/><path d="M4.5 20.2c0-4.1 3.4-6.7 7.5-6.7s7.5 2.6 7.5 6.7c0 .8-.6 1.3-1.4 1.3H5.9c-.8 0-1.4-.5-1.4-1.3z"/></svg>`;
+    const gearSvg = `<svg width="28" height="28" viewBox="0 0 24 24" fill="#9c6844"><path d="M19.4 13a7.7 7.7 0 0 0 .1-1 7.7 7.7 0 0 0-.1-1l2.1-1.6a.5.5 0 0 0 .1-.6l-2-3.5a.5.5 0 0 0-.6-.2l-2.5 1a7.4 7.4 0 0 0-1.7-1l-.4-2.6a.5.5 0 0 0-.5-.4h-4a.5.5 0 0 0-.5.4l-.4 2.6a7.4 7.4 0 0 0-1.7 1l-2.5-1a.5.5 0 0 0-.6.2l-2 3.5a.5.5 0 0 0 .1.6L4.6 11a7.7 7.7 0 0 0-.1 1c0 .3 0 .7.1 1l-2.1 1.6a.5.5 0 0 0-.1.6l2 3.5a.5.5 0 0 0 .6.2l2.5-1c.5.4 1.1.7 1.7 1l.4 2.6a.5.5 0 0 0 .5.4h4a.5.5 0 0 0 .5-.4l.4-2.6c.6-.3 1.2-.6 1.7-1l2.5 1a.5.5 0 0 0 .6-.2l2-3.5a.5.5 0 0 0-.1-.6L19.4 13zM12 15.6a3.6 3.6 0 1 1 0-7.2 3.6 3.6 0 0 1 0 7.2z"/></svg>`;
+    const speakerSvg = sfx.muted
+      ? `<svg width="28" height="28" viewBox="0 0 24 24" fill="#9c6844"><path d="M11 5L6 9H3v6h3l5 4V5z"/><path d="M21 9l-5 6m0-6l5 6" stroke="#9c6844" stroke-width="2.4" stroke-linecap="round"/></svg>`
+      : `<svg width="28" height="28" viewBox="0 0 24 24" fill="#9c6844"><path d="M11 5L6 9H3v6h3l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="#9c6844" stroke-width="2.3" stroke-linecap="round"/></svg>`;
+    const playSvg = `<svg width="28" height="28" viewBox="0 0 24 24" fill="#fbf0dc"><path d="M7 4.8c0-1.1 1.2-1.8 2.2-1.2l10.5 6.8c.9.6.9 1.9 0 2.5L9.2 19.7c-1 .6-2.2-.1-2.2-1.2V4.8z"/></svg>`;
+    const coopSvg = `<svg width="30" height="30" viewBox="0 0 24 24" fill="#fbf0dc"><circle cx="9" cy="8.5" r="3.2"/><path d="M3 19c0-3 2.7-5 6-5s6 2 6 5H3z"/><circle cx="16.5" cy="9.5" r="2.5"/><path d="M15.5 14.3c2.8.3 5 2 5 4.7h-4.2"/></svg>`;
+    const mapPinSvg = `<svg width="28" height="28" viewBox="0 0 24 24" fill="#fbf0dc"><path d="M12 2.5c-3.3 0-6 2.6-6 5.9 0 4.3 5.2 9.9 5.5 10.2.3.3.8.3 1 0 .3-.3 5.5-5.9 5.5-10.2 0-3.3-2.7-5.9-6-5.9zm0 8.2a2.3 2.3 0 1 1 0-4.6 2.3 2.3 0 0 1 0 4.6z"/><path d="M4 18.5l4-1.5 4 1.5 4-1.5 4 1.5v2.8l-4-1.5-4 1.5-4-1.5-4 1.5v-2.8z" opacity="0.88"/></svg>`;
+
+    const drawerHtml =
+      this.lobbyDrawer !== "none"
+        ? `
+          <div class="modal-backdrop" id="menu-drawer-backdrop">
+            <div class="menu-drawer-card">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+                <h2 style="font-size:19px; font-weight:900; color:#6a3d20;">
+                  ${this.lobbyDrawer === "profile" ? "👤 بطاقتك في الحي" : this.lobbyDrawer === "coop" ? "👥 اللعب الجماعي مع صحابك" : "⚙️ إعدادات المشروع"}
+                </h2>
+                <button class="clay-btn btn-ghost" id="btn-drawer-close">إغلاق ✕</button>
+              </div>
+
+              <div style="display:flex; flex-direction:column; gap:12px;">
                 <div>
-                  <h1 style="font-size:22px; font-weight:900; color:var(--teal); line-height:1.1;">المشروع (EL-MASHRO3)</h1>
-                  <div style="font-size:12px; color:var(--terracotta); font-weight:800;">حي المشاريع — نسخة الكو-أوب</div>
+                  <label style="font-size:12px; font-weight:900; color:#6a3d20; display:block; margin-bottom:4px;">اسمك في الحي</label>
+                  <input class="clay-input" id="lobby-name" value="${net.playerName}" placeholder="مثلاً: يوسف" />
+                </div>
+
+                <div>
+                  <label style="font-size:12px; font-weight:900; color:#6a3d20; display:block; margin-bottom:6px;">اختار دورك في الفريق</label>
+                  <div class="role-grid">
+                    ${(Object.keys(ROLES) as RoleId[])
+                      .map((r) => {
+                        const role = ROLES[r];
+                        return `
+                          <button class="role-card ${net.role === r ? "active" : ""}" data-pick-role="${r}">
+                            <div class="title">${role.emoji} ${role.titleAr}</div>
+                            <div class="desc">${role.shortDescAr}</div>
+                          </button>
+                        `;
+                      })
+                      .join("")}
+                  </div>
+                </div>
+
+                <div style="border-top:2px dashed rgba(119,63,32,0.18); padding-top:10px; display:flex; flex-direction:column; gap:8px;">
+                  <div style="display:grid; grid-template-columns:1fr auto; gap:8px;">
+                    <input class="clay-input" id="lobby-code" value="${this.lobbyInviteCode}" placeholder="كود الدعوة (6 حروف)" style="text-transform:uppercase; text-align:center;" />
+                    <button class="clay-btn btn-primary" id="btn-join-code">ادخل بالكود 🚀</button>
+                  </div>
+                  <div style="display:grid; grid-template-columns:1fr auto; gap:8px;">
+                    <input class="clay-input" id="lobby-new-group" value="${this.lobbyGroupName}" placeholder="أو افتح مشروع جديد (مثلاً: كافيه السعادة)" />
+                    <button class="clay-btn btn-mint" id="btn-create-group">افتح جديد ✨</button>
+                  </div>
                 </div>
               </div>
-              <img class="hero-preview" src="/assets/hero-art.svg" alt="حي المشاريع" />
-            </div>
-            <div class="saber-tip">
-              ☕ "مشاريع؟ على القهوة — افتح مشروعك مع صحابك وشوف مين فيكم هيخرب المشروع الأول!"
             </div>
           </div>
+        `
+        : "";
 
-          <div style="display:flex; flex-direction:column; gap:10px;">
-            <div>
-              <label style="font-size:12px; font-weight:800; display:block; margin-bottom:4px;">اسمك في الحي</label>
-              <input class="clay-input" id="lobby-name" value="${net.playerName}" placeholder="مثلاً: يوسف" />
-            </div>
-
-            <div>
-              <label style="font-size:12px; font-weight:800; display:block; margin-bottom:6px;">اختار دورك في المشروع</label>
-              <div class="role-grid">
-                ${(Object.keys(ROLES) as RoleId[])
-                  .map((r) => {
-                    const role = ROLES[r];
-                    return `
-                      <button class="role-card ${net.role === r ? "active" : ""}" data-pick-role="${r}">
-                        <div class="title">${role.emoji} ${role.titleAr}</div>
-                        <div class="desc">${role.shortDescAr}</div>
-                      </button>
-                    `;
-                  })
-                  .join("")}
-              </div>
-            </div>
-
-            <div style="border-top:1.5px dashed rgba(31,75,79,0.18); padding-top:10px; display:flex; flex-direction:column; gap:8px;">
-              <div style="display:grid; grid-template-columns:1fr auto; gap:8px;">
-                <input class="clay-input" id="lobby-code" value="MASH33" placeholder="كود الدعوة (6 حروف)" style="text-transform:uppercase; text-align:center;" />
-                <button class="clay-btn btn-primary" id="btn-join-code">ادخل بالكود 🚀</button>
-              </div>
-              <div style="display:grid; grid-template-columns:1fr auto; gap:8px;">
-                <input class="clay-input" id="lobby-new-group" placeholder="أو اعمل مشروع جديد (مثلاً: كافيه السعادة)" />
-                <button class="clay-btn btn-mint" id="btn-create-group">افتح جديد ✨</button>
-              </div>
-            </div>
+    const html = `
+      <div class="menu-top-bar">
+        <button class="clay-pill-profile" id="btn-menu-profile" title="تعديل الاسم والدور">
+          ${profileSvg}
+          <div class="profile-meta">
+            <span class="profile-name">${net.playerName || "يوسف"}</span>
+            <span class="profile-role">${roleInfo.emoji} ${roleInfo.titleAr}</span>
           </div>
+        </button>
+
+        <div class="clay-square-group">
+          <button class="clay-square-btn" id="btn-menu-settings" title="إعدادات الدور والغرفة">
+            ${gearSvg}
+          </button>
+          <button class="clay-square-btn" id="btn-menu-mute" title="كتم / تشغيل الصوت">
+            ${speakerSvg}
+          </button>
         </div>
       </div>
+
+      <div class="menu-stage ${this.lobbyDioramaPreview ? "diorama-mode" : ""}">
+        ${
+          this.lobbyDioramaPreview
+            ? `
+              <div class="diorama-bar">
+                <span style="font-weight:900; color:#6a3d20; font-size:13px; padding:0 6px;">🏙️ اسحب لتدوير مجسم حي المشاريع</span>
+                <button class="clay-btn btn-coral" id="btn-diorama-play">ابدأ اللعب الآن ▶️</button>
+                <button class="clay-btn btn-ghost" id="btn-diorama-back">رجوع للقائمة ↩️</button>
+              </div>
+            `
+            : `
+              <div class="menu-center-stack">
+                <div class="wood-plaque">
+                  <div class="wood-plaque-crest">
+                    <span class="wood-carve-wing"></span>
+                    <span class="wood-carve-dot"></span>
+                    <span class="wood-carve-wing"></span>
+                  </div>
+                  <span class="wood-rivet tl"></span>
+                  <span class="wood-rivet tr"></span>
+                  <span class="wood-rivet bl"></span>
+                  <span class="wood-rivet br"></span>
+                  <div class="wood-title">المشروع</div>
+                  <div class="wood-subtitle-pill">حي المشاريع · EL-MASHRO3</div>
+                </div>
+
+                <button class="clay-menu-btn clay-coral" id="btn-menu-play">
+                  <span class="btn-icon-box">${playSvg}</span>
+                  <span class="btn-label-slot">ابدأ اللعب</span>
+                </button>
+
+                <button class="clay-menu-btn clay-mint" id="btn-menu-coop">
+                  <span class="btn-icon-box">${coopSvg}</span>
+                  <span class="btn-label-slot">لعب جماعي مع صحابك</span>
+                </button>
+
+                <button class="clay-menu-btn clay-mustard" id="btn-menu-explore">
+                  <span class="btn-icon-box">${mapPinSvg}</span>
+                  <span class="btn-label-slot">استعراض الحي 3D</span>
+                </button>
+              </div>
+            `
+        }
+      </div>
+
+      ${drawerHtml}
     `;
+
+    if (!this.setRootHtml(html)) return;
+
+    // Top bar actions
+    document.getElementById("btn-menu-profile")?.addEventListener("click", () => {
+      sfx.playPop();
+      this.lobbyDrawer = "profile";
+      this.renderLobby();
+    });
+    document.getElementById("btn-menu-settings")?.addEventListener("click", () => {
+      sfx.playPop();
+      this.lobbyDrawer = "settings";
+      this.renderLobby();
+    });
+    document.getElementById("btn-menu-mute")?.addEventListener("click", () => {
+      sfx.muted = !sfx.muted;
+      this.renderLobby();
+    });
+
+    // Main 3 tactile clay buttons
+    document.getElementById("btn-menu-play")?.addEventListener("click", async () => {
+      sfx.playPop();
+      this.lobbyDioramaPreview = false;
+      this.lobbyScreen = "join_friends";
+      this.renderLobby();
+      if (!net.streetRoom) await this.ensureLobbyConnected();
+    });
+
+    document.getElementById("btn-menu-coop")?.addEventListener("click", async () => {
+      sfx.playPop();
+      this.lobbyDioramaPreview = false;
+      this.lobbyScreen = "join_friends";
+      this.renderLobby();
+      if (!net.streetRoom) await this.ensureLobbyConnected();
+    });
+
+    document.getElementById("btn-menu-explore")?.addEventListener("click", () => {
+      sfx.playPop();
+      this.lobbyDioramaPreview = true;
+      this.handlers.onMenuViewChange?.("diorama");
+      this.renderLobby();
+    });
+
+    // Diorama preview bar actions
+    document.getElementById("btn-diorama-play")?.addEventListener("click", async () => {
+      sfx.playPop();
+      this.lobbyDioramaPreview = false;
+      this.lobbyScreen = "join_friends";
+      this.renderLobby();
+      if (!net.streetRoom) await this.ensureLobbyConnected();
+    });
+    document.getElementById("btn-diorama-back")?.addEventListener("click", () => {
+      sfx.playPop();
+      this.lobbyDioramaPreview = false;
+      this.handlers.onMenuViewChange?.("cafe");
+      this.renderLobby();
+    });
+
+    // Drawer events
+    document.getElementById("btn-drawer-close")?.addEventListener("click", () => {
+      sfx.playPop();
+      this.lobbyDrawer = "none";
+      this.renderLobby();
+    });
+    document.getElementById("menu-drawer-backdrop")?.addEventListener("click", (ev) => {
+      if (ev.target === ev.currentTarget) {
+        this.lobbyDrawer = "none";
+        this.renderLobby();
+      }
+    });
+
+    const syncInputs = () => {
+      const nameVal = (document.getElementById("lobby-name") as HTMLInputElement | null)?.value.trim();
+      if (nameVal) net.playerName = nameVal;
+      const codeVal = (document.getElementById("lobby-code") as HTMLInputElement | null)?.value.trim().toUpperCase();
+      if (codeVal !== undefined) this.lobbyInviteCode = codeVal || "MASH33";
+      const grpVal = (document.getElementById("lobby-new-group") as HTMLInputElement | null)?.value;
+      if (grpVal !== undefined) this.lobbyGroupName = grpVal;
+    };
+
+    document.getElementById("lobby-name")?.addEventListener("input", syncInputs);
+    document.getElementById("lobby-code")?.addEventListener("input", syncInputs);
+    document.getElementById("lobby-new-group")?.addEventListener("input", syncInputs);
 
     this.root.querySelectorAll<HTMLElement>("[data-pick-role]").forEach((btn) => {
       btn.onclick = () => {
+        syncInputs();
         net.role = btn.dataset.pickRole as RoleId;
         sfx.playPop();
         this.renderLobby();
       };
     });
 
-    const getName = () => (document.getElementById("lobby-name") as HTMLInputElement)?.value.trim() || "يوسف";
+    document.getElementById("btn-join-code")?.addEventListener("click", async () => {
+      syncInputs();
+      sfx.playPop();
+      this.lobbyDrawer = "none";
+      await this.handlers.onJoinGame({
+        playerName: net.playerName || "يوسف",
+        role: net.role,
+        inviteCode: this.lobbyInviteCode || "MASH33",
+      });
+    });
 
-    const joinBtn = document.getElementById("btn-join-code");
-    if (joinBtn) {
-      joinBtn.onclick = async () => {
-        const code = (document.getElementById("lobby-code") as HTMLInputElement).value.trim().toUpperCase();
-        sfx.playPop();
-        await this.handlers.onJoinGame({ playerName: getName(), role: net.role, inviteCode: code || "MASH33" });
-      };
+    document.getElementById("btn-create-group")?.addEventListener("click", async () => {
+      syncInputs();
+      sfx.playPop();
+      this.lobbyDrawer = "none";
+      await this.handlers.onJoinGame({
+        playerName: net.playerName || "يوسف",
+        role: net.role,
+        createGroupName: this.lobbyGroupName.trim() || "مشروع الصحاب",
+      });
+    });
+  }
+
+  /* =========================================================
+     SCREEN 1: JOIN LOBBY WITH FRIENDS (6-Slot Code + Pedestals)
+     ========================================================= */
+  private renderJoinFriendsScreen() {
+    const code = (this.group?.inviteCode || this.lobbyInviteCode || "MASH33").padEnd(6, " ").slice(0, 6);
+    const myGroupId = this.group?.id;
+    const groupTeammates = myGroupId
+      ? this.streetPlayers.filter((p) => p.groupId === myGroupId)
+      : [];
+
+    const slots: Array<{ name: string; role: RoleId; isSelf?: boolean } | null> = [null, null, null, null];
+    if (groupTeammates.length > 0) {
+      groupTeammates.slice(0, 4).forEach((p, idx) => {
+        slots[idx] = { name: p.name, role: p.role, isSelf: p.sessionId === this.selfSessionId };
+      });
+    } else {
+      slots[0] = { name: net.playerName || "يوسف", role: net.role, isSelf: true };
     }
 
-    const createBtn = document.getElementById("btn-create-group");
-    if (createBtn) {
-      createBtn.onclick = async () => {
-        const gName = (document.getElementById("lobby-new-group") as HTMLInputElement).value.trim() || "مشروع الصحاب";
+    const linkSvg = `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fbf2e1" stroke-width="2.5" stroke-linecap="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>`;
+
+    const html = `
+      <div class="clay-screen-canvas">
+        <div style="display:flex; flex-direction:column; align-items:center; gap:10px; width:100%;">
+          <div class="code-board-mustard">
+            <div style="display:flex; align-items:center; justify-content:space-between; width:100%; gap:8px;">
+              <div class="clay-cream-pill" style="padding:4px 14px; font-size:13px;">🔑 كود غرفة الأصحاب</div>
+              <div style="display:flex; gap:6px;">
+                <button class="clay-btn btn-ghost" style="padding:5px 11px; font-size:12px;" id="jf-join-btn">دخول الكود</button>
+                <button class="clay-btn btn-mint" style="padding:5px 11px; font-size:12px;" id="jf-new-room">غرفة جديدة ✨</button>
+              </div>
+            </div>
+            <div class="code-slots-row">
+              ${Array.from({ length: 6 })
+                .map(
+                  (_, i) =>
+                    `<input class="code-slot-input" maxlength="1" data-code-idx="${i}" value="${code[i] === " " ? "" : code[i]}" />`,
+                )
+                .join("")}
+              <button class="copy-link-btn" id="jf-copy-link" title="نسخ كود ورابط الدعوة">${linkSvg}</button>
+            </div>
+          </div>
+          <div style="font-size:12.5px; font-weight:800; color:#7e5232;">
+            ابعت الكود لأصحابك عشان يظهروا معاك على المنصات قبل اختيار المشروع!
+          </div>
+        </div>
+
+        <div class="pedestals-row">
+          ${slots
+            .map((slot, idx) =>
+              slot
+                ? `
+                  <div class="pedestal-slot">
+                    <div class="pedestal-check">✓</div>
+                    ${renderCharacterSvg(idx, slot.role)}
+                    <div class="pedestal-disc"></div>
+                    <div class="clay-cream-pill" style="padding:4px 12px; font-size:12px;">
+                      ${ROLES[slot.role].emoji} ${slot.name}${slot.isSelf ? " (أنت)" : ""}
+                    </div>
+                  </div>
+                `
+                : `
+                  <div class="pedestal-slot">
+                    <button class="pedestal-plus-btn" data-invite-slot="${idx}" title="دعوة صديق">+</button>
+                    <div class="pedestal-disc"></div>
+                    <div style="font-size:11.5px; font-weight:800; color:#966b47;">في انتظار صديق</div>
+                  </div>
+                `,
+            )
+            .join("")}
+        </div>
+
+        <div style="display:flex; align-items:center; justify-content:space-between; width:100%; max-width:920px; gap:12px; flex-wrap:wrap;">
+          <button class="clay-cream-pill" id="jf-back" style="cursor:pointer; border:none;">
+            ↩️ القائمة الرئيسية
+          </button>
+          <button class="clay-cta-coral" id="jf-next">
+            التالي: اختار المشروع ▶
+          </button>
+          <div class="clay-cream-pill" style="padding:5px 12px;">
+            <span>👤</span>
+            <input id="jf-player-name" value="${net.playerName}" placeholder="اسمك" style="border:none; background:transparent; font-family:inherit; font-weight:900; color:#6c3e20; width:96px; outline:none;" />
+          </div>
+        </div>
+      </div>
+    `;
+
+    if (!this.setRootHtml(html)) return;
+
+    const slotInputs = Array.from(this.root.querySelectorAll<HTMLInputElement>("[data-code-idx]"));
+    const readCode = () => slotInputs.map((el) => el.value.toUpperCase()).join("").trim();
+
+    slotInputs.forEach((inp, idx) => {
+      inp.addEventListener("input", () => {
+        inp.value = inp.value.toUpperCase().replace(/[^A-Z0-9]/g, "");
+        if (inp.value && idx < 5) slotInputs[idx + 1]?.focus();
+        const combined = readCode();
+        if (combined) this.lobbyInviteCode = combined;
+      });
+      inp.addEventListener("keydown", (ev) => {
+        if (ev.key === "Backspace" && !inp.value && idx > 0) {
+          slotInputs[idx - 1]?.focus();
+        } else if (ev.key === "Enter") {
+          document.getElementById("jf-join-btn")?.click();
+        }
+      });
+      inp.addEventListener("paste", (ev) => {
+        const text = ev.clipboardData?.getData("text")?.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6);
+        if (!text) return;
+        ev.preventDefault();
+        text.split("").forEach((ch, j) => {
+          if (slotInputs[j]) slotInputs[j].value = ch;
+        });
+        this.lobbyInviteCode = text;
+      });
+    });
+
+    document.getElementById("jf-player-name")?.addEventListener("input", (e) => {
+      const val = (e.target as HTMLInputElement).value.trim();
+      if (val) net.playerName = val;
+    });
+
+    document.getElementById("jf-copy-link")?.addEventListener("click", () => {
+      const invite = this.group?.inviteCode || this.lobbyInviteCode || "MASH33";
+      const shareUrl = `${window.location.origin}/?code=${invite}`;
+      navigator.clipboard?.writeText(shareUrl).catch(() => {});
+      sfx.playSuccess();
+      this.showToast(`🔗 تم نسخ رابط الدعوة (${invite})!`, "success");
+    });
+
+    this.root.querySelectorAll("[data-invite-slot]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.getElementById("jf-copy-link")?.click();
+      });
+    });
+
+    document.getElementById("jf-join-btn")?.addEventListener("click", async () => {
+      const entered = readCode() || "MASH33";
+      this.lobbyInviteCode = entered;
+      sfx.playPop();
+      await this.ensureLobbyConnected();
+      this.showToast(`🔑 تم الاتصال بالغرفة ${entered}`, "success");
+    });
+
+    document.getElementById("jf-new-room")?.addEventListener("click", async () => {
+      sfx.playPop();
+      const gName = `مشروع ${net.playerName || "الصحاب"}`;
+      await this.ensureLobbyConnected(gName);
+      this.showToast("✨ تم فتح غرفة جديدة! ابعت الكود لأصحابك", "success");
+    });
+
+    document.getElementById("jf-back")?.addEventListener("click", () => {
+      sfx.playPop();
+      this.lobbyScreen = "main";
+      this.handlers.onMenuViewChange?.("cafe");
+      this.renderLobby();
+    });
+
+    document.getElementById("jf-next")?.addEventListener("click", async () => {
+      sfx.playPop();
+      if (!net.streetRoom) await this.ensureLobbyConnected();
+      this.lobbyScreen = "choose_project";
+      this.renderLobby();
+    });
+  }
+
+  /* =========================================================
+     SCREEN 2: CHOOSE PROJECT TO START WITH (3+ Clay Cards)
+     ========================================================= */
+  private renderChooseProjectScreen() {
+    const featuredIds: Array<Exclude<BusinessType, "empty">> = ["cafe", "supermarket", "gaming"];
+    const extraIds: Array<Exclude<BusinessType, "empty">> = ["bakery", "bookstore"];
+    const bgByBiz: Record<string, string> = {
+      cafe: "#f7e0d2",
+      supermarket: "#bfe6e1",
+      gaming: "#f7b5a4",
+    };
+
+    const cash = this.group?.cash ?? 5000;
+    const hype = this.group?.hype ?? 15;
+
+    const html = `
+      <div class="clay-screen-canvas">
+        <div class="clay-cream-pill" style="padding:8px 22px; font-size:14px;">
+          <span>👤 ${net.playerName}</span>
+          <span style="opacity:0.35;">|</span>
+          <span>🏪 اختار نوع مشروعكم</span>
+          <span style="opacity:0.35;">|</span>
+          <span>💰 ${cash.toLocaleString("en-US")} ج.م</span>
+          <span style="opacity:0.35;">|</span>
+          <span>⚡ ${hype}</span>
+        </div>
+
+        <div style="display:flex; flex-direction:column; align-items:center; gap:14px; width:100%;">
+          <div class="project-cards-row">
+            ${featuredIds
+              .map((id) => {
+                const b = BUSINESSES[id];
+                const isSel = this.rentBizType === id;
+                const popScore = id === "cafe" ? 85 : id === "supermarket" ? 90 : 88;
+                const hypeScore = id === "gaming" ? 95 : id === "cafe" ? 82 : 76;
+                return `
+                  <div class="project-clay-card ${isSel ? "selected" : ""}" data-choose-biz="${id}">
+                    <div class="project-art-box" style="background:${bgByBiz[id]};">
+                      ${renderShopPreviewSvg(id)}
+                    </div>
+                    <div class="clay-cream-pill" style="padding:5px 16px; font-size:15px;">
+                      ${b.emoji} ${b.titleAr}
+                    </div>
+                    <div style="font-size:11.5px; color:#7b5234; text-align:center; line-height:1.45; min-height:34px;">
+                      ${b.descAr}
+                    </div>
+                    <div class="gauge-trio">
+                      <div class="clay-gauge">
+                        <div class="clay-gauge-ring" style="border:4px solid #e6b048;">🪙</div>
+                        <span class="clay-gauge-val">${b.setupCost} ج.م</span>
+                      </div>
+                      <div class="clay-gauge">
+                        <div class="clay-gauge-ring" style="border:4px solid #f0be53;">⭐</div>
+                        <span class="clay-gauge-val">طلب ${popScore}%</span>
+                      </div>
+                      <div class="clay-gauge">
+                        <div class="clay-gauge-ring" style="border:4px solid #5bc5d4;">⚡</div>
+                        <span class="clay-gauge-val">هايب ${hypeScore}%</span>
+                      </div>
+                    </div>
+                    <button class="mustard-check-btn">${isSel ? "✓ تم الاختيار" : "✓"}</button>
+                  </div>
+                `;
+              })
+              .join("")}
+          </div>
+
+          <div style="display:flex; gap:10px; flex-wrap:wrap; justify-content:center;">
+            ${extraIds
+              .map((id) => {
+                const b = BUSINESSES[id];
+                const isSel = this.rentBizType === id;
+                return `
+                  <button class="clay-cream-pill" data-choose-biz="${id}" style="cursor:pointer; border:3px solid ${isSel ? "#e47052" : "rgba(173,134,92,0.35)"};">
+                    ${b.emoji} ${b.titleAr} (${b.setupCost} ج.م) ${isSel ? "✓" : ""}
+                  </button>
+                `;
+              })
+              .join("")}
+          </div>
+        </div>
+
+        <div style="display:flex; align-items:center; justify-content:space-between; width:100%; max-width:920px; gap:12px;">
+          <button class="clay-cream-pill" id="cp-back" style="cursor:pointer; border:none;">◀ رجوع للأصدقاء</button>
+          <button class="clay-cta-coral" id="cp-next">التالي: توزيع الأدوار ▶</button>
+        </div>
+      </div>
+    `;
+
+    if (!this.setRootHtml(html)) return;
+
+    this.root.querySelectorAll<HTMLElement>("[data-choose-biz]").forEach((el) => {
+      el.addEventListener("click", () => {
+        this.rentBizType = el.dataset.chooseBiz as Exclude<BusinessType, "empty">;
         sfx.playPop();
-        await this.handlers.onJoinGame({ playerName: getName(), role: net.role, createGroupName: gName });
-      };
+        this.renderChooseProjectScreen();
+      });
+    });
+
+    document.getElementById("cp-back")?.addEventListener("click", () => {
+      sfx.playPop();
+      this.lobbyScreen = "join_friends";
+      this.renderLobby();
+    });
+
+    document.getElementById("cp-next")?.addEventListener("click", () => {
+      sfx.playPop();
+      this.lobbyScreen = "choose_roles";
+      this.renderLobby();
+    });
+  }
+
+  /* =========================================================
+     SCREEN 3: ROLES FOR EACH USER (4 Vertical Colored Cards)
+     ========================================================= */
+  private renderChooseRolesScreen() {
+    const roleOrder: RoleId[] = ["manager", "marketing", "ops", "finance"];
+    const myGroupId = this.group?.id;
+    const teammates = myGroupId ? this.streetPlayers.filter((p) => p.groupId === myGroupId) : [];
+
+    const html = `
+      <div class="clay-screen-canvas">
+        <div class="clay-cream-pill" style="padding:8px 26px; gap:20px; font-size:14px;">
+          <span>⭐ اختيار الأدوار</span>
+          <span style="opacity:0.35;">|</span>
+          <span>🏆 فريق ${this.group?.name || "المشروع"}</span>
+          <span style="opacity:0.35;">|</span>
+          <span>🎮 ${BUSINESSES[this.rentBizType].titleAr}</span>
+        </div>
+
+        <div class="roles-clay-grid">
+          ${roleOrder
+            .map((r) => {
+              const role = ROLES[r];
+              const isSelected = net.role === r;
+              const claimants = teammates.filter((t) => t.role === r);
+              const badgeText =
+                claimants.length > 0
+                  ? claimants.map((c) => (c.sessionId === this.selfSessionId ? "أنت" : c.name)).join("، ")
+                  : isSelected
+                    ? "أنت"
+                    : "";
+              return `
+                <div class="role-clay-pillar r-${r} ${isSelected ? "selected" : ""}" data-pick-role-card="${r}">
+                  ${badgeText ? `<div class="role-avatar-medal">🏅 ${badgeText}</div>` : ""}
+                  ${renderRoleCardArtSvg(r)}
+                  <div class="role-title-slot">${role.titleAr}</div>
+                  <div class="role-desc-text">${role.shortDescAr}</div>
+                  <div style="font-size:11px; opacity:0.9; font-weight:800;">🎯 ${role.miniGameNameAr}</div>
+                  <div class="role-pick-pill">${isSelected ? "✓ دورك الحالي" : "اختر هذا الدور"}</div>
+                </div>
+              `;
+            })
+            .join("")}
+        </div>
+
+        <div style="display:flex; align-items:center; justify-content:space-between; width:100%; max-width:920px; gap:12px;">
+          <button class="clay-cream-pill" id="cr-back" style="cursor:pointer; border:none;">◀ رجوع للمشروع</button>
+          <button class="clay-cta-coral" id="cr-next">التالي: استئجار مكان المحل ▶</button>
+        </div>
+      </div>
+    `;
+
+    if (!this.setRootHtml(html)) return;
+
+    this.root.querySelectorAll<HTMLElement>("[data-pick-role-card]").forEach((card) => {
+      card.addEventListener("click", () => {
+        const picked = card.dataset.pickRoleCard as RoleId;
+        net.role = picked;
+        this.handlers.onRoleChange?.(picked);
+        sfx.playPop();
+        this.renderChooseRolesScreen();
+      });
+    });
+
+    document.getElementById("cr-back")?.addEventListener("click", () => {
+      sfx.playPop();
+      this.lobbyScreen = "choose_project";
+      this.renderLobby();
+    });
+
+    document.getElementById("cr-next")?.addEventListener("click", () => {
+      sfx.playPop();
+      this.lobbyScreen = "rent_place";
+      this.handlers.onMenuViewChange?.("rent");
+      if (this.selectedRentPlotId) {
+        this.handlers.onRentFocusPlot?.(this.selectedRentPlotId);
+      }
+      this.renderLobby();
+    });
+  }
+
+  /* =========================================================
+     SCREEN 4: RENT THE PLACE FOR THE SHOP (Over Live 3D Map)
+     ========================================================= */
+  private renderRentPlaceScreen() {
+    const emptyPlots = Object.values(this.plots).filter((p) => p.businessType === "empty");
+    const chosenPlot =
+      emptyPlots.find((p) => p.id === this.selectedRentPlotId) ||
+      emptyPlots[0] ||
+      Object.values(this.plots)[0];
+
+    if (chosenPlot && this.selectedRentPlotId !== chosenPlot.id) {
+      this.selectedRentPlotId = chosenPlot.id;
     }
+
+    const biz = BUSINESSES[this.rentBizType];
+    const cash = this.group?.cash ?? 5000;
+    const rep = this.group?.reputation ?? 25;
+    const hype = this.group?.hype ?? 15;
+    const rentDay = chosenPlot?.rentPerDay ?? 200;
+    const totalCost = biz.setupCost + rentDay;
+    const posLabel =
+      chosenPlot?.position === "corner"
+        ? "ناصية (×1.30 زحمة)"
+        : chosenPlot?.position === "mid"
+          ? "شارع رئيسي (×1.00)"
+          : chosenPlot?.position === "end"
+            ? "آخر الشارع (×0.85)"
+            : "داخل الحارة (×0.70)";
+    const myExistingShop = Object.values(this.plots).find((p) => p.groupId && p.groupId === this.group?.id);
+
+    const html = `
+      <div class="rent-overlay-stage">
+        <div class="rent-top-bar">
+          <div style="display:flex; align-items:center; gap:10px;">
+            <button class="clay-cream-pill" id="rp-back" style="cursor:pointer; border:none; padding:8px 14px;">◀ رجوع</button>
+            <span class="rent-stat-chip">🪙 ${cash.toLocaleString("en-US")} ج.م</span>
+          </div>
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <span class="rent-stat-chip">⚡ هايب ${hype}</span>
+            <span class="rent-stat-chip" style="background:#eab349; color:#3d240b;">⭐ سمعة ${rep}</span>
+          </div>
+        </div>
+
+        <div class="rent-bottom-row">
+          <div style="display:flex; gap:8px; align-items:center; pointer-events:auto;">
+            <button class="clay-cream-pill" id="rp-prev-plot" style="cursor:pointer; border:none; padding:9px 14px;">◀ قطعة سابقة</button>
+            <button class="clay-cream-pill" id="rp-next-plot" style="cursor:pointer; border:none; padding:9px 14px;">قطعة تالية ▶</button>
+            ${
+              myExistingShop
+                ? `<button class="clay-btn btn-mint" id="rp-enter-existing">🚶 دخول الشارع (${myExistingShop.shopName})</button>`
+                : ""
+            }
+          </div>
+
+          <div class="rent-drawer-card">
+            <div class="rent-plot-preview">
+              ${renderEmptyPlotPreviewSvg()}
+              <div style="text-align:left; flex:1;">
+                <div style="font-size:15px; font-weight:900; color:#6a3d20;">
+                  📍 ${chosenPlot?.nameAr || "قطعة متاحة"}
+                </div>
+                <div style="font-size:11.5px; font-weight:800; color:#9a673f; margin-top:2px;">
+                  ${posLabel}
+                </div>
+                <div style="font-size:11px; color:#508c81; font-weight:800; margin-top:3px;">
+                  اضغط على أي دبوس 3D في الخريطة للاختيار
+                </div>
+              </div>
+            </div>
+
+            <div class="gauge-trio">
+              <div class="clay-gauge">
+                <div class="clay-gauge-ring" style="border:4px solid #5ac4b7;">👣</div>
+                <span class="clay-gauge-val">زحمة ${chosenPlot?.baseTraffic ?? 90}</span>
+              </div>
+              <div class="clay-gauge">
+                <div class="clay-gauge-ring" style="border:4px solid #e8b04b;">🪙</div>
+                <span class="clay-gauge-val">${rentDay} ج.م/يوم</span>
+              </div>
+              <div class="clay-gauge">
+                <div class="clay-gauge-ring" style="border:4px solid #ee7959;">🔑</div>
+                <span class="clay-gauge-val">${biz.setupCost} تجهيز</span>
+              </div>
+            </div>
+
+            <div>
+              <label style="font-size:11.5px; font-weight:900; color:#6a3d20; display:block; margin-bottom:4px;">
+                اسم ${biz.titleAr}
+              </label>
+              <input class="clay-input" id="rp-shop-name" value="${this.rentShopName}" placeholder="${biz.titleAr} - ${this.group?.name || "الصحاب"}" />
+            </div>
+
+            <div style="display:flex; justify-content:space-between; align-items:center; font-size:13px; font-weight:900; color:#6a3d20; padding:0 4px;">
+              <span>إجمالي الافتتاح:</span>
+              <span>🪙 ${totalCost.toLocaleString("en-US")} ج.م</span>
+            </div>
+
+            <button class="clay-cta-coral" id="rp-confirm-rent" style="width:100%; padding:12px 18px;">
+              استئجار وفتح المحل 🚀
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    if (!this.setRootHtml(html)) return;
+
+    document.getElementById("rp-shop-name")?.addEventListener("input", (e) => {
+      this.rentShopName = (e.target as HTMLInputElement).value;
+    });
+
+    const cyclePlot = (delta: number) => {
+      if (emptyPlots.length === 0) return;
+      const curIdx = Math.max(0, emptyPlots.findIndex((p) => p.id === chosenPlot?.id));
+      const next = emptyPlots[(curIdx + delta + emptyPlots.length) % emptyPlots.length];
+      this.selectedRentPlotId = next.id;
+      this.handlers.onRentFocusPlot?.(next.id);
+      sfx.playPop();
+      this.renderRentPlaceScreen();
+    };
+
+    document.getElementById("rp-prev-plot")?.addEventListener("click", () => cyclePlot(-1));
+    document.getElementById("rp-next-plot")?.addEventListener("click", () => cyclePlot(1));
+
+    document.getElementById("rp-back")?.addEventListener("click", () => {
+      sfx.playPop();
+      this.lobbyScreen = "choose_roles";
+      this.handlers.onMenuViewChange?.("cafe");
+      this.renderLobby();
+    });
+
+    document.getElementById("rp-enter-existing")?.addEventListener("click", () => {
+      sfx.playPop();
+      this.handlers.onEnterWorld?.(net.role);
+    });
+
+    document.getElementById("rp-confirm-rent")?.addEventListener("click", () => {
+      if (!chosenPlot) {
+        this.handlers.onEnterWorld?.(net.role);
+        return;
+      }
+      sfx.playSuccess();
+      const finalName = this.rentShopName.trim() || `${biz.titleAr} - ${this.group?.name || "الصحاب"}`;
+      net.rentPlot(chosenPlot.id, this.rentBizType, finalName);
+      this.handlers.onEnterWorld?.(net.role);
+    });
   }
 
   private renderStreetPanel(myOwnedPlot?: PlotSnapshot): string {
@@ -568,37 +1527,33 @@ export class GameUiController {
 
   private renderRoleTabContent(): string {
     if (this.activeTab === "finance") {
-      const bizId = (this.shopState.businessType || "cafe") as Exclude<BusinessType, "empty">;
-      const biz = BUSINESSES[bizId] ?? BUSINESSES.cafe;
       const debt = Number(this.shopState.debt || 0);
       const cam = Boolean(this.shopState.cameraInstalled);
+      const waitingCusts = this.simCustomers.filter((c) => c.state === "queued" || c.state === "checking_out");
 
       return `
-        <div style="font-weight:800; font-size:13px; margin-bottom:6px;">⚡ ميني-جيم الكاشير (دوس على طلب الزبون بسرعة!):</div>
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+          <span style="font-weight:800; font-size:13px;">🧾 طابور الكاشير (${waitingCusts.length}):</span>
+          <button class="clay-btn btn-primary" style="padding:5px 10px; font-size:12px;" id="btn-panel-cashier">افتح الكاشير 💳</button>
+        </div>
         ${
-          this.orders.length === 0
-            ? `<div style="text-align:center; padding:16px; color:var(--muted); font-size:12.5px; background:#fff; border-radius:12px;">
-                 ${this.shopState.shiftActive ? "في انتظار الزباين الجايين..." : "ابدأ الشيفت عشان الزباين تدخل الطابور!"}
+          waitingCusts.length === 0
+            ? `<div style="text-align:center; padding:12px; color:var(--muted); font-size:12px; background:#fff; border-radius:12px;">
+                 ${this.shopState.shopOpen ? "الزباين بيتسوقوا على الرفوف حاليًا..." : "افتح المحل 🟢 عشان الزباين تبدأ تتسوق!"}
                </div>`
-            : this.orders
-                .map((o) => {
-                  const pct = Math.max(0, Math.min(100, Math.round((o.patience / Math.max(1, o.maxPatience)) * 100)));
+            : waitingCusts
+                .map((c) => {
+                  const pct = Math.max(0, Math.min(100, Math.round((c.patience / Math.max(1, c.maxPatience)) * 100)));
                   return `
                     <div class="order-card">
                       <div style="display:flex; justify-content:space-between; font-size:12.5px; font-weight:800;">
-                        <span>${o.avatarEmoji} ${o.nameAr} ${o.isVip ? "🌟VIP" : ""}</span>
-                        <span>طلب: ${o.itemEmoji} ${o.itemLabelAr}</span>
+                        <span>${c.avatarEmoji} ${c.nameAr} ${c.isVip ? "🌟VIP" : ""}</span>
+                        <span>${c.paymentMethod === "cash" ? "💵 كاش" : "💳 فيزا"} · ${c.totalPrice} ج.م</span>
                       </div>
                       <div class="patience-bar"><div class="patience-fill ${pct < 35 ? "low" : ""}" style="width:${pct}%"></div></div>
-                      <div style="display:flex; gap:5px; flex-wrap:wrap;">
-                        ${biz.items
-                          .map(
-                            (it) => `<button class="clay-btn ${it.id === o.itemId ? "btn-mustard" : "btn-ghost"}" style="flex:1; padding:6px 8px; font-size:11.5px;" data-serve-order="${o.id}" data-item-id="${it.id}">
-                              ${it.emoji} ${it.labelAr}
-                            </button>`,
-                          )
-                          .join("")}
-                      </div>
+                      <button class="clay-btn btn-mustard" style="width:100%; font-size:12px;" data-open-cust-cashier="${c.id}">
+                        🧾 امسح المنتجات واحسب (${c.cartItems.length} أصناف)
+                      </button>
                     </div>
                   `;
                 })
@@ -841,6 +1796,10 @@ export class GameUiController {
       sfx.playPop();
       this.handlers.onCameraPreset?.("toggle_cam");
     });
+    document.getElementById("btn-toggle-iso")?.addEventListener("click", () => {
+      sfx.playPop();
+      this.handlers.onCameraPreset?.("toggle_iso");
+    });
     document.getElementById("btn-toggle-panel")?.addEventListener("click", () => {
       sfx.playPop();
       this.panelCollapsed = !this.panelCollapsed;
@@ -1068,6 +2027,264 @@ export class GameUiController {
     document.getElementById("btn-summary-street")?.addEventListener("click", () => {
       this.shiftSummary = null;
       this.handlers.onExitShop();
+    });
+
+    // Supermarket Simulator HUD & Modals
+    document.getElementById("btn-toggle-open")?.addEventListener("click", () => {
+      sfx.playPop();
+      this.handlers.onSendShopMsg("toggle_open");
+    });
+    document.getElementById("btn-open-pc")?.addEventListener("click", () => {
+      sfx.playPop();
+      this.openMarketOs("orders");
+    });
+    document.getElementById("btn-open-cashier")?.addEventListener("click", () => {
+      sfx.playPop();
+      this.openCashier();
+    });
+    document.getElementById("btn-panel-cashier")?.addEventListener("click", () => {
+      sfx.playPop();
+      this.openCashier();
+    });
+    this.root.querySelectorAll<HTMLElement>("[data-open-cust-cashier]").forEach((btn) => {
+      btn.onclick = () => {
+        sfx.playPop();
+        this.openCashier(btn.dataset.openCustCashier);
+      };
+    });
+    document.getElementById("btn-dump-floor")?.addEventListener("click", () => {
+      sfx.playAlert();
+      this.handlers.onSendShopMsg("dispose_empty_box", { method: "floor" });
+    });
+    document.getElementById("btn-logout-menu")?.addEventListener("click", () => {
+      sfx.playPop();
+      this.handlers.onLogoutToMenu?.();
+    });
+
+    // MarketOS PC Modal events
+    document.getElementById("btn-pc-close")?.addEventListener("click", () => {
+      this.marketOsOpen = false;
+      this.render();
+    });
+    document.getElementById("marketos-backdrop")?.addEventListener("click", (ev) => {
+      if (ev.target === ev.currentTarget) {
+        this.marketOsOpen = false;
+        this.render();
+      }
+    });
+    document.getElementById("btn-pc-toggle-open")?.addEventListener("click", () => {
+      sfx.playPop();
+      this.handlers.onSendShopMsg("toggle_open");
+    });
+    this.root.querySelectorAll<HTMLElement>("[data-pc-tab]").forEach((btn) => {
+      btn.onclick = () => {
+        this.marketOsTab = btn.dataset.pcTab as "orders" | "pricing" | "furniture";
+        sfx.playPop();
+        this.render();
+      };
+    });
+    this.root.querySelectorAll<HTMLElement>("[data-cart-delta]").forEach((btn) => {
+      btn.onclick = () => {
+        const [pid, deltaStr] = (btn.dataset.cartDelta || "").split(":");
+        const next = Math.max(0, Math.min(10, (this.pcCart[pid] || 0) + Number(deltaStr)));
+        this.pcCart[pid] = next;
+        sfx.playPop();
+        this.render();
+      };
+    });
+    document.getElementById("btn-pc-place-order")?.addEventListener("click", () => {
+      const items = Object.entries(this.pcCart)
+        .filter(([, boxes]) => boxes > 0)
+        .map(([productId, boxes]) => ({ productId, boxes }));
+      if (items.length === 0) return;
+      sfx.playCash();
+      this.handlers.onSendShopMsg("pc_place_order", { items });
+      this.pcCart = {};
+      this.marketOsOpen = false;
+      this.render();
+    });
+    this.root.querySelectorAll<HTMLInputElement>("[data-price-slider]").forEach((slider) => {
+      slider.oninput = () => {
+        const pid = slider.dataset.priceSlider || "";
+        this.draftPrices[pid] = Number(slider.value);
+        const numInput = document.getElementById(`price-input-${pid}`) as HTMLInputElement | null;
+        if (numInput) numInput.value = slider.value;
+      };
+    });
+    this.root.querySelectorAll<HTMLInputElement>("[id^='price-input-']").forEach((inp) => {
+      const pid = inp.id.replace("price-input-", "");
+      inp.oninput = () => {
+        const v = Math.round(Number(inp.value) || 0);
+        if (v > 0) this.draftPrices[pid] = v;
+      };
+      inp.onkeydown = (ev) => {
+        if (ev.key === "Enter") {
+          const btn = this.root.querySelector<HTMLElement>(`[data-price-save="${pid}"]`);
+          btn?.click();
+        }
+      };
+    });
+    this.root.querySelectorAll<HTMLElement>("[data-price-save]").forEach((btn) => {
+      btn.onclick = () => {
+        const pid = btn.dataset.priceSave || "";
+        const numInput = document.getElementById(`price-input-${pid}`) as HTMLInputElement | null;
+        const val = Math.max(2, Math.round(Number(numInput?.value || 0)));
+        if (!pid || !val) return;
+        delete this.draftPrices[pid];
+        sfx.playSuccess();
+        this.handlers.onSendShopMsg("set_product_price", { productId: pid, price: val });
+      };
+    });
+    this.root.querySelectorAll<HTMLElement>("[data-price-step]").forEach((btn) => {
+      btn.onclick = () => {
+        const [pid, stepStr] = (btn.dataset.priceStep || "").split(":");
+        const p = this.products.find((x) => x.id === pid);
+        if (!p) return;
+        sfx.playPop();
+        this.handlers.onSendShopMsg("set_product_price", {
+          productId: pid,
+          price: Math.max(2, p.retailPrice + Number(stepStr)),
+        });
+      };
+    });
+    this.root.querySelectorAll<HTMLElement>("[data-buy-place]").forEach((btn) => {
+      btn.onclick = () => {
+        const kind = btn.dataset.buyPlace as FurnitureKind;
+        this.marketOsOpen = false;
+        this.handlers.onStartPlacement?.(kind);
+        this.render();
+      };
+    });
+    this.root.querySelectorAll<HTMLElement>("[data-buy-instant]").forEach((btn) => {
+      btn.onclick = () => {
+        sfx.playCash();
+        this.handlers.onSendShopMsg("buy_furniture", { kind: btn.dataset.buyInstant });
+      };
+    });
+    document.getElementById("btn-pc-expand")?.addEventListener("click", () => {
+      sfx.playSuccess();
+      this.handlers.onSendShopMsg("expand_shop");
+    });
+
+    // Cashier Station Modal events
+    document.getElementById("btn-cashier-close")?.addEventListener("click", () => {
+      this.cashierCustomerId = null;
+      this.render();
+    });
+    document.getElementById("cashier-backdrop")?.addEventListener("click", (ev) => {
+      if (ev.target === ev.currentTarget) {
+        this.cashierCustomerId = null;
+        this.render();
+      }
+    });
+    this.root.querySelectorAll<HTMLElement>("[data-scan-unit]").forEach((btn) => {
+      btn.onclick = () => {
+        const idx = Number(btn.dataset.scanUnit);
+        if (idx === this.cashierScannedCount) {
+          sfx.playBeep();
+          this.cashierScannedCount += 1;
+          this.render();
+        }
+      };
+    });
+    this.root.querySelectorAll<HTMLElement>("[data-add-bill]").forEach((btn) => {
+      btn.onclick = () => {
+        sfx.playPop();
+        this.cashierCashSum += Number(btn.dataset.addBill || 0);
+        this.render();
+      };
+      btn.oncontextmenu = (ev) => {
+        ev.preventDefault();
+        sfx.playPop();
+        this.cashierCashSum = 0;
+        this.render();
+      };
+    });
+    document.getElementById("btn-clear-cash")?.addEventListener("click", () => {
+      sfx.playPop();
+      this.cashierCashSum = 0;
+      this.render();
+    });
+    const advanceCashierQueue = (completedId: string) => {
+      const next = this.simCustomers.find(
+        (cust) => cust.id !== completedId && (cust.state === "checking_out" || cust.state === "queued"),
+      );
+      this.cashierCustomerId = next ? next.id : null;
+      this.cashierScannedCount = 0;
+      this.cashierCashSum = 0;
+      this.cashierCardStr = "";
+      this.render();
+    };
+    document.getElementById("btn-confirm-cash")?.addEventListener("click", () => {
+      if (!this.cashierCustomerId) return;
+      const doneId = this.cashierCustomerId;
+      sfx.playCash();
+      this.handlers.onSendShopMsg("complete_checkout", {
+        customerId: doneId,
+        scannedCount: this.cashierScannedCount,
+        tenderedValue: this.cashierCashSum,
+      });
+      advanceCashierQueue(doneId);
+    });
+    this.root.querySelectorAll<HTMLElement>("[data-pos-key]").forEach((btn) => {
+      btn.onclick = () => {
+        sfx.playBeep();
+        const k = btn.dataset.posKey || "";
+        if (k === "C") this.cashierCardStr = "";
+        else if (k === "⌫") this.cashierCardStr = this.cashierCardStr.slice(0, -1);
+        else if (this.cashierCardStr.length < 6) this.cashierCardStr += k;
+        this.render();
+      };
+    });
+    document.getElementById("btn-confirm-card")?.addEventListener("click", () => {
+      if (!this.cashierCustomerId) return;
+      const doneId = this.cashierCustomerId;
+      sfx.playCash();
+      this.handlers.onSendShopMsg("complete_checkout", {
+        customerId: doneId,
+        scannedCount: this.cashierScannedCount,
+        tenderedValue: Number(this.cashierCardStr || 0),
+      });
+      advanceCashierQueue(doneId);
+    });
+
+    // Shelf Inspect / Stocking Modal events
+    document.getElementById("btn-shelf-close")?.addEventListener("click", () => {
+      this.activeFurnitureId = null;
+      this.render();
+    });
+    document.getElementById("shelf-backdrop")?.addEventListener("click", (ev) => {
+      if (ev.target === ev.currentTarget) {
+        this.activeFurnitureId = null;
+        this.render();
+      }
+    });
+    document.getElementById("btn-store-held-box")?.addEventListener("click", () => {
+      if (!this.activeFurnitureId) return;
+      sfx.playRestock();
+      this.handlers.onSendShopMsg("stock_shelf_slot", { furnitureId: this.activeFurnitureId });
+      this.activeFurnitureId = null;
+      this.render();
+    });
+    this.root.querySelectorAll<HTMLElement>("[data-take-rack]").forEach((btn) => {
+      btn.onclick = () => {
+        sfx.playPop();
+        this.handlers.onSendShopMsg("take_box_from_rack", { productId: btn.dataset.takeRack });
+        this.activeFurnitureId = null;
+        this.render();
+      };
+    });
+    this.root.querySelectorAll<HTMLElement>("[data-stock-slot]").forEach((btn) => {
+      btn.onclick = () => {
+        if (!this.activeFurnitureId) return;
+        const [slotStr, amtStr] = (btn.dataset.stockSlot || "").split(":");
+        sfx.playRestock();
+        this.handlers.onSendShopMsg("stock_shelf_slot", {
+          furnitureId: this.activeFurnitureId,
+          slotIndex: Number(slotStr) as 0 | 1,
+          amount: Number(amtStr),
+        });
+      };
     });
   }
 }

@@ -2,8 +2,16 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
-import type { BusinessType, DistrictDefinition, PlotSnapshot, VoteRecord } from "@mashro3/shared/types";
+import type {
+  BusinessType,
+  DistrictDefinition,
+  PlacedFurnitureRecord,
+  PlotSnapshot,
+  SidewalkBoxRecord,
+  VoteRecord,
+} from "@mashro3/shared/types";
 import { calcRentPerDay, getChapterForXp } from "@mashro3/shared/economy";
+import { MARKET_PRODUCTS, createStarterFurniture } from "@mashro3/shared";
 
 const require = createRequire(import.meta.url);
 const districtData = require("../../../packages/shared/src/world/district.json") as DistrictDefinition;
@@ -11,6 +19,16 @@ const districtData = require("../../../packages/shared/src/world/district.json")
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.resolve(__dirname, "../../data");
 const STATE_FILE = path.join(DATA_DIR, "mashro3-state.json");
+
+export interface PersistedSupermarketData {
+  gridTier: 1 | 2 | 3;
+  retailPrices: Record<string, number>;
+  storageBoxes: Record<string, number>;
+  furniture: PlacedFurnitureRecord[];
+  sidewalkBoxes: SidewalkBoxRecord[];
+  emptyBoxesOnFloor: number;
+  aiCashierHired: boolean;
+}
 
 export interface GroupRecord {
   id: string;
@@ -30,6 +48,32 @@ export interface GroupRecord {
   staffCount: number;
   cameraInstalled: boolean;
   voteHistory: VoteRecord[];
+  supermarket?: PersistedSupermarketData;
+}
+
+export function createDefaultSupermarketData(): PersistedSupermarketData {
+  const retailPrices: Record<string, number> = {};
+  const storageBoxes: Record<string, number> = {};
+  for (const p of MARKET_PRODUCTS) {
+    retailPrices[p.id] = p.recommendedPrice;
+    storageBoxes[p.id] = 1;
+  }
+  return {
+    gridTier: 1,
+    retailPrices,
+    storageBoxes,
+    furniture: createStarterFurniture(),
+    sidewalkBoxes: [],
+    emptyBoxesOnFloor: 0,
+    aiCashierHired: false,
+  };
+}
+
+export function ensureSupermarketData(group: GroupRecord): PersistedSupermarketData {
+  if (!group.supermarket) {
+    group.supermarket = createDefaultSupermarketData();
+  }
+  return group.supermarket;
 }
 
 export interface PersistedState {
@@ -133,6 +177,7 @@ class GameStore {
       staffCount: 1,
       cameraInstalled: false,
       voteHistory: [],
+      supermarket: createDefaultSupermarketData(),
     };
 
     return {
@@ -213,6 +258,7 @@ class GameStore {
       staffCount: 1,
       cameraInstalled: false,
       voteHistory: [],
+      supermarket: createDefaultSupermarketData(),
     };
     this.state.groups[id] = group;
     this.state.inviteToGroupId[code] = id;
