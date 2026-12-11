@@ -53,6 +53,7 @@
 | `slopeLimitDeg` | 46 | | أقصى ميل للمنحدر |
 | `gravity` / `groundSnap` | 24 / 0.28 | | جاذبية والتزام الأرض |
 | `fixedStep` / `maxSubSteps` | 1/60 / 5 | | محاكاة ثابتة ومحمية من spiral-of-death |
+| `slideIterations` | 2 | | مرات حل التصادم في الـsub-step (زوايا نضيفة) |
 
 ### الكاميرا — `CAMERA`
 - `streetDistance` 6.2 / `shopDistance` 4.1 (تتقصّر تلقائيًا عند الحجب).
@@ -60,7 +61,7 @@
 - `minPitch -1.05` .. `maxPitch 0.40` (clamp عمودي).
 - `collisionPadding` 0.18 (مسافة أمان قبل الحيطة).
 - `hideAvatarBelow` 0.55 / `hideLabelBelow` 0.95.
-- `recenter`: `enabled`, `delayMs 1100`, `rate 1.5`, `minError 0.22`, `maxError 2.2` — بيشتغل فقط وأنت ماشي لقدام ورافغ إيدك عن الكاميرا.
+- `recenter`: `enabled`, `delayMs 1100`, `rate 1.5`, `minError 0.22`, `maxError 2.2` — بيشتغل فقط وأنت ماشي لقدام ورافع إيدك عن الكاميرا.
 - `touchSensitivity` 0.0062، `mouseSensitivity` 0.0045.
 
 ### اللمس — `TOUCH`
@@ -92,7 +93,8 @@
 |---|---|
 | حركة قطرية | `dir` بيتطبّع في الـcontroller (`hypot`)، مش في الـinput. |
 | باب المحل الضيق | الفجوة `|x| < 2` في كولدرز الواجهة؛ تم اختبار المرور والدخول والخروج. |
-| حيطة/رف | axis-separated slide + depenetration؛ مش بيلزق في الأركان. |
+| حيطة/رف | circle-vs-AABB closest-point slide: دفع على عمود الحائط + إلغاء سرعة الدخول بس، فالمشي القطري بيكمّل ومش بيلزق في الأركان. |
+| الأثاث | الكولدرز بتتولد من `SupermarketBuilder.getFurnitureColliders()` بنفس المقاس والدوران والشبكة، فالرفوف المشتراة بتمنع اللاعب والكاميرا. |
 | الكاميرا جوه حيطة | spring-arm مبني على Ray/AABB، snap للداخل فورًا وease للخارج. |
 | كاميرا قريبة جدًا | إخفاء الأفاتار < 0.55 والليبل < 0.95، مع رفع هدف النظر لو مضغوطة. |
 | لمس متزامن | كل إصبع له pointerId مستقل؛ الجويستيك والكاميرا شغالين مع بعض. |

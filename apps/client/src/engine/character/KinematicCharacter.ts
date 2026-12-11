@@ -170,17 +170,14 @@ export class KinematicCharacter {
       );
     }
 
-    // Horizontal: move then resolve per axis so the body slides along walls.
+    // Horizontal: integrate the full delta then push the body out of every
+    // overlapping box and project velocity onto the wall tangent. Closest-point
+    // pushing (instead of axis snapping) keeps diagonal movement smooth and
+    // stops the body sticking on wall corners.
     const feet = this.position.y;
-    if (this.velocity.x !== 0) {
-      this.position.x += this.velocity.x * h;
-      this.resolveAxis("x", this.velocity.x, boxes, feet);
-    }
-    if (this.velocity.z !== 0) {
-      this.position.z += this.velocity.z * h;
-      this.resolveAxis("z", this.velocity.z, boxes, feet);
-    }
-    this.depenetrate(boxes, feet);
+    this.position.x += this.velocity.x * h;
+    this.position.z += this.velocity.z * h;
+    this.resolveHorizontal(boxes, feet);
 
     // Vertical: gravity + ground snapping (steps up to `stepOffset`).
     const ground = groundAt(this.position.x, this.position.z);
@@ -212,85 +209,86 @@ export class KinematicCharacter {
     this.grounded = false;
   }
 
-  private resolveAxis(
-    axis: "x" | "z",
-    delta: number,
-    boxes: CollisionBox[],
-    feet: number,
-  ) {
+  /**
+   * Circle-vs-AABB resolution for the XZ plane.
+   *
+   * Each pass finds the closest point on every box to the body centre, pushes
+   * the body out along that normal and removes only the velocity component that
+   * points into the wall. Running it a couple of times resolves corners where
+   * two walls overlap the body at once.
+   */
+  private resolveHorizontal(boxes: CollisionBox[], feet: number) {
     const t = this.tuning;
     const r = t.radius;
-    const px = this.position.x;
-    const pz = this.position.z;
+    const footprint = r * r;
+    const iterations = Math.max(1, t.slideIterations);
 
-    for (let i = 0; i < boxes.length; i++) {
-      const b = boxes[i];
-      const top = b.maxY ?? Infinity;
-      if (top <= feet + t.stepOffset) continue;
-      const bottom = b.minY ?? -Infinity;
-      if (bottom >= feet + t.height) continue;
+    for (let pass = 0; pass < iterations; pass++) {
+      let touched = false;
 
-      if (
-        px + r <= b.minX ||
-        px - r >= b.maxX ||
-        pz + r <= b.minZ ||
-        pz - r >= b.maxZ
-      ) {
-        continue;
+      for (let i = 0; i < boxes.length; i++) {
+        const b = boxes[i];
+        const top = b.maxY ?? Infinity;
+        if (top <= feet + t.stepOffset) continue;
+        const bottom = b.minY ?? -Infinity;
+        if (bottom >= feet + t.height) continue;
+
+        const px = this.position.x;
+        const pz = this.position.z;
+        const nearestX = px < b.minX ? b.minX : px > b.maxX ? b.maxX : px;
+        const nearestZ = pz < b.minZ ? b.minZ : pz > b.maxZ ? b.maxZ : pz;
+        const dx = px - nearestX;
+        const dz = pz - nearestZ;
+        const d2 = dx * dx + dz * dz;
+        if (d2 >= footprint) continue;
+
+        let nx: number;
+        let nz: number;
+        let penetration: number;
+        if (d2 > 1e-9) {
+          const d = Math.sqrt(d2);
+          nx = dx / d;
+          nz = dz / d;
+          penetration = r - d;
+        } else {
+          // Centre is inside the box: escape through the nearest face.
+          const toLeft = px - b.minX;
+          const toRight = b.maxX - px;
+          const toFront = pz - b.minZ;
+          const toBack = b.maxZ - pz;
+          const min = Math.min(toLeft, toRight, toFront, toBack);
+          if (min === toLeft) {
+            nx = -1;
+            nz = 0;
+            penetration = toLeft + r;
+          } else if (min === toRight) {
+            nx = 1;
+            nz = 0;
+            penetration = toRight + r;
+          } else if (min === toFront) {
+            nx = 0;
+            nz = -1;
+            penetration = toFront + r;
+          } else {
+            nx = 0;
+            nz = 1;
+            penetration = toBack + r;
+          }
+        }
+
+        this.position.x += nx * penetration;
+        this.position.z += nz * penetration;
+
+        // Cancel only the inward velocity; the tangential part is the slide.
+        const intoWall = this.velocity.x * nx + this.velocity.z * nz;
+        if (intoWall < 0) {
+          this.velocity.x -= nx * intoWall;
+          this.velocity.z -= nz * intoWall;
+        }
+        touched = true;
       }
 
-      if (axis === "x") {
-        this.position.x = delta > 0 ? b.minX - r - 1e-4 : b.maxX + r + 1e-4;
-        this.velocity.x = 0;
-      } else {
-        this.position.z = delta > 0 ? b.minZ - r - 1e-4 : b.maxZ + r + 1e-4;
-        this.velocity.z = 0;
-      }
-      return;
-    }
-  }
-
-  /** Pushes the body out if furniture/item spawns inside it while standing still. */
-  private depenetrate(boxes: CollisionBox[], feet: number) {
-    const t = this.tuning;
-    const r = t.radius;
-
-    for (let i = 0; i < boxes.length; i++) {
-      const b = boxes[i];
-      const top = b.maxY ?? Infinity;
-      if (top <= feet + t.stepOffset) continue;
-      const bottom = b.minY ?? -Infinity;
-      if (bottom >= feet + t.height) continue;
-
-      const px = this.position.x;
-      const pz = this.position.z;
-      if (
-        px + r <= b.minX ||
-        px - r >= b.maxX ||
-        pz + r <= b.minZ ||
-        pz - r >= b.maxZ
-      ) {
-        continue;
-      }
-
-      const dLeft = px + r - b.minX;
-      const dRight = b.maxX - (px - r);
-      const dTop = pz + r - b.minZ;
-      const dBottom = b.maxZ - (pz - r);
-      const min = Math.min(dLeft, dRight, dTop, dBottom);
-      if (min === dLeft) {
-        this.position.x = b.minX - r - 1e-4;
-        if (this.velocity.x > 0) this.velocity.x = 0;
-      } else if (min === dRight) {
-        this.position.x = b.maxX + r + 1e-4;
-        if (this.velocity.x < 0) this.velocity.x = 0;
-      } else if (min === dTop) {
-        this.position.z = b.minZ - r - 1e-4;
-        if (this.velocity.z > 0) this.velocity.z = 0;
-      } else {
-        this.position.z = b.maxZ + r + 1e-4;
-        if (this.velocity.z < 0) this.velocity.z = 0;
-      }
+      if (!touched) break;
     }
   }
 }

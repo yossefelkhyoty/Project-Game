@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { MARKET_PRODUCT_MAP } from "@mashro3/shared";
 import type { CustomerOrder, CustomerSimSnapshot, FurnitureKind, PlacedFurnitureRecord } from "@mashro3/shared/types";
 import { models, type CharacterRig } from "./modelLoader";
+import { GROUND_Y, furnitureBounds } from "./config";
 import {
   makeCardboardTexture,
   makeRegisterScreenTexture,
@@ -60,6 +61,8 @@ export class SupermarketBuilder {
   private floatingPops: Array<{ sprite: THREE.Sprite; vy: number; age: number; maxAge: number }> = [];
   private placementGhost: THREE.Group | null = null;
   private lastFurnitureSig = "";
+  private lastFurniture: PlacedFurnitureRecord[] = [];
+  private lastFurnitureGrid = 10;
   private cameraProp?: THREE.Group;
   private cameraLed?: THREE.Mesh;
   private breakerBox?: THREE.Mesh;
@@ -96,6 +99,46 @@ export class SupermarketBuilder {
       gx: Math.max(0, Math.min(gridSize - 1, gx)),
       gz: Math.max(0, Math.min(gridSize - 1, gz)),
     };
+  }
+
+  /**
+   * World-space AABBs for the live furniture layout. The builder owns the
+   * dimensions, so gameplay collision and the camera spring arm can never
+   * disagree with what the player sees (rotation included).
+   */
+  public getFurnitureColliders(): Array<{
+    minX: number;
+    maxX: number;
+    minZ: number;
+    maxZ: number;
+    minY: number;
+    maxY: number;
+  }> {
+    const out: Array<{
+      minX: number;
+      maxX: number;
+      minZ: number;
+      maxZ: number;
+      minY: number;
+      maxY: number;
+    }> = [];
+    for (let i = 0; i < this.lastFurniture.length; i++) {
+      const f = this.lastFurniture[i];
+      const size = furnitureBounds(f.kind);
+      const swap = f.rot % 2 === 1;
+      const w = swap ? size.d : size.w;
+      const d = swap ? size.w : size.d;
+      const p = this.gridToWorld(f.gx, f.gz, this.lastFurnitureGrid);
+      out.push({
+        minX: p.x - w / 2,
+        maxX: p.x + w / 2,
+        minZ: p.z - d / 2,
+        maxZ: p.z + d / 2,
+        minY: GROUND_Y.shop,
+        maxY: GROUND_Y.shop + size.h,
+      });
+    }
+    return out;
   }
 
   private buildShell() {
@@ -884,6 +927,10 @@ export class SupermarketBuilder {
   }
 
   private syncDynamicFurniture(list: PlacedFurnitureRecord[], gridSize: number, prices?: Record<string, number>) {
+    // Keep the live layout so physics/camera can ask the builder for colliders
+    // that always match the meshes below (including rotation and grid tier).
+    this.lastFurniture = list;
+    this.lastFurnitureGrid = gridSize;
     const sig = JSON.stringify(list) + `_${gridSize}_${JSON.stringify(prices || {})}`;
     if (sig === this.lastFurnitureSig) return;
     this.lastFurnitureSig = sig;

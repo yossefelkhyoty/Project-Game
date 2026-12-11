@@ -36,6 +36,8 @@ export interface MovementTuning {
   fixedStep: number;
   /** Upper bound on physics sub-steps per rendered frame (spiral-of-death guard). */
   maxSubSteps: number;
+  /** Collision solver passes per sub-step (2 resolves wall corners cleanly). */
+  slideIterations: number;
 }
 
 const SHARED_MOVEMENT: Omit<MovementTuning, "walkSpeed" | "jogSpeed" | "sprintSpeed"> = {
@@ -51,6 +53,7 @@ const SHARED_MOVEMENT: Omit<MovementTuning, "walkSpeed" | "jogSpeed" | "sprintSp
   groundSnap: 0.28,
   fixedStep: 1 / 60,
   maxSubSteps: 5,
+  slideIterations: 2,
 };
 
 /** Outdoor: roomy streets, a bit faster than indoors. */

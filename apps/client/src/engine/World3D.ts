@@ -20,7 +20,6 @@ import {
   QUALITY,
   SHOP_MOVEMENT,
   STREET_MOVEMENT,
-  furnitureBounds,
   isMobileDevice,
 } from "./config";
 import {
@@ -827,17 +826,8 @@ export class World3D {
 
       // Bought / moved furniture follows the live grid, so the camera reacts
       // immediately when a shelf is placed in front of the player.
-      for (const f of this.currentFurniture) {
-        const size = furnitureBounds(f.kind);
-        let w = size.w;
-        let d = size.d;
-        if (f.rot % 2 === 1) {
-          const t = w;
-          w = d;
-          d = t;
-        }
-        const p = this.market.gridToWorld(f.gx, f.gz, this.currentGridSize);
-        add(p.x - w / 2 - 0.06, p.x + w / 2 + 0.06, p.z - d / 2 - 0.06, p.z + d / 2 + 0.06, 0, size.h);
+      for (const b of this.market.getFurnitureColliders()) {
+        add(b.minX - 0.06, b.maxX + 0.06, b.minZ - 0.06, b.maxZ + 0.06, b.minY, b.maxY);
       }
     } else {
       for (const b of this.streetObstacles) {
@@ -1275,25 +1265,9 @@ export class World3D {
 
       for (const b of this.shopObstacles) list.push({ ...b, maxY: 2.2 });
 
-      // Bought furniture blocks the player too, not only the camera.
-      for (const f of this.currentFurniture) {
-        const size = furnitureBounds(f.kind);
-        let w = size.w;
-        let d = size.d;
-        if (f.rot % 2 === 1) {
-          const t = w;
-          w = d;
-          d = t;
-        }
-        const p = this.market.gridToWorld(f.gx, f.gz, this.currentGridSize);
-        list.push({
-          minX: p.x - w / 2,
-          maxX: p.x + w / 2,
-          minZ: p.z - d / 2,
-          maxZ: p.z + d / 2,
-          maxY: GROUND_Y.shop + size.h,
-        });
-      }
+      // Furniture colliders come from the builder so meshes, rotation and grid
+      // tier always match what the player can bump into.
+      for (const b of this.market.getFurnitureColliders()) list.push(b);
     } else {
       for (const b of this.streetObstacles) list.push({ ...b });
 
