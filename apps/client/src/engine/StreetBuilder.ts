@@ -51,6 +51,8 @@ export interface StreetCollider {
   maxX: number;
   minZ: number;
   maxZ: number;
+  /** Optional height used by the camera spring arm; gameplay collision is 2D. */
+  maxY?: number;
 }
 
 export interface MovingCar {
@@ -914,16 +916,16 @@ export class StreetBuilder {
 
   public getStreetColliders(): StreetCollider[] {
     const list: StreetCollider[] = [
-      // Central fountain basin
-      { minX: -4.4, maxX: 4.4, minZ: 9.1, maxZ: 17.9 },
+      // Central fountain basin (low: the camera can look over it)
+      { minX: -4.4, maxX: 4.4, minZ: 9.1, maxZ: 17.9, maxY: 1.6 },
       // Flanking Hero block buildings
-      { minX: -13.6, maxX: -8.0, minZ: -16.0, maxZ: -7.0 },
-      { minX: 8.0, maxX: 13.6, minZ: -16.0, maxZ: -7.0 },
+      { minX: -13.6, maxX: -8.0, minZ: -16.0, maxZ: -7.0, maxY: 12 },
+      { minX: 8.0, maxX: 13.6, minZ: -16.0, maxZ: -7.0, maxY: 12 },
       // Grand Emerald building
-      { minX: 27.3, maxX: 39.1, minZ: -14.9, maxZ: -6.1 },
+      { minX: 27.3, maxX: 39.1, minZ: -14.9, maxZ: -6.1, maxY: 12 },
       // Cafe alley buildings (keeps walkable cobblestone lane open between X=-33 and X=-26!)
-      { minX: -26.5, maxX: -22.2, minZ: -20.0, maxZ: -5.0 },
-      { minX: -37.2, maxX: -32.8, minZ: -20.0, maxZ: -5.0 },
+      { minX: -26.5, maxX: -22.2, minZ: -20.0, maxZ: -5.0, maxY: 11 },
+      { minX: -37.2, maxX: -32.8, minZ: -20.0, maxZ: -5.0, maxY: 11 },
     ];
     for (const s of DISTRICT_SLOTS) {
       list.push({
@@ -931,6 +933,7 @@ export class StreetBuilder {
         maxX: s.x + 3.9,
         minZ: s.z - 3.3,
         maxZ: s.z + 3.3,
+        maxY: 11,
       });
     }
     return list;

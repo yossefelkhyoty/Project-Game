@@ -57,15 +57,27 @@ export class CharacterRig extends THREE.Group {
   }
 
   /**
-   * Picks idle / walk / sprint from a normalized speed (0 = standing).
+   * Picks idle / walk / jog / sprint from the current speed.
+   * GLB packs only ship walk + sprint clips, so jog reuses the walk clip at a
+   * higher playback rate (that is what makes the stride read as a jog).
+   * `backpedal` reverses the walk clip so the feet match backwards travel.
    */
-  public playLocomotion(speed: number, runThreshold = 4.6) {
-    if (speed < 0.25) {
+  public playLocomotion(
+    speed: number,
+    runThreshold = 4.6,
+    backpedal = false,
+    walkThreshold = runThreshold * 0.55,
+  ) {
+    if (speed < 0.22) {
       this.play("idle", 0.25);
-    } else if (speed > runThreshold) {
-      this.play("sprint", 0.16, THREE.MathUtils.clamp(speed / 7.5, 0.85, 1.5));
+    } else if (backpedal) {
+      this.play("walk", 0.2, -THREE.MathUtils.clamp(speed / 3.4, 0.8, 1.35));
+    } else if (speed >= runThreshold) {
+      this.play("sprint", 0.16, THREE.MathUtils.clamp(speed / 7.5, 0.9, 1.5));
+    } else if (speed >= walkThreshold * 1.35) {
+      this.play("walk", 0.18, THREE.MathUtils.clamp(speed / (walkThreshold * 1.55), 1.1, 1.65));
     } else {
-      this.play("walk", 0.16, THREE.MathUtils.clamp(speed / 3.4, 0.8, 1.6));
+      this.play("walk", 0.16, THREE.MathUtils.clamp(speed / (walkThreshold * 1.15), 0.8, 1.1));
     }
   }
 }

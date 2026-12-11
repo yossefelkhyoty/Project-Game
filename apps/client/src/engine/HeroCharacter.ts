@@ -9,7 +9,7 @@ export class HeroCharacterRig extends THREE.Group {
   private headGroup = new THREE.Group();
   private selfieStickGroup = new THREE.Group();
 
-  private animMode: "idle" | "walk" | "sprint" = "idle";
+  private animMode: "idle" | "walk" | "jog" | "sprint" = "idle";
   private animPhase = 0;
   private animSpeed = 1;
   private holdingBox = false;
@@ -226,18 +226,32 @@ export class HeroCharacterRig extends THREE.Group {
 
   public play(clipName: string, _fade = 0.18, timeScale = 1) {
     if (clipName === "sprint") this.animMode = "sprint";
+    else if (clipName === "jog") this.animMode = "jog";
     else if (clipName === "walk") this.animMode = "walk";
     else this.animMode = "idle";
     this.animSpeed = timeScale;
   }
 
-  public playLocomotion(speed: number, runThreshold = 4.6) {
-    if (speed < 0.25) {
+  /**
+   * Four locomotion tiers: idle → walk → jog → sprint. `walkThreshold` comes
+   * from the movement config so the animation always matches the real speed.
+   */
+  public playLocomotion(
+    speed: number,
+    runThreshold = 4.6,
+    backpedal = false,
+    walkThreshold = runThreshold * 0.55,
+  ) {
+    if (speed < 0.22) {
       this.play("idle", 0.2, 1);
-    } else if (speed > runThreshold) {
-      this.play("sprint", 0.15, THREE.MathUtils.clamp(speed / 7.0, 0.9, 1.5));
+    } else if (backpedal) {
+      this.play("walk", 0.18, -THREE.MathUtils.clamp(speed / 3.4, 0.8, 1.35));
+    } else if (speed >= runThreshold) {
+      this.play("sprint", 0.15, THREE.MathUtils.clamp(speed / 9.5, 0.9, 1.4));
+    } else if (speed >= walkThreshold * 1.35) {
+      this.play("jog", 0.16, THREE.MathUtils.clamp(speed / (walkThreshold * 1.8), 0.85, 1.25));
     } else {
-      this.play("walk", 0.15, THREE.MathUtils.clamp(speed / 3.4, 0.8, 1.5));
+      this.play("walk", 0.16, THREE.MathUtils.clamp(speed / (walkThreshold * 1.4), 0.8, 1.2));
     }
   }
 
@@ -254,8 +268,10 @@ export class HeroCharacterRig extends THREE.Group {
       return;
     }
 
-    const freq = this.animMode === "sprint" ? 11.5 : 8.2;
-    const amp = this.animMode === "sprint" ? 0.72 : 0.48;
+    const sprinting = this.animMode === "sprint";
+    const jogging = this.animMode === "jog";
+    const freq = sprinting ? 11.8 : jogging ? 9.6 : 7.0;
+    const amp = sprinting ? 0.72 : jogging ? 0.58 : 0.44;
     this.animPhase += dt * freq * this.animSpeed;
 
     const swing = Math.sin(this.animPhase) * amp;
@@ -266,11 +282,13 @@ export class HeroCharacterRig extends THREE.Group {
       this.leftArmPivot.rotation.x = -0.95;
       this.rightArmPivot.rotation.x = -0.95;
     } else {
-      this.leftArmPivot.rotation.x = -swing * 0.85;
-      this.rightArmPivot.rotation.x = -0.42 + swing * 0.45;
+      const armSwing = sprinting ? 1.15 : jogging ? 1.0 : 0.85;
+      this.leftArmPivot.rotation.x = -swing * armSwing;
+      this.rightArmPivot.rotation.x = -0.42 + swing * (armSwing * 0.55);
     }
 
-    this.bodyGroup.position.y = Math.abs(Math.cos(this.animPhase)) * (this.animMode === "sprint" ? 0.06 : 0.035);
+    const bob = sprinting ? 0.06 : jogging ? 0.045 : 0.03;
+    this.bodyGroup.position.y = Math.abs(Math.cos(this.animPhase)) * bob;
     this.headGroup.rotation.y = THREE.MathUtils.lerp(this.headGroup.rotation.y, 0, Math.min(1, dt * 8));
   }
 }

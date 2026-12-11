@@ -1685,3 +1685,237 @@ body.fps-mode #hud3d .xhair {
   }
 }
 
+/* =========================================================
+   TOUCH CONTROLS (joystick + look area + action buttons)
+   =========================================================
+   #touch-look sits BELOW the HUD (z-index 9 < #ui-root 10) so a drag that
+   starts on a HUD button never rotates the camera, and HUD panels stay
+   clickable. #touch-pad (stick/buttons) is above everything at 13. */
+#touch-look {
+  position: fixed;
+  inset: 0;
+  z-index: 9;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+#touch-look.off,
+#touch-pad.off {
+  display: none;
+}
+
+#touch-pad {
+  position: fixed;
+  inset: 0;
+  z-index: 13;
+  pointer-events: none;
+  touch-action: none;
+  --joy-size: clamp(104px, 25vmin, 150px);
+  -webkit-tap-highlight-color: transparent;
+}
+
+#touch-pad .tc-joy {
+  position: absolute;
+  left: calc(18px + env(safe-area-inset-left, 0px));
+  bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+  width: var(--joy-size);
+  height: var(--joy-size);
+  border-radius: 50%;
+  pointer-events: auto;
+  touch-action: none;
+  background: radial-gradient(circle at 50% 42%, rgba(242, 228, 203, 0.22), rgba(18, 41, 43, 0.44));
+  border: 2px solid rgba(242, 228, 203, 0.42);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28), inset 0 0 24px rgba(0, 0, 0, 0.22);
+  backdrop-filter: blur(3px);
+}
+
+#touch-pad .tc-joy.active {
+  border-color: rgba(232, 176, 75, 0.9);
+}
+
+.tc-joy-ring {
+  position: absolute;
+  inset: 14%;
+  border-radius: 50%;
+  border: 2px dashed rgba(242, 228, 203, 0.28);
+  pointer-events: none;
+}
+
+.tc-joy-knob {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 46%;
+  height: 46%;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  background: linear-gradient(180deg, #fdf4e3 0%, #e8cfae 100%);
+  border: 2px solid rgba(255, 255, 255, 0.75);
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.32);
+  pointer-events: none;
+  will-change: transform;
+}
+
+.tc-joy-hint {
+  position: absolute;
+  left: 50%;
+  bottom: -20px;
+  transform: translateX(-50%);
+  font-size: 10.5px;
+  font-weight: 800;
+  color: rgba(242, 228, 203, 0.75);
+  letter-spacing: 0.3px;
+  pointer-events: none;
+}
+
+#touch-pad .tc-actions {
+  position: absolute;
+  right: calc(14px + env(safe-area-inset-right, 0px));
+  bottom: calc(22px + env(safe-area-inset-bottom, 0px));
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+  pointer-events: none;
+}
+
+.tc-btn {
+  pointer-events: auto;
+  touch-action: none;
+  font-family: inherit;
+  font-weight: 900;
+  color: #20302f;
+  border: 2px solid rgba(255, 255, 255, 0.7);
+  background: linear-gradient(180deg, #fdf4e3 0%, #e9d3b2 100%);
+  box-shadow: 0 5px 14px rgba(0, 0, 0, 0.3);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.09s ease, filter 0.09s ease;
+  user-select: none;
+}
+
+.tc-btn.held {
+  transform: scale(0.93);
+  filter: brightness(0.96);
+}
+
+.tc-sprint {
+  width: clamp(62px, 15vmin, 76px);
+  height: clamp(62px, 15vmin, 76px);
+  border-radius: 50%;
+  font-size: clamp(24px, 6vmin, 30px);
+}
+
+.tc-sprint.auto,
+.tc-sprint.held {
+  background: linear-gradient(180deg, #ffe6a8 0%, #e8b04b 100%);
+  box-shadow: 0 0 0 4px rgba(232, 176, 75, 0.28), 0 5px 16px rgba(0, 0, 0, 0.3);
+}
+
+.tc-interact {
+  display: none;
+  width: clamp(78px, 20vmin, 100px);
+  height: clamp(78px, 20vmin, 100px);
+  border-radius: 50%;
+  padding: 8px;
+  font-size: clamp(10.5px, 2.7vmin, 12.5px);
+  line-height: 1.2;
+  text-align: center;
+  color: #fff8eb;
+  background: linear-gradient(180deg, #2f7d74 0%, #1f5751 100%);
+  border-color: rgba(232, 176, 75, 0.8);
+  box-shadow: 0 0 0 3px rgba(232, 176, 75, 0.2), 0 6px 18px rgba(0, 0, 0, 0.35);
+  overflow: hidden;
+}
+
+.tc-interact.show {
+  display: flex;
+  animation: tc-pop 0.16s ease-out;
+}
+
+.tc-mini {
+  width: clamp(42px, 10vmin, 48px);
+  height: clamp(42px, 10vmin, 48px);
+  border-radius: 14px;
+  font-size: clamp(18px, 4.4vmin, 21px);
+  opacity: 0.9;
+}
+
+@keyframes tc-pop {
+  from {
+    transform: scale(0.78);
+    opacity: 0;
+  }
+  to {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+/* Scene fade used when entering/leaving the shop (door transition). */
+#scene-fade {
+  position: fixed;
+  inset: 0;
+  z-index: 14;
+  background: #12292b;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.26s ease;
+}
+
+#scene-fade.on {
+  opacity: 0.92;
+  transition: opacity 0.07s ease;
+}
+
+/* Touch mode trims desktop-only HUD helpers. */
+body.touch-ui-on .keycap-row {
+  display: none;
+}
+
+body.touch-ui-on #mini-wrap {
+  width: 158px;
+  top: calc(74px + env(safe-area-inset-top, 0px));
+  left: calc(12px + env(safe-area-inset-left, 0px));
+}
+
+body.touch-ui-on #mini-wrap .mini-head kbd {
+  display: none;
+}
+
+@supports (padding: env(safe-area-inset-top)) {
+  body.touch-ui-on #ui-root {
+    padding-top: calc(10px + env(safe-area-inset-top, 0px));
+    padding-right: calc(10px + env(safe-area-inset-right, 0px));
+    padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+    padding-left: calc(10px + env(safe-area-inset-left, 0px));
+  }
+}
+
+@media (max-width: 560px) {
+  body.touch-ui-on #mini-wrap {
+    width: 126px;
+  }
+  body.touch-ui-on .top-hud {
+    gap: 6px;
+  }
+  body.touch-ui-on .top-hud .clay-btn {
+    padding: 7px 10px;
+    font-size: 12px;
+  }
+}
+
+/* Keep the action buttons clear of the expanded shop panel on touch layouts. */
+body.touch-ui-on.hud-panel-open #touch-pad .tc-actions {
+  display: none;
+}
+
+/* On phones the wrapped top HUD would collide with the minimap; the 🗺️ button
+   opens the full map instead. */
+@media (max-width: 760px) {
+  body.touch-ui-on #mini-wrap {
+    display: none;
+  }
+}
+

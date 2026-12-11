@@ -19,6 +19,8 @@ import type {
   SidewalkBoxView,
 } from "./ui/MarketModals";
 import { HudLayer } from "./ui/HudLayer";
+import { createTouchControls, type TouchControls } from "./engine/input/TouchControls";
+import { isMobileDevice } from "./engine/config";
 import { net, type GroupInfo } from "./net";
 import { sfx } from "./audio/sfx";
 
@@ -67,6 +69,7 @@ function clearSession() {
 
 const container = document.getElementById("game-container")!;
 let ui: GameUiController;
+let touch: TouchControls | null = null;
 let shopPollTimer: number | undefined;
 let cachedPlots: Record<string, PlotSnapshot> = {};
 
@@ -152,6 +155,7 @@ const world = new World3D(container, {
   },
   onHoverPrompt(promptAr) {
     ui?.setHoverPrompt(promptAr);
+    touch?.setInteractPrompt(promptAr);
   },
 });
 
@@ -522,6 +526,7 @@ ui = new GameUiController({
   async onEnterWorld(role) {
     ui.setJoined(true);
     hud.setVisible(true);
+    touch?.setVisible(true);
     ui.setMode("street");
     world.setMenuView("none");
     world.setPlayerRole(role);
@@ -545,6 +550,7 @@ ui = new GameUiController({
       await connectStreetRoom(opts);
       ui.setJoined(true);
       hud.setVisible(true);
+      touch?.setVisible(true);
       ui.setMode("street");
       world.setMenuView("none");
       world.setPlayerRole(opts.role);
@@ -618,6 +624,27 @@ ui = new GameUiController({
   },
 });
 
+// Touch layer: created once, invisible until the player enters the world.
+// `isMobileDevice()` also honours ?touch=1 so the whole UI can be QA'd on a
+// desktop browser without a phone.
+touch = createTouchControls({
+  force: isMobileDevice(),
+  onInteract() {
+    world.interact();
+  },
+  onToggleCamera() {
+    const m = world.toggleCameraMode();
+    ui.showToast(m === "third" ? "📷 منظور الشخص الثالث" : "📷 منظور الشخص الأول", "info");
+  },
+  onToggleMap() {
+    hud.toggleBigMap();
+  },
+});
+world.attachTouchInput(touch);
+// Phones/tablets start with the shop panel collapsed; the HUD eye button (👁)
+// expands it and the touch action buttons step aside while it is open.
+if (touch.enabled) ui.setPanelCollapsed(true);
+
 // Auto-restore saved session on page reload so players don't restart from the Main Menu!
 const hasInviteUrl = Boolean(new URLSearchParams(window.location.search).get("code"));
 const savedSession = !hasInviteUrl ? loadSession() : null;
@@ -633,6 +660,7 @@ if (savedSession?.joined) {
       });
       ui.setJoined(true);
       hud.setVisible(true);
+      touch?.setVisible(true);
       world.setMenuView("none");
       world.setPlayerRole(savedSession.role || "manager");
 

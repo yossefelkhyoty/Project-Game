@@ -14,6 +14,22 @@ import { models, type CharacterRig } from "./modelLoader";
 import { HeroCharacterRig } from "./HeroCharacter";
 import { makeLabelSprite } from "./textures";
 import { sfx } from "../audio/sfx";
+import {
+  CAMERA,
+  GROUND_Y,
+  QUALITY,
+  SHOP_MOVEMENT,
+  STREET_MOVEMENT,
+  furnitureBounds,
+  isMobileDevice,
+} from "./config";
+import {
+  KinematicCharacter,
+  type CollisionBox,
+  type GroundSample,
+  type MoveIntent,
+} from "./character/KinematicCharacter";
+import type { TouchInputSource } from "./input/TouchControls";
 
 export interface WorldCallbacks {
   onSelectPlot: (plotId: string) => void;
@@ -49,6 +65,69 @@ interface BoxCollider {
   maxX: number;
   minZ: number;
   maxZ: number;
+  maxY?: number;
+}
+
+interface CameraVolume {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  minZ: number;
+  maxZ: number;
+}
+
+/**
+ * Slab-method ray/AABB intersection. Returns the entry distance, or null when
+ * the ray misses (or the box is behind the origin).
+ */
+function rayBoxDistance(
+  ox: number,
+  oy: number,
+  oz: number,
+  dx: number,
+  dy: number,
+  dz: number,
+  box: CameraVolume,
+  maxDist: number,
+): number | null {
+  let tMin = 0;
+  let tMax = maxDist;
+
+  if (Math.abs(dx) < 1e-8) {
+    if (ox < box.minX || ox > box.maxX) return null;
+  } else {
+    let t1 = (box.minX - ox) / dx;
+    let t2 = (box.maxX - ox) / dx;
+    if (t1 > t2) [t1, t2] = [t2, t1];
+    tMin = Math.max(tMin, t1);
+    tMax = Math.min(tMax, t2);
+    if (tMin > tMax) return null;
+  }
+
+  if (Math.abs(dy) < 1e-8) {
+    if (oy < box.minY || oy > box.maxY) return null;
+  } else {
+    let t1 = (box.minY - oy) / dy;
+    let t2 = (box.maxY - oy) / dy;
+    if (t1 > t2) [t1, t2] = [t2, t1];
+    tMin = Math.max(tMin, t1);
+    tMax = Math.min(tMax, t2);
+    if (tMin > tMax) return null;
+  }
+
+  if (Math.abs(dz) < 1e-8) {
+    if (oz < box.minZ || oz > box.maxZ) return null;
+  } else {
+    let t1 = (box.minZ - oz) / dz;
+    let t2 = (box.maxZ - oz) / dz;
+    if (t1 > t2) [t1, t2] = [t2, t1];
+    tMin = Math.max(tMin, t1);
+    tMax = Math.min(tMax, t2);
+    if (tMin > tMax) return null;
+  }
+
+  return tMin;
 }
 
 const ROLE_COLORS: Record<RoleId, number> = {
@@ -75,7 +154,6 @@ export class World3D {
   private isoHeight = 44;
   private rentFocusTarget = new THREE.Vector3(6, 1.5, 13);
   public holdingBox = false;
-  private playerVel = new THREE.Vector3();
   private streetObstacles: BoxCollider[] = [];
   private placementKind: FurnitureKind | null = null;
   private placementRot = 0;
@@ -95,14 +173,57 @@ export class World3D {
   private playerLabel!: THREE.Sprite;
   private clickMoveTarget: THREE.Vector3 | null = null;
   private clickMarkerMesh!: THREE.Mesh;
-  private playerPos = new THREE.Vector3(0, 0.04, 1.5);
+  private readonly char = new KinematicCharacter(SHOP_MOVEMENT, 0, GROUND_Y.shop, 1.5);
   private playerFacingYaw = Math.PI;
   private currentRole: RoleId = "manager";
   private lastDoorTransitionAt = 0;
   private lastMoveSyncAt = 0;
-  private streetCamDist = 6.2;
-  private shopCamDist = 4.1;
+  private streetCamDist: number = CAMERA.streetDistance;
+  private shopCamDist: number = CAMERA.shopDistance;
   private camInitialized = false;
+  private camArmDist: number = CAMERA.streetDistance;
+  private camBlocked = false;
+  private isBackpedaling = false;
+  private cameraVolumes: CameraVolume[] = [];
+  private cameraVolumesDirty = true;
+  private cameraVolumesMode: "street" | "shop" | null = null;
+
+  // Unified input: keyboard/mouse live here, touch comes from TouchControls.
+  private touch: TouchInputSource | null = null;
+  private readonly moveIntent: MoveIntent = {
+    dirX: 0,
+    dirZ: 0,
+    magnitude: 0,
+    sprint: false,
+    backpedal: false,
+    speedScale: 1,
+  };
+  private readonly groundSample: GroundSample = { height: GROUND_Y.street, normalY: 1 };
+  private readonly groundAt = (_x: number, _z: number): GroundSample => {
+    this.groundSample.height = this.mode === "shop" ? GROUND_Y.shop : GROUND_Y.street;
+    this.groundSample.normalY = 1;
+    return this.groundSample;
+  };
+  private moveColliders: CollisionBox[] = [];
+  private moveCollidersDirty = true;
+  private moveCollidersMode: "street" | "shop" | null = null;
+
+  // Camera scratch buffers (no allocations in the render loop).
+  private readonly camTarget = new THREE.Vector3();
+  private readonly camSmoothTarget = new THREE.Vector3(0, 1.2, -4);
+  private readonly camDir = new THREE.Vector3();
+  private readonly camRight = new THREE.Vector3();
+  private readonly camDesired = new THREE.Vector3();
+  private readonly camArmDir = new THREE.Vector3();
+  private readonly camResolved = new THREE.Vector3();
+  private readonly camLook = new THREE.Vector3();
+  private readonly tmpForward = new THREE.Vector3();
+  private readonly tmpRight = new THREE.Vector3();
+  private readonly tmpVec = new THREE.Vector3();
+  private lastManualLookAt = -10000;
+  private inputForwardness = 0;
+  private camLift = 0;
+  private transitionOverlay: HTMLDivElement | null = null;
 
   // Colliders inside Supermarket (counter & aisles)
   private shopObstacles: BoxCollider[] = [
@@ -130,14 +251,22 @@ export class World3D {
   private remotePlayers = new Map<string, THREE.Group>();
   private streetWalkers: Array<{ obj: CharacterRig; dir: number; speed: number }> = [];
 
+  /** Authoritative position lives in the kinematic controller. */
+  private get playerPos(): THREE.Vector3 {
+    return this.char.position;
+  }
+
   constructor(container: HTMLElement, callbacks: WorldCallbacks) {
     this.callbacks = callbacks;
 
+    const mobile = isMobileDevice();
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.setPixelRatio(
+      Math.min(window.devicePixelRatio, mobile ? QUALITY.mobilePixelRatio : QUALITY.desktopPixelRatio),
+    );
     this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
-    this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.enabled = mobile ? QUALITY.mobileShadows : QUALITY.desktopShadows;
+    this.renderer.shadowMap.type = mobile ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.1;
     container.appendChild(this.renderer.domElement);
@@ -147,7 +276,7 @@ export class World3D {
     this.scene.fog = new THREE.FogExp2(0xf4e5cc, 0.0042);
 
     this.camera = new THREE.PerspectiveCamera(
-      52,
+      CAMERA.fov,
       (container.clientWidth || window.innerWidth) / (container.clientHeight || window.innerHeight),
       0.1,
       240,
@@ -286,7 +415,11 @@ export class World3D {
   }
 
   public setMode(mode: "street" | "shop") {
+    const changed = this.mode !== mode;
     this.mode = mode;
+    this.char.setTuning(mode === "shop" ? SHOP_MOVEMENT : STREET_MOVEMENT);
+    this.moveCollidersDirty = true;
+    this.cameraVolumesDirty = true;
     this.clickMoveTarget = null;
     if (this.clickMarkerMesh) this.clickMarkerMesh.visible = false;
     for (const grp of this.remotePlayers.values()) {
@@ -295,17 +428,23 @@ export class World3D {
     this.remotePlayers.clear();
     this.lastDoorTransitionAt = performance.now();
     if (mode === "street") {
-      this.playerPos.set(0, 0.14, -4.0);
+      this.char.teleport(0, GROUND_Y.street, -4.0);
       this.playerFacingYaw = Math.PI; // Face the shop
+      this.char.setFacing(this.playerFacingYaw);
       this.yaw = 0; // Camera sits in the street, looking at the shop
       this.pitch = -0.22;
+      this.streetCamDist = CAMERA.streetDistance;
     } else {
       this.isoOverview = false;
-      this.playerPos.set(0, 0.04, -7.8);
+      this.char.teleport(0, GROUND_Y.shop, -7.8);
       this.playerFacingYaw = Math.PI;
+      this.char.setFacing(this.playerFacingYaw);
       this.yaw = 0.15;
       this.pitch = -0.22;
+      this.shopCamDist = CAMERA.shopDistance;
     }
+    this.camLift = 0;
+    if (changed && this.menuView === "none") this.fadeTransition();
     this.updateCameraTransform(0, true);
   }
 
@@ -318,8 +457,12 @@ export class World3D {
 
   public focusCheckout() {
     this.mode = "shop";
-    this.playerPos.set(-4.2, 0.04, -10.5);
+    this.char.setTuning(SHOP_MOVEMENT);
+    this.moveCollidersDirty = true;
+    this.cameraVolumesDirty = true;
+    this.char.teleport(-4.2, GROUND_Y.shop, -10.5);
     this.playerFacingYaw = 0;
+    this.char.setFacing(0);
     this.yaw = Math.PI; // Camera looks over shoulder toward counter belt & customer!
     this.pitch = -0.3;
     this.updateCameraTransform(0, true);
@@ -327,11 +470,42 @@ export class World3D {
 
   public focusShelves() {
     this.mode = "shop";
-    this.playerPos.set(-0.2, 0.04, -12.0);
+    this.char.setTuning(SHOP_MOVEMENT);
+    this.moveCollidersDirty = true;
+    this.cameraVolumesDirty = true;
+    this.char.teleport(-0.2, GROUND_Y.shop, -12.0);
     this.playerFacingYaw = Math.PI / 2;
+    this.char.setFacing(this.playerFacingYaw);
     this.yaw = -Math.PI / 2;
     this.pitch = -0.2;
     this.updateCameraTransform(0, true);
+  }
+
+  /** Injected by the UI layer; keeps the engine independent of touch markup. */
+  public attachTouchInput(source: TouchInputSource | null) {
+    this.touch = source;
+  }
+
+  /** Public so the mobile interact button can reuse the exact same logic as "E". */
+  public interact() {
+    this.interactNearestOrRaycast();
+  }
+
+  public setCameraDistance(distance: number) {
+    if (this.mode === "shop") {
+      this.shopCamDist = THREE.MathUtils.clamp(distance, CAMERA.minDistance, CAMERA.maxDistanceShop);
+    } else {
+      this.streetCamDist = THREE.MathUtils.clamp(distance, CAMERA.minDistance, CAMERA.maxDistanceStreet);
+    }
+  }
+
+  public setCameraFov(fov: number) {
+    this.camera.fov = THREE.MathUtils.clamp(fov, 35, 85);
+    this.camera.updateProjectionMatrix();
+  }
+
+  public getCameraDistance(): number {
+    return this.mode === "shop" ? this.shopCamDist : this.streetCamDist;
   }
 
   public togglePointerLock() {
@@ -385,8 +559,16 @@ export class World3D {
     if (typeof opts.playerHoldingBox === "boolean") {
       this.setHoldingBox(opts.playerHoldingBox);
     }
-    if (opts.furniture) this.currentFurniture = opts.furniture;
-    if (opts.gridSize) this.currentGridSize = opts.gridSize;
+    if (opts.furniture) {
+      this.currentFurniture = opts.furniture;
+      this.cameraVolumesDirty = true;
+      this.moveCollidersDirty = true;
+    }
+    if (opts.gridSize) {
+      this.currentGridSize = opts.gridSize;
+      this.cameraVolumesDirty = true;
+      this.moveCollidersDirty = true;
+    }
     this.market.syncState(opts);
   }
 
@@ -468,6 +650,10 @@ export class World3D {
       this.camera.aspect = w / h;
       this.camera.updateProjectionMatrix();
       this.renderer.setSize(w, h);
+      const mobile = isMobileDevice();
+      this.renderer.setPixelRatio(
+        Math.min(window.devicePixelRatio, mobile ? QUALITY.mobilePixelRatio : QUALITY.desktopPixelRatio),
+      );
     });
 
     window.addEventListener("keydown", (e) => {
@@ -533,8 +719,13 @@ export class World3D {
 
     window.addEventListener("mousemove", (e) => {
       if (this.pointerLocked) {
-        this.yaw -= e.movementX * 0.0024;
-        this.pitch = THREE.MathUtils.clamp(this.pitch - e.movementY * 0.0024, -1.05, 0.38);
+        this.yaw -= e.movementX * CAMERA.pointerLockSensitivity;
+        this.pitch = THREE.MathUtils.clamp(
+          this.pitch - e.movementY * CAMERA.pointerLockSensitivity,
+          CAMERA.minPitch,
+          CAMERA.maxPitch,
+        );
+        this.lastManualLookAt = performance.now();
         this.updateHoverPrompt(0, 0);
         return;
       }
@@ -543,6 +734,7 @@ export class World3D {
         const dx = e.clientX - this.lastMouseX;
         const dy = e.clientY - this.lastMouseY;
         this.dragMoved += Math.abs(dx) + Math.abs(dy);
+        this.lastManualLookAt = performance.now();
         if (
           this.menuView === "diorama" ||
           this.menuView === "rent" ||
@@ -551,8 +743,12 @@ export class World3D {
           this.menuOrbitAngle -= dx * 0.0055;
           this.isoHeight = THREE.MathUtils.clamp(this.isoHeight + dy * 0.14, 22, 68);
         } else {
-          this.yaw -= dx * 0.0045;
-          this.pitch = THREE.MathUtils.clamp(this.pitch - dy * 0.0036, -1.05, 0.38);
+          this.yaw -= dx * CAMERA.mouseSensitivity;
+          this.pitch = THREE.MathUtils.clamp(
+            this.pitch - dy * CAMERA.mouseSensitivity * 0.8,
+            CAMERA.minPitch,
+            CAMERA.maxPitch,
+          );
         }
         this.lastMouseX = e.clientX;
         this.lastMouseY = e.clientY;
@@ -593,21 +789,87 @@ export class World3D {
           return;
         }
         if (this.cameraMode === "third") {
-          if (this.mode === "street") {
-            this.streetCamDist = THREE.MathUtils.clamp(this.streetCamDist + e.deltaY * 0.004, 3.0, 18.0);
-          } else {
-            this.shopCamDist = THREE.MathUtils.clamp(this.shopCamDist + e.deltaY * 0.003, 2.4, 7.0);
-          }
+          const step = e.deltaY * CAMERA.wheelZoom;
+          this.setCameraDistance(this.getCameraDistance() + step);
         }
       },
       { passive: true },
     );
   }
 
+  /**
+   * Camera-only collision geometry. It is rebuilt only when the shop layout or
+   * the active mode changes, so the spring arm can cast every frame cheaply.
+   */
+  private rebuildCameraVolumesIfNeeded() {
+    if (!this.cameraVolumesDirty && this.cameraVolumesMode === this.mode) return;
+    this.cameraVolumesDirty = false;
+    this.cameraVolumesMode = this.mode;
+
+    const volumes: CameraVolume[] = [];
+    const add = (minX: number, maxX: number, minZ: number, maxZ: number, minY: number, maxY: number) => {
+      volumes.push({ minX, maxX, minZ, maxZ, minY, maxY });
+    };
+
+    if (this.mode === "shop") {
+      // Shop shell (the doorway gap stays open so the camera can peek outside).
+      add(-7.18, 7.18, -18.3, -17.88, 0, 4.35); // back wall
+      add(-7.18, -6.84, -18.3, -6.05, 0, 4.35); // left wall
+      add(6.84, 7.18, -18.3, -6.05, 0, 4.35); // right wall
+      add(-7.18, -1.95, -6.45, -6.02, 0, 4.35); // front wall, left of door
+      add(1.95, 7.18, -6.45, -6.02, 0, 4.35); // front wall, right of door
+      add(-7.18, 7.18, -18.3, -6.02, 4.02, 4.45); // ceiling
+
+      // Static fixtures use a conservative height (shelves fridges displays).
+      for (const b of this.shopObstacles) {
+        add(b.minX, b.maxX, b.minZ, b.maxZ, 0, 2.25);
+      }
+
+      // Bought / moved furniture follows the live grid, so the camera reacts
+      // immediately when a shelf is placed in front of the player.
+      for (const f of this.currentFurniture) {
+        const size = furnitureBounds(f.kind);
+        let w = size.w;
+        let d = size.d;
+        if (f.rot % 2 === 1) {
+          const t = w;
+          w = d;
+          d = t;
+        }
+        const p = this.market.gridToWorld(f.gx, f.gz, this.currentGridSize);
+        add(p.x - w / 2 - 0.06, p.x + w / 2 + 0.06, p.z - d / 2 - 0.06, p.z + d / 2 + 0.06, 0, size.h);
+      }
+    } else {
+      for (const b of this.streetObstacles) {
+        add(b.minX, b.maxX, b.minZ, b.maxZ, 0, b.maxY ?? 10);
+      }
+
+      // Hero supermarket shell seen from the street: camera should not slide
+      // through the glass/walls when orbiting near the entrance.
+      add(-7.35, -2.0, -6.45, -6.02, 0, 10);
+      add(2.0, 7.35, -6.45, -6.02, 0, 10);
+      add(-7.35, -7.02, -18.35, -6.02, 0, 10);
+      add(7.02, 7.35, -18.35, -6.02, 0, 10);
+      add(-7.35, 7.35, -18.35, -17.98, 0, 10);
+    }
+
+    this.cameraVolumes = volumes;
+  }
+
+  private castCameraRay(origin: THREE.Vector3, dir: THREE.Vector3, maxDist: number): number {
+    let nearest = maxDist;
+    for (const box of this.cameraVolumes) {
+      const hit = rayBoxDistance(origin.x, origin.y, origin.z, dir.x, dir.y, dir.z, box, maxDist);
+      if (hit !== null && hit > 0.03 && hit < nearest) nearest = hit;
+    }
+    return nearest;
+  }
+
   private updateCameraTransform(dt = 0, immediate = false) {
     const inMenu = this.menuView !== "none";
     this.playerGroup.visible = !inMenu && this.cameraMode === "third";
     this.playerLabel.visible = !inMenu && this.cameraMode === "third";
+    this.playerModelHolder.visible = !inMenu && this.cameraMode === "third";
 
     if (this.menuView === "cafe") {
       // Sunlit cobblestone cafe alley vista (Image 2 Main Menu backdrop!)
@@ -660,46 +922,152 @@ export class World3D {
     // Smooth third-person over-the-shoulder camera. The look target sits at
     // chest height so the full character stays framed and clearly readable.
     const dist = this.mode === "street" ? this.streetCamDist : this.shopCamDist;
-    const shoulder = this.mode === "shop" ? 0.32 : 0.18;
-    const target = new THREE.Vector3(this.playerPos.x, this.playerPos.y + 1.05, this.playerPos.z);
+    const shoulder = this.mode === "shop" ? CAMERA.shoulderShop : CAMERA.shoulderStreet;
+
+    // Obstruction lift: when a wall/shelf squeezes the arm onto the player, the
+    // camera rises a little so the avatar (and what he faces) stays visible.
+    const squeezed = this.camBlocked && this.camArmDist < 1.5;
+    const liftTarget = squeezed ? CAMERA.obstructionLift : 0;
+    this.camLift += (liftTarget - this.camLift) * (immediate ? 1 : 1 - Math.exp(-dt * 7));
+
+    this.camTarget.set(this.playerPos.x, this.playerPos.y + CAMERA.targetHeight + this.camLift, this.playerPos.z);
+    if (immediate || !this.camInitialized) {
+      this.camSmoothTarget.copy(this.camTarget);
+    } else {
+      this.camSmoothTarget.lerp(this.camTarget, 1 - Math.exp(-dt * 24));
+    }
+    const target = this.camSmoothTarget;
 
     const cp = Math.cos(this.pitch);
-    const dir = new THREE.Vector3(
-      Math.sin(this.yaw) * cp,
-      -Math.sin(this.pitch),
-      Math.cos(this.yaw) * cp,
-    );
-    const right = new THREE.Vector3(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
+    this.camDir.set(Math.sin(this.yaw) * cp, -Math.sin(this.pitch), Math.cos(this.yaw) * cp);
+    this.camRight.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
 
-    const desired = target
-      .clone()
-      .addScaledVector(dir, dist)
-      .addScaledVector(right, shoulder);
-    desired.y = Math.max(0.6, desired.y);
+    this.camDesired
+      .copy(target)
+      .addScaledVector(this.camDir, dist)
+      .addScaledVector(this.camRight, shoulder);
+    this.camDesired.y = Math.max(0.6, this.camDesired.y);
+    this.camLook.copy(target).addScaledVector(this.camRight, shoulder * 0.3);
 
-    if (this.mode === "shop") {
-      desired.z = THREE.MathUtils.clamp(desired.z, -17.7, -4.9);
-      desired.x = THREE.MathUtils.clamp(desired.x, -6.6, 6.6);
-    }
+    // Spring arm: cast from the player's chest to the ideal camera spot and
+    // pull the camera in front of any wall / shelf / fridge it would hit.
+    this.rebuildCameraVolumesIfNeeded();
+
+    this.camArmDir.copy(this.camDesired).sub(target);
+    const fullDist = this.camArmDir.length();
+    if (fullDist > 1e-4) this.camArmDir.divideScalar(fullDist);
+    else this.camArmDir.copy(this.camDir);
+    const hitDist = fullDist > 1e-4 ? this.castCameraRay(target, this.camArmDir, fullDist) : fullDist;
+    const allowed =
+      hitDist < fullDist
+        ? Math.max(CAMERA.minArm, Math.min(hitDist - CAMERA.collisionPadding, hitDist * 0.92))
+        : fullDist;
+    this.camBlocked = allowed < fullDist - 0.001;
 
     if (immediate || !this.camInitialized) {
-      this.camera.position.copy(desired);
-      this.camInitialized = true;
+      this.camArmDist = allowed;
+    } else if (allowed < this.camArmDist) {
+      // Snap inward instantly: easing through a wall would expose its back face.
+      this.camArmDist = allowed;
     } else {
-      const k = 1 - Math.exp(-dt * 16);
-      this.camera.position.lerp(desired, k);
+      this.camArmDist += (allowed - this.camArmDist) * (1 - Math.exp(-dt * 9));
     }
 
-    const look = target.clone().addScaledVector(right, shoulder * 0.3);
-    this.camera.lookAt(look);
+    const camDist = Math.min(this.camArmDist, fullDist);
+    this.camResolved.copy(target).addScaledVector(this.camArmDir, camDist);
+    this.camResolved.y = Math.max(0.32, this.camResolved.y);
+
+    // When a wall/shelf forces the camera almost onto the player's head, hide
+    // the avatar instead of showing the inside of its mesh.
+    this.playerModelHolder.visible = camDist > CAMERA.hideAvatarBelow;
+    this.playerLabel.visible = camDist > CAMERA.hideLabelBelow;
+
+    const currentCamDist = this.camera.position.distanceTo(target);
+    const mustSnap =
+      immediate || !this.camInitialized || (this.camBlocked && currentCamDist > camDist + 0.05);
+
+    if (mustSnap) {
+      this.camera.position.copy(this.camResolved);
+      this.camInitialized = true;
+    } else {
+      this.camera.position.lerp(this.camResolved, 1 - Math.exp(-dt * CAMERA.followSharpness));
+    }
+
+    this.camera.lookAt(this.camLook);
   }
 
+  /**
+   * Conservative auto-recenter: only while the player is actively running
+   * forward, only after the player stopped touching the camera, and always at a
+   * limited rate so it can never fight manual look input.
+   */
+  private updateCameraRecenter(dt: number) {
+    const rc = CAMERA.recenter;
+    if (!rc.enabled || this.cameraMode !== "third" || this.menuView !== "none" || this.isoOverview) return;
+    if (this.isDraggingLook || this.pointerLocked || this.placementKind) return;
+    if (!this.char.moving || this.char.backpedaling) return;
+    if (this.inputForwardness < 0.55) return;
+    if (performance.now() - this.lastManualLookAt < rc.delayMs) return;
+
+    let diff = this.playerFacingYaw + Math.PI - this.yaw;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    if (Math.abs(diff) < rc.minError || Math.abs(diff) > rc.maxError) return;
+
+    const step = Math.min(Math.abs(diff), rc.rate * dt);
+    this.yaw += Math.sign(diff) * step;
+  }
+
+  private applyLookInput() {
+    const touch = this.touch;
+    if (!touch) return;
+    const delta = touch.consumeLook();
+    if (delta.x === 0 && delta.y === 0) return;
+    this.lastManualLookAt = performance.now();
+
+    if (
+      this.menuView === "diorama" ||
+      this.menuView === "rent" ||
+      (this.menuView === "none" && this.isoOverview && this.mode === "street")
+    ) {
+      this.menuOrbitAngle -= delta.x * 0.0055;
+      this.isoHeight = THREE.MathUtils.clamp(this.isoHeight + delta.y * 0.14, 22, 68);
+      return;
+    }
+
+    this.yaw -= delta.x * CAMERA.touchSensitivity;
+    this.pitch = THREE.MathUtils.clamp(
+      this.pitch - delta.y * CAMERA.touchSensitivity,
+      CAMERA.minPitch,
+      CAMERA.maxPitch,
+    );
+  }
+
+  private fadeTransition() {
+    if (!this.transitionOverlay) {
+      this.transitionOverlay = document.createElement("div");
+      this.transitionOverlay.id = "scene-fade";
+      document.body.appendChild(this.transitionOverlay);
+    }
+    const el = this.transitionOverlay;
+    el.classList.add("on");
+    window.setTimeout(() => el.classList.remove("on"), 90);
+  }
+
+  private readonly activeInteractables: THREE.Object3D[] = [];
+  private readonly interactablePos = new THREE.Vector3();
+
+  /** Reuses one array/vector: this runs every frame from the movement update. */
   private getActiveInteractables(): THREE.Object3D[] {
-    return [...this.street.interactables, ...this.market.interactables];
+    const list = this.activeInteractables;
+    list.length = 0;
+    for (let i = 0; i < this.street.interactables.length; i++) list.push(this.street.interactables[i]);
+    for (let i = 0; i < this.market.interactables.length; i++) list.push(this.market.interactables[i]);
+    return list;
   }
 
   private findClosestInteractable(): THREE.Object3D | null {
-    const worldPos = new THREE.Vector3();
+    const worldPos = this.interactablePos;
     let best: THREE.Object3D | null = null;
     let bestDist = 2.9;
 
@@ -890,32 +1258,66 @@ export class World3D {
     }
   }
 
-  private resolveBoxCollisions(pos: THREE.Vector3, boxes: BoxCollider[]) {
-    const r = 0.38;
-    for (const box of boxes) {
-      if (pos.x + r > box.minX && pos.x - r < box.maxX && pos.z + r > box.minZ && pos.z - r < box.maxZ) {
-        const dLeft = Math.abs(pos.x + r - box.minX);
-        const dRight = Math.abs(box.maxX - (pos.x - r));
-        const dTop = Math.abs(pos.z + r - box.minZ);
-        const dBot = Math.abs(box.maxZ - (pos.z - r));
-        const minD = Math.min(dLeft, dRight, dTop, dBot);
-        if (minD === dLeft) pos.x = box.minX - r;
-        else if (minD === dRight) pos.x = box.maxX + r;
-        else if (minD === dTop) pos.z = box.minZ - r;
-        else pos.z = box.maxZ + r;
+  private rebuildMoveCollidersIfNeeded() {
+    if (!this.moveCollidersDirty && this.moveCollidersMode === this.mode) return;
+    this.moveCollidersDirty = false;
+    this.moveCollidersMode = this.mode;
+    const list = this.moveColliders;
+    list.length = 0;
+
+    if (this.mode === "shop") {
+      const wallTop = 4.4;
+      list.push({ minX: -7.18, maxX: 7.18, minZ: -18.34, maxZ: -17.9, maxY: wallTop }); // back wall
+      list.push({ minX: -7.18, maxX: -6.86, minZ: -18.34, maxZ: -6.0, maxY: wallTop }); // left wall
+      list.push({ minX: 6.86, maxX: 7.18, minZ: -18.34, maxZ: -6.0, maxY: wallTop }); // right wall
+      list.push({ minX: -7.18, maxX: -1.95, minZ: -6.5, maxZ: -6.04, maxY: wallTop }); // front + door gap
+      list.push({ minX: 1.95, maxX: 7.18, minZ: -6.5, maxZ: -6.04, maxY: wallTop });
+
+      for (const b of this.shopObstacles) list.push({ ...b, maxY: 2.2 });
+
+      // Bought furniture blocks the player too, not only the camera.
+      for (const f of this.currentFurniture) {
+        const size = furnitureBounds(f.kind);
+        let w = size.w;
+        let d = size.d;
+        if (f.rot % 2 === 1) {
+          const t = w;
+          w = d;
+          d = t;
+        }
+        const p = this.market.gridToWorld(f.gx, f.gz, this.currentGridSize);
+        list.push({
+          minX: p.x - w / 2,
+          maxX: p.x + w / 2,
+          minZ: p.z - d / 2,
+          maxZ: p.z + d / 2,
+          maxY: GROUND_Y.shop + size.h,
+        });
       }
+    } else {
+      for (const b of this.streetObstacles) list.push({ ...b });
+
+      // Hero supermarket shell: solid walls with the glass doorway left open.
+      list.push({ minX: -7.36, maxX: -2.0, minZ: -6.2, maxZ: -5.75, maxY: 10 });
+      list.push({ minX: 2.0, maxX: 7.36, minZ: -6.2, maxZ: -5.75, maxY: 10 });
+      list.push({ minX: -7.36, maxX: -7.02, minZ: -18.4, maxZ: -5.8, maxY: 10 });
+      list.push({ minX: 7.02, maxX: 7.36, minZ: -18.4, maxZ: -5.8, maxY: 10 });
+      list.push({ minX: -7.36, maxX: 7.36, minZ: -18.4, maxZ: -18.04, maxY: 10 });
+
+      // World bounds (kept identical to the old clamps).
+      list.push({ minX: -41, maxX: -39, minZ: -24, maxZ: 49, maxY: 20 });
+      list.push({ minX: 39, maxX: 41, minZ: -24, maxZ: 49, maxY: 20 });
+      list.push({ minX: -41, maxX: 41, minZ: -24, maxZ: -21.5, maxY: 20 });
+      list.push({ minX: -41, maxX: 41, minZ: 47, maxZ: 49, maxY: 20 });
     }
   }
 
   private updateMovement(dt: number, elapsed: number) {
     if (this.menuView !== "none") return;
-    const baseSpeed = (this.mode === "shop" ? 4.6 : 7.2) * (this.holdingBox ? 0.82 : 1.0);
-    const isRunning = this.keys.has("ShiftLeft") || this.keys.has("ShiftRight");
-    const targetSpeed = isRunning ? baseSpeed * 1.55 : baseSpeed;
 
-    // Derive horizontal movement basis from the ACTUAL active camera view so
-    // WASD/Arrows always match screen directions in 1st-person, 3rd-person, AND Isometric view!
-    const forward = new THREE.Vector3();
+    // Derive the horizontal basis from the ACTUAL camera so WASD/joystick
+    // always match screen directions in 1st person, 3rd person and iso view.
+    const forward = this.tmpForward;
     this.camera.getWorldDirection(forward);
     forward.y = 0;
     if (forward.lengthSq() < 1e-5) {
@@ -923,31 +1325,52 @@ export class World3D {
     } else {
       forward.normalize();
     }
-    const right = new THREE.Vector3(-forward.z, 0, forward.x);
+    const right = this.tmpRight.set(-forward.z, 0, forward.x);
 
-    const wishDir = new THREE.Vector3();
-    if (this.keys.has("KeyW") || this.keys.has("ArrowUp")) wishDir.add(forward);
-    if (this.keys.has("KeyS") || this.keys.has("ArrowDown")) wishDir.sub(forward);
-    if (this.keys.has("KeyD") || this.keys.has("ArrowRight")) wishDir.add(right);
-    if (this.keys.has("KeyA") || this.keys.has("ArrowLeft")) wishDir.sub(right);
+    let kx = 0;
+    let kz = 0;
+    if (this.keys.has("KeyW") || this.keys.has("ArrowUp")) kz += 1;
+    if (this.keys.has("KeyS") || this.keys.has("ArrowDown")) kz -= 1;
+    if (this.keys.has("KeyD") || this.keys.has("ArrowRight")) kx += 1;
+    if (this.keys.has("KeyA") || this.keys.has("ArrowLeft")) kx -= 1;
 
-    const hasKeyInput = wishDir.lengthSq() > 0;
-    if (hasKeyInput && this.clickMoveTarget) {
+    const intent = this.moveIntent;
+    intent.dirX = right.x * kx + forward.x * kz;
+    intent.dirZ = right.z * kx + forward.z * kz;
+    let magnitude = Math.min(1, Math.hypot(kx, kz));
+
+    // Blend the analog joystick in; both sources share one normalized vector,
+    // so holding keys and the stick together can never exceed full speed.
+    const touch = this.touch;
+    if (touch) {
+      const tm = Math.min(1, touch.magnitude);
+      if (tm > 0.02) {
+        intent.dirX += right.x * touch.moveX + forward.x * touch.moveY;
+        intent.dirZ += right.z * touch.moveX + forward.z * touch.moveY;
+        magnitude = Math.max(magnitude, tm);
+      }
+    }
+
+    let length = Math.hypot(intent.dirX, intent.dirZ);
+    let hasInput = length > 1e-4 && magnitude > 0.02;
+
+    if (hasInput && this.clickMoveTarget) {
       this.clickMoveTarget = null;
       this.clickMarkerMesh.visible = false;
     }
 
-    if (!hasKeyInput && this.clickMoveTarget) {
-      const toTarget = new THREE.Vector3(
-        this.clickMoveTarget.x - this.playerPos.x,
-        0,
-        this.clickMoveTarget.z - this.playerPos.z,
-      );
-      if (toTarget.length() <= 0.35) {
+    if (!hasInput && this.clickMoveTarget) {
+      const dx = this.clickMoveTarget.x - this.playerPos.x;
+      const dz = this.clickMoveTarget.z - this.playerPos.z;
+      if (Math.hypot(dx, dz) <= 0.35) {
         this.clickMoveTarget = null;
         this.clickMarkerMesh.visible = false;
       } else {
-        wishDir.copy(toTarget.normalize());
+        intent.dirX = dx;
+        intent.dirZ = dz;
+        length = Math.hypot(dx, dz);
+        magnitude = 1;
+        hasInput = true;
       }
     }
 
@@ -956,58 +1379,58 @@ export class World3D {
       this.clickMarkerMesh.scale.set(pulse, pulse, 1);
     }
 
-    const hasInput = wishDir.lengthSq() > 0;
-    const targetVel = hasInput ? wishDir.normalize().multiplyScalar(targetSpeed) : new THREE.Vector3();
-    const accel = hasInput ? 18 : 14;
-    this.playerVel.lerp(targetVel, 1 - Math.exp(-dt * accel));
+    if (hasInput && length > 1e-4) {
+      intent.dirX /= length;
+      intent.dirZ /= length;
+      intent.magnitude = magnitude;
+    } else {
+      intent.dirX = 0;
+      intent.dirZ = 0;
+      intent.magnitude = 0;
+    }
 
-    const speed = this.playerVel.length();
-    const isMoving = speed > 0.15;
+    // Backpedal: input points away from the camera, so the body keeps its
+    // heading and walks backwards instead of spinning to face the lens.
+    intent.backpedal =
+      intent.magnitude > 0.02 && intent.dirX * forward.x + intent.dirZ * forward.z < -0.45;
+    intent.sprint =
+      this.keys.has("ShiftLeft") || this.keys.has("ShiftRight") || Boolean(touch?.sprint);
+    intent.speedScale = this.holdingBox ? 0.82 : 1;
+
+    this.inputForwardness =
+      intent.magnitude > 0.02
+        ? intent.dirX * Math.sin(this.playerFacingYaw) + intent.dirZ * Math.cos(this.playerFacingYaw)
+        : 0;
+
+    this.rebuildMoveCollidersIfNeeded();
+    this.char.update(dt, intent, this.moveColliders, this.groundAt);
+    this.playerFacingYaw = this.char.facingYaw;
+    this.isBackpedaling = this.char.backpedaling;
+
+    const speed = this.char.speed;
+    const isMoving = this.char.moving;
+    const now = performance.now();
+
     if (isMoving) {
-      this.playerPos.addScaledVector(this.playerVel, dt);
-
-      // Rotate character smoothly toward movement direction
-      const targetAngle = Math.atan2(this.playerVel.x, this.playerVel.z);
-      let diff = targetAngle - this.playerFacingYaw;
-      while (diff > Math.PI) diff -= Math.PI * 2;
-      while (diff < -Math.PI) diff += Math.PI * 2;
-      this.playerFacingYaw += diff * Math.min(1, dt * 14);
-
-      const now = performance.now();
       if (this.mode === "shop") {
-        this.playerPos.x = THREE.MathUtils.clamp(this.playerPos.x, -6.4, 6.4);
-        // Allow walking out through front doorway (|x| < 2.1)
-        const maxZ = Math.abs(this.playerPos.x) < 2.1 ? -4.5 : -6.6;
-        this.playerPos.z = THREE.MathUtils.clamp(this.playerPos.z, -17.3, maxZ);
-        this.resolveBoxCollisions(this.playerPos, this.shopObstacles);
-
-        // Auto-exit to Street when walking out the glass door
+        // Auto-exit to the street when walking out through the glass door.
         if (this.playerPos.z > -5.3 && now - this.lastDoorTransitionAt > 1400) {
           this.lastDoorTransitionAt = now;
           this.callbacks.onExitShop?.();
         }
-      } else {
-        this.playerPos.x = THREE.MathUtils.clamp(this.playerPos.x, -39, 39);
-        this.playerPos.z = THREE.MathUtils.clamp(this.playerPos.z, -21.5, 47);
-        this.resolveBoxCollisions(this.playerPos, this.streetObstacles);
-
-        // Keep outside hero building walls unless entering through the glass door (|x| < 2.0)
-        if (
-          this.playerPos.x > -7.3 &&
-          this.playerPos.x < 7.3 &&
-          this.playerPos.z < -5.8 &&
-          this.playerPos.z > -18.5
-        ) {
-          if (Math.abs(this.playerPos.x) < 2.0 && now - this.lastDoorTransitionAt > 1400) {
-            this.lastDoorTransitionAt = now;
-            this.callbacks.onEnterShop();
-          } else {
-            this.playerPos.z = -5.8;
-          }
+      } else if (
+        this.playerPos.x > -7.3 &&
+        this.playerPos.x < 7.3 &&
+        this.playerPos.z < -5.8 &&
+        this.playerPos.z > -18.5
+      ) {
+        // Inside the doorway gap: enter the shop (cooldown avoids ping-pong).
+        if (Math.abs(this.playerPos.x) < 2.0 && now - this.lastDoorTransitionAt > 1400) {
+          this.lastDoorTransitionAt = now;
+          this.callbacks.onEnterShop();
         }
       }
 
-      // Sync grid/world coords to Colyseus Room
       if (this.callbacks.onMoveSync && now - this.lastMoveSyncAt > 180) {
         this.lastMoveSyncAt = now;
         const gx = Math.round(this.playerPos.x / 1.4 + 18);
@@ -1023,14 +1446,20 @@ export class World3D {
     this.playerModelHolder.rotation.z = 0;
 
     if (this.playerRig) {
-      this.playerRig.playLocomotion(isMoving ? speed : 0, baseSpeed * 1.4);
+      const tuning = this.mode === "shop" ? SHOP_MOVEMENT : STREET_MOVEMENT;
+      this.playerRig.playLocomotion(
+        speed,
+        tuning.jogSpeed * 1.06,
+        this.isBackpedaling,
+        tuning.walkSpeed * 1.02,
+      );
     }
 
     if (!isMoving) {
       // Subtle idle breathing pulse on role ring
       const s = 1 + Math.sin(elapsed * 3) * 0.04;
       this.playerRingMesh.scale.set(s, s, 1);
-    } else if (isRunning) {
+    } else if (intent.sprint && speed > STREET_MOVEMENT.jogSpeed * 0.9) {
       this.playerRingMesh.scale.set(1.08, 1.08, 1);
     } else {
       this.playerRingMesh.scale.set(1, 1, 1);
@@ -1044,9 +1473,8 @@ export class World3D {
         this.callbacks.onHoverPrompt(`[E] ${near.userData.labelAr}`);
       } else if (this.hoveredInteractable && !this.pointerLocked) {
         // Keep mouse hover if any, else clear when walking away
-        const wp = new THREE.Vector3();
-        this.hoveredInteractable.getWorldPosition(wp);
-        if (wp.distanceTo(this.playerPos) > 10) {
+        this.hoveredInteractable.getWorldPosition(this.tmpVec);
+        if (this.tmpVec.distanceTo(this.playerPos) > 10) {
           this.hoveredInteractable = null;
           this.callbacks.onHoverPrompt("");
         }
@@ -1059,6 +1487,8 @@ export class World3D {
     const dt = Math.min(0.05, this.clock.getDelta());
     const elapsed = this.clock.elapsedTime;
 
+    this.applyLookInput();
+    this.updateCameraRecenter(dt);
     this.updateMovement(dt, elapsed);
     this.updateCameraTransform(dt);
     this.street.update(dt, elapsed, this.menuView === "none" && this.mode === "street" ? this.playerPos : undefined);
@@ -1123,6 +1553,10 @@ export class World3D {
       cameraMode: this.cameraMode,
       fov: this.camera.fov,
       camera: this.camera.position.toArray().map((n) => +n.toFixed(2)),
+      camArmDist: +this.camArmDist.toFixed(2),
+      camBlocked: this.camBlocked,
+      camVolumes: this.cameraVolumes.length,
+      backpedal: this.isBackpedaling,
       camRot: [this.camera.rotation.x, this.camera.rotation.y, this.camera.rotation.z].map((n) => +n.toFixed(3)),
       player: this.playerPos.toArray().map((n) => +n.toFixed(2)),
       groupPos: this.playerGroup.position.toArray().map((n) => +n.toFixed(2)),

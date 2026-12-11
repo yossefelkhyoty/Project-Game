@@ -274,6 +274,13 @@ export class GameUiController {
     this.render();
   }
 
+  /** Mobile opens with the shop panel tucked away so it does not cover play. */
+  public setPanelCollapsed(collapsed: boolean) {
+    if (this.panelCollapsed === collapsed) return;
+    this.panelCollapsed = collapsed;
+    if (this.joined) this.render();
+  }
+
   public setGroup(g: GroupInfo) {
     this.group = g;
     if (g.inviteCode) {
@@ -401,9 +408,13 @@ export class GameUiController {
 
   private render() {
     if (!this.joined) {
+      document.body.classList.remove("hud-panel-open");
       this.renderLobby();
       return;
     }
+    // Lets the touch-control CSS hide the action buttons while the shop panel
+    // is expanded, so the two never draw on top of each other on tablets.
+    document.body.classList.toggle("hud-panel-open", !this.panelCollapsed);
 
     const cash = Number(this.mode === "shop" ? this.shopState.cash ?? this.group?.cash ?? 5000 : this.group?.cash ?? 5000);
     const rep = Number(this.mode === "shop" ? this.shopState.reputation ?? this.group?.reputation ?? 25 : this.group?.reputation ?? 25);
