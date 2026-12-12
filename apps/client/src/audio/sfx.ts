@@ -63,6 +63,21 @@ class SfxManager {
     this.tone(320, 0.07, "triangle", 0.07, 0);
     this.tone(460, 0.09, "triangle", 0.07, 0.06);
   }
+
+  playPaperRustle() {
+    this.tone(240, 0.04, "triangle", 0.04, 0);
+    this.tone(340, 0.05, "sine", 0.03, 0.025);
+  }
+
+  playCoinClink() {
+    this.tone(1950, 0.06, "sine", 0.05, 0);
+    this.tone(2640, 0.09, "sine", 0.05, 0.035);
+  }
+
+  playBuzzer() {
+    this.tone(155, 0.16, "sawtooth", 0.07, 0);
+    this.tone(125, 0.2, "sawtooth", 0.07, 0.12);
+  }
 }
 
 export const sfx = new SfxManager();

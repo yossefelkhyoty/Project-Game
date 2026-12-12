@@ -1,11 +1,13 @@
 import {
   BUSINESSES,
   CHAOS_EVENTS,
+  EGYPTIAN_BILLS,
   MANAGER_DISPUTES,
   MARKETING_POST_PARTS,
   ROLES,
   SABER_QUOTES,
   SUPPLIERS,
+  applyCouponTotal,
   calcNeighborModifier,
   calcSafePurchaseCost,
   getChapterForXp,
@@ -25,9 +27,7 @@ import type {
 import { net, type GroupInfo } from "../net";
 import { sfx } from "../audio/sfx";
 import {
-  renderCharacterSvg,
   renderEmptyPlotPreviewSvg,
-  renderRoleCardArtSvg,
   renderShopPreviewSvg,
 } from "./clayArt";
 import {
@@ -40,6 +40,7 @@ import {
 } from "./MarketModals";
 import { renderMarketOS } from "./MarketOS";
 import { renderCashierUI } from "./CashierUI";
+import { characterSpriteUrl } from "../assets/supermarketSprites";
 
 const district = districtJson as DistrictDefinition;
 
@@ -75,6 +76,11 @@ export interface UiHandlers {
   onMenuViewChange?: (view: "cafe" | "diorama" | "rent" | "none") => void;
   onSpawnDeliveryBox?: () => void;
   onStartPlacement?: (kind: FurnitureKind) => void;
+  onFocusCheckout?: (active: boolean) => void;
+  onCashierScanEffect?: (scannedMask?: number[]) => void;
+  onToggleBuildMode?: () => void;
+  onRotatePlacement?: (deltaStep: number) => void;
+  onCancelPlacement?: () => void;
   onLogoutToMenu?: () => void;
 }
 
@@ -115,12 +121,26 @@ export class GameUiController {
 
   // Supermarket Simulator Interactive Modals
   private marketOsOpen = false;
-  private marketOsTab: "orders" | "pricing" | "furniture" = "orders";
+  private marketOsTab: "orders" | "pricing" | "furniture" | "decor" = "orders";
   private pcCart: Record<string, number> = {};
   private cashierCustomerId: string | null = null;
+  private cashierScannedIndices: number[] = [];
   private cashierScannedCount = 0;
-  private cashierCashSum = 0;
+  private cashierCombo = 0;
+  private cashierComboPeak = 1;
+  private cashierLastScanAt = 0;
+  private cashierOpenedAt = 0;
+  private cashierBagsPacked = 1;
+  private cashierCashStack: number[] = [];
   private cashierCardStr = "";
+  private cashierShake = false;
+  private buildModeActive = false;
+  private buildPlacementInfo: { active: boolean; kind: FurnitureKind | null; rotDeg: number; valid: boolean } = {
+    active: false,
+    kind: null,
+    rotDeg: 0,
+    valid: true,
+  };
   private activeFurnitureId: string | null = null;
   private draftPrices: Record<string, number> = {};
 
@@ -168,6 +188,81 @@ export class GameUiController {
     }
     window.addEventListener("keydown", (e) => {
       if (document.activeElement?.tagName === "INPUT" || document.activeElement?.tagName === "SELECT") return;
+      if (this.cashierCustomerId) {
+        const cust = this.simCustomers.find((c) => c.id === this.cashierCustomerId);
+        if (e.code === "Space") {
+          e.preventDefault();
+          document.getElementById("btn-scan-next")?.click();
+          return;
+        }
+        if (cust?.paymentMethod === "cash") {
+          if (/^Digit[1-5]$/.test(e.code)) {
+            e.preventDefault();
+            const bill = EGYPTIAN_BILLS[Number(e.code.replace("Digit", "")) - 1];
+            if (bill) {
+              sfx.playPaperRustle();
+              this.cashierCashStack.push(bill);
+              this.render();
+            }
+            return;
+          }
+          if (e.code === "Digit6") {
+            e.preventDefault();
+            sfx.playCoinClink();
+            this.cashierCashStack.push(1);
+            this.render();
+            return;
+          }
+          if (e.code === "Backspace") {
+            e.preventDefault();
+            if (this.cashierCashStack.length > 0) {
+              sfx.playPop();
+              this.cashierCashStack.pop();
+              this.render();
+            }
+            return;
+          }
+        } else if (cust?.paymentMethod === "card") {
+          if (/^(Digit|Numpad)[0-9]$/.test(e.code)) {
+            e.preventDefault();
+            const d = e.code.slice(-1);
+            if (this.cashierCardStr.length < 7) {
+              sfx.playBeep();
+              this.cashierCardStr += d;
+              this.render();
+            }
+            return;
+          }
+          if (e.code === "Period" || e.code === "NumpadDecimal") {
+            e.preventDefault();
+            if (!this.cashierCardStr.includes(".") && this.cashierCardStr.length < 7) {
+              sfx.playBeep();
+              this.cashierCardStr = (this.cashierCardStr || "0") + ".";
+              this.render();
+            }
+            return;
+          }
+          if (e.code === "Backspace") {
+            e.preventDefault();
+            sfx.playBeep();
+            this.cashierCardStr = this.cashierCardStr.slice(0, -1);
+            this.render();
+            return;
+          }
+        }
+        if (e.code === "Enter") {
+          e.preventDefault();
+          (document.getElementById("btn-confirm-cash") || document.getElementById("btn-confirm-card"))?.click();
+          return;
+        }
+        if (e.code === "Escape") {
+          this.cashierCustomerId = null;
+          this.handlers.onSendShopMsg("claim_cashier_customer", { customerId: "" });
+          this.handlers.onFocusCheckout?.(false);
+          this.render();
+          return;
+        }
+      }
       if (e.code === "KeyH" && this.joined) {
         this.panelCollapsed = !this.panelCollapsed;
         this.render();
@@ -362,30 +457,77 @@ export class GameUiController {
       this.simCustomers = extended.simCustomers;
       if (this.cashierCustomerId && !this.simCustomers.some((c) => c.id === this.cashierCustomerId)) {
         this.cashierCustomerId = null;
+        this.handlers.onFocusCheckout?.(false);
       }
     }
     this.scheduleStateRender();
   }
 
-  public openMarketOs(tab?: "orders" | "pricing" | "furniture") {
+  public setBuildMode(active: boolean) {
+    this.buildModeActive = active;
+    if (!active) {
+      this.buildPlacementInfo = { active: false, kind: null, rotDeg: 0, valid: true };
+    }
+    this.render();
+  }
+
+  public setBuildPlacementInfo(info: { active: boolean; kind: FurnitureKind | null; rotDeg: number; valid: boolean }) {
+    const changed =
+      this.buildPlacementInfo.active !== info.active ||
+      this.buildPlacementInfo.kind !== info.kind ||
+      this.buildPlacementInfo.rotDeg !== info.rotDeg ||
+      this.buildPlacementInfo.valid !== info.valid;
+    this.buildPlacementInfo = info;
+    if (changed) this.scheduleStateRender();
+  }
+
+  public triggerCashierError() {
+    sfx.playBuzzer();
+    this.cashierShake = true;
+    this.render();
+    window.setTimeout(() => {
+      this.cashierShake = false;
+      this.scheduleStateRender();
+    }, 420);
+  }
+
+  public openMarketOs(tab?: "orders" | "pricing" | "furniture" | "decor") {
     if (tab) this.marketOsTab = tab;
     this.marketOsOpen = true;
     this.render();
   }
 
   public openCashier(customerId?: string) {
+    const requested = customerId
+      ? this.simCustomers.find((c) => c.id === customerId && c.cartItems.length > 0)
+      : undefined;
     const target =
-      (customerId && this.simCustomers.find((c) => c.id === customerId)) ||
-      this.simCustomers.find((c) => c.state === "checking_out" || c.state === "queued") ||
-      this.simCustomers[0];
+      requested ||
+      this.simCustomers.find((c) => c.state === "checking_out" && c.cartItems.length > 0) ||
+      this.simCustomers.find((c) => c.state === "queued" && c.cartItems.length > 0);
     if (!target) {
-      this.showToast("مفيش زباين عند الكاشير دلوقتي! افتح المحل الأول 🟢", "info");
+      const anyShopping = this.simCustomers.some((c) => c.state === "shopping");
+      this.showToast(
+        anyShopping
+          ? "🛒 الزباين لسه بيتسوقوا — استنى ثواني يوصلوا الكاشير!"
+          : "مفيش زباين عند الكاشير دلوقتي! افتح المحل الأول 🟢",
+        "info",
+      );
       return;
     }
     this.cashierCustomerId = target.id;
+    this.cashierScannedIndices = [];
     this.cashierScannedCount = 0;
-    this.cashierCashSum = 0;
+    this.cashierCombo = 0;
+    this.cashierComboPeak = 1;
+    this.cashierLastScanAt = 0;
+    this.cashierOpenedAt = performance.now();
+    this.cashierBagsPacked = 1;
+    this.cashierCashStack = [];
     this.cashierCardStr = "";
+    this.cashierShake = false;
+    this.handlers.onSendShopMsg("claim_cashier_customer", { customerId: target.id });
+    this.handlers.onFocusCheckout?.(true);
     this.render();
   }
 
@@ -424,51 +566,86 @@ export class GameUiController {
 
     const myOwnedPlot = Object.values(this.plots).find((p) => p.groupId === this.group?.id);
 
+    const xpPct = Math.min(100, Math.round((xp / Math.max(1, chapter.nextXp)) * 100));
     const html = `
       <div class="top-hud">
-        <div class="clay-card interactive hud-brand" style="padding: 8px 14px;">
+        <div class="clay-card interactive hud-brand">
           <img src="/assets/logo-icon.svg" alt="المشروع" />
-          <div>
-            <div style="font-weight:900; font-size:15px; color:var(--teal);">
-              ${this.group?.name || "المشروع"}
-              <span class="badge" title="كود دعوة الصحاب" id="btn-copy-code" style="cursor:pointer;">
-                🔑 كود: ${this.group?.inviteCode || "MASH33"}
+          <div style="min-width:0;">
+            <div style="display:flex; align-items:center; gap:6px; flex-wrap:nowrap;">
+              <span style="font-weight:900; font-size:14px; color:var(--teal); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:165px;">
+                ${this.group?.name || "المشروع"}
+              </span>
+              <span class="badge" title="كود دعوة الصحاب (اضغط للنسخ)" id="btn-copy-code" style="cursor:pointer; font-size:10.5px; padding:2px 7px;">
+                🔑 ${this.group?.inviteCode || "MASH33"}
               </span>
             </div>
-            <div style="font-size:11px; color:var(--muted); font-weight:700;">
-              ${chapter.titleAr} (${xp}/${chapter.nextXp} XP) · دورك: ${ROLES[net.role].emoji} ${ROLES[net.role].titleAr}
+            <div style="display:flex; align-items:center; gap:8px; margin-top:2px;">
+              <span style="font-size:10.5px; color:var(--muted); font-weight:800; white-space:nowrap;">
+                ${ROLES[net.role].emoji} ${ROLES[net.role].titleAr} · ${xp}/${chapter.nextXp} XP
+              </span>
+              <div style="flex:1; max-width:74px; height:5px; background:rgba(31,75,79,0.12); border-radius:99px; overflow:hidden;">
+                <div style="width:${xpPct}%; height:100%; background:linear-gradient(90deg,var(--mint),var(--teal)); border-radius:99px;"></div>
+              </div>
             </div>
           </div>
         </div>
 
         <div class="hud-stats interactive">
-          <div class="stat-pill cash">💰 ${cash.toLocaleString("en-US")} ج.م</div>
-          <div class="stat-pill rep">⭐ سمعة ${rep}</div>
-          <div class="stat-pill hype">⚡ هايب ${hype}</div>
+          <div class="hud-wallet-capsule" title="الخزنة · السمعة · الهايب">
+            <div class="stat-pill cash">🪙 ${cash.toLocaleString("en-US")} ج.م</div>
+            <div class="stat-pill rep">⭐ ${rep}</div>
+            <div class="stat-pill hype">⚡ ${hype}</div>
+          </div>
           ${
             this.mode === "street"
-              ? `<button class="clay-btn btn-primary" id="btn-quick-enter">🛒 ادخل السوبر ماركت</button>
-                 <button class="clay-btn btn-mustard" id="btn-toggle-iso" title="نظرة عامة للحي (I)">🏙️ نظرة الحي</button>`
+              ? `<button class="clay-btn btn-primary" id="btn-quick-enter">🛒 ادخل المحل</button>
+                 <button class="clay-btn btn-mustard" id="btn-toggle-iso" title="نظرة عامة للحي (I)">🏙️ الخريطة</button>`
               : ""
           }
           ${
             this.mode === "shop"
               ? `<button class="clay-btn ${this.shopState.shopOpen ? "btn-mint" : "btn-coral"}" id="btn-toggle-open" title="قلب لوحة مفتوح / مغلق">
-                   ${this.shopState.shopOpen ? `🟢 مفتوح (${formatDayClock(Number(this.shopState.dayClockMinutes || 540))})` : "🔴 مغلق — افتح المحل"}
+                   ${this.shopState.shopOpen ? `🟢 ${formatDayClock(Number(this.shopState.dayClockMinutes || 540))}` : "🔴 مغلق"}
                  </button>
-                 <button class="clay-btn btn-teal" id="btn-open-pc">🖥️ MarketOS</button>
-                 <button class="clay-btn btn-mustard" id="btn-open-cashier">🧾 الكاشير</button>
-                 <button class="clay-btn btn-ghost" id="btn-back-street">🗺️ الشارع</button>`
+                 <button class="clay-btn btn-teal" id="btn-open-pc" title="جهاز الكمبيوتر وطلب البضاعة والديكور">🖥️ MarketOS</button>
+                 <button class="clay-btn btn-mustard" id="btn-open-cashier" title="شاشة الكاشير">🧾 الكاشير</button>
+                 <button class="clay-btn ${this.buildModeActive ? "btn-coral" : "btn-ghost"}" id="btn-toggle-build" title="تحريك وتدوير الأثاث (B)">${this.buildModeActive ? "🏗️ إنهاء التعديل" : "🏗️ تعديل"}</button>
+                 <button class="clay-btn btn-ghost" id="btn-back-street" title="العودة لشارع النصر">🗺️ الشارع</button>`
               : ""
           }
-          <button class="clay-btn btn-ghost" id="btn-toggle-cam" title="تبديل المنظور (V)">📷 منظور</button>
-          <button class="clay-btn btn-ghost" id="btn-fps-lock" title="تحكم حر بالماوس (L)">🖱️ الماوس</button>
-          <button class="clay-btn btn-ghost" id="btn-toggle-panel" title="إخفاء/إظهار القائمة (H)">${this.panelCollapsed ? "📋 القائمة" : "👁️ إخفاء"}</button>
-          <button class="clay-btn btn-ghost" id="btn-mute" title="الصوت">${sfx.muted ? "🔇" : "🔊"}</button>
-          <button class="clay-btn btn-ghost" id="btn-help" title="مساعدة (F1)">❔</button>
-          <button class="clay-btn btn-ghost" id="btn-logout-menu" title="العودة لقائمة البداية">🚪</button>
+          <div class="hud-util-group">
+            <button class="hud-icon-btn" id="btn-toggle-cam" title="تبديل المنظور (V)">📷</button>
+            <button class="hud-icon-btn" id="btn-fps-lock" title="تحكم حر بالماوس (L)">🖱️</button>
+            <button class="hud-icon-btn" id="btn-toggle-panel" title="إخفاء/إظهار القائمة (H)">${this.panelCollapsed ? "📋" : "👁️"}</button>
+            <button class="hud-icon-btn" id="btn-mute" title="الصوت">${sfx.muted ? "🔇" : "🔊"}</button>
+            <button class="hud-icon-btn" id="btn-help" title="مساعدة (F1)">❔</button>
+            <button class="hud-icon-btn" id="btn-logout-menu" title="العودة لقائمة البداية">🚪</button>
+          </div>
         </div>
       </div>
+
+      ${
+        this.buildModeActive && this.mode === "shop"
+          ? `<div class="build-toolbar interactive">
+               <span style="font-weight:900; font-size:12.5px; color:#FFF9EE;">
+                 ${
+                   this.buildPlacementInfo.active
+                     ? `📐 ماسك قطعة · زاوية ${this.buildPlacementInfo.rotDeg}°`
+                     : "🏗️ وضع التعديل من فوق — اسحب أي قطعة بالماوس لتحريكها"
+                 }
+               </span>
+               ${
+                 this.buildPlacementInfo.active
+                   ? `<button class="clay-btn btn-mustard" id="btn-build-rot-left" style="padding:5px 10px; font-size:11.5px;">⟲ لف -45° [Q]</button>
+                      <button class="clay-btn btn-mustard" id="btn-build-rot-right" style="padding:5px 10px; font-size:11.5px;">⟳ لف +45° [R]</button>
+                      <button class="clay-btn btn-ghost" id="btn-build-cancel-piece" style="padding:5px 10px; font-size:11.5px;">إلغاء القطعة</button>`
+                   : ""
+               }
+               <button class="clay-btn btn-coral" id="btn-build-exit" style="padding:5px 12px; font-size:11.5px;">✅ إنهاء التعديل [B]</button>
+             </div>`
+          : ""
+      }
 
       ${
         this.heldBox
@@ -506,6 +683,10 @@ export class GameUiController {
               gridSize: Number(this.shopState.gridSize || 10),
               cameraInstalled: Boolean(this.shopState.cameraInstalled),
               aiCashierHired: Boolean(this.shopState.aiCashierHired),
+              floorTheme: String(this.shopState.floorTheme || "terracotta_cream"),
+              wallTheme: String(this.shopState.wallTheme || "pastel_cream"),
+              decorProps: Array.isArray(this.shopState.decorProps) ? (this.shopState.decorProps as string[]) : [],
+              ambienceScore: Number(this.shopState.ambienceScore || 38),
               products: this.products.map((p) =>
                 this.draftPrices[p.id] !== undefined ? { ...p, retailPrice: this.draftPrices[p.id] } : p,
               ),
@@ -519,10 +700,17 @@ export class GameUiController {
         this.cashierCustomerId && this.simCustomers.find((c) => c.id === this.cashierCustomerId)
           ? renderCashierUI({
               customer: this.simCustomers.find((c) => c.id === this.cashierCustomerId)!,
-              queueCount: this.simCustomers.filter((c) => c.state === "checking_out" || c.state === "queued").length,
+              waitingCustomers: this.simCustomers.filter(
+                (c) => (c.state === "checking_out" || c.state === "queued") && c.cartItems.length > 0,
+              ),
+              aiCashierHired: Boolean(this.shopState.aiCashierHired),
+              scannedIndices: this.cashierScannedIndices,
               scannedCount: this.cashierScannedCount,
-              cashChangeSum: this.cashierCashSum,
+              comboStreak: this.cashierCombo,
+              bagsPacked: this.cashierBagsPacked,
+              cashChangeStack: this.cashierCashStack,
               cardKeypadStr: this.cashierCardStr,
+              shakeError: this.cashierShake,
             })
           : ""
       }
@@ -532,6 +720,7 @@ export class GameUiController {
               furniture: this.furniture.find((f) => f.id === this.activeFurnitureId)!,
               products: this.products,
               heldBox: this.heldBox,
+              sidewalkBoxes: this.sidewalkBoxes,
             })
           : ""
       }
@@ -860,7 +1049,7 @@ export class GameUiController {
                 ? `
                   <div class="pedestal-slot">
                     <div class="pedestal-check">✓</div>
-                    ${renderCharacterSvg(idx, slot.role)}
+                    <img src="${characterSpriteUrl(slot.role)}" alt="${slot.name}" style="height:126px; width:auto; object-fit:contain; filter:drop-shadow(0 8px 12px rgba(90,46,18,0.28)); margin-bottom:-6px;" />
                     <div class="pedestal-disc"></div>
                     <div class="clay-cream-pill" style="padding:4px 12px; font-size:12px;">
                       ${ROLES[slot.role].emoji} ${slot.name}${slot.isSelf ? " (أنت)" : ""}
@@ -1117,7 +1306,7 @@ export class GameUiController {
               return `
                 <div class="role-clay-pillar r-${r} ${isSelected ? "selected" : ""}" data-pick-role-card="${r}">
                   ${badgeText ? `<div class="role-avatar-medal">🏅 ${badgeText}</div>` : ""}
-                  ${renderRoleCardArtSvg(r)}
+                  <img src="${characterSpriteUrl(r)}" alt="${role.titleAr}" style="height:98px; width:auto; object-fit:contain; filter:drop-shadow(0 6px 10px rgba(0,0,0,0.24)); margin:2px 0;" />
                   <div class="role-title-slot">${role.titleAr}</div>
                   <div class="role-desc-text">${role.shortDescAr}</div>
                   <div style="font-size:11px; opacity:0.9; font-weight:800;">🎯 ${role.miniGameNameAr}</div>
@@ -1421,24 +1610,27 @@ export class GameUiController {
       .slice(0, 5);
 
     return `
-      <div class="clay-card">
-        <div style="font-weight:900; font-size:14px; color:var(--teal); margin-bottom:8px;">🏆 أشهر محلات حي المشاريع</div>
-        <div style="display:flex; flex-direction:column; gap:5px;">
+      <div class="clay-card" style="padding:10px 12px;">
+        <div style="font-weight:900; font-size:12.5px; color:var(--teal); margin-bottom:6px; display:flex; justify-content:space-between; align-items:center;">
+          <span>🏆 أشهر محلات الحي</span>
+          <span style="font-size:10px; color:var(--muted); font-weight:700;">أعلى 4</span>
+        </div>
+        <div style="display:flex; flex-direction:column; gap:4px;">
           ${activeShops
+            .slice(0, 4)
             .map(
               (s, idx) => `
-              <button class="clay-btn btn-ghost" style="justify-content:space-between; width:100%; padding:6px 10px; font-size:12px;" data-focus-plot="${s.id}">
-                <span>#${idx + 1} ${s.isRival ? "😈" : "🏪"} ${s.shopName}</span>
-                <span>⭐${s.reputation} ⚡${s.hype}</span>
+              <button class="clay-btn btn-ghost" style="justify-content:space-between; width:100%; padding:5px 8px; font-size:11px; border-radius:11px;" data-focus-plot="${s.id}">
+                <span style="max-width:148px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">#${idx + 1} ${s.isRival ? "😈" : "🏪"} ${s.shopName}</span>
+                <span style="white-space:nowrap;">⭐${s.reputation} ⚡${s.hype}</span>
               </button>
             `,
             )
             .join("")}
         </div>
-      </div>
-
-      <div class="clay-card saber-tip" id="saber-box" style="cursor:pointer;">
-        ${SABER_QUOTES[this.saberIdx % SABER_QUOTES.length]}
+        <div class="saber-tip" id="saber-box" style="cursor:pointer; margin-top:7px; padding:7px 9px; font-size:11px; border-radius:11px;">
+          ${SABER_QUOTES[this.saberIdx % SABER_QUOTES.length]}
+        </div>
       </div>
     `;
   }
@@ -1762,6 +1954,9 @@ export class GameUiController {
             <div class="log-line">✅ زباين اتخدموا: <b>${s.customersServed}</b></div>
             <div class="log-line">😠 زباين مشيوا: <b>${s.customersLost}</b></div>
             <div class="log-line">💵 الإيرادات: <b>${s.revenue} ج.م</b></div>
+            <div class="log-line">🪙 البقشيش: <b>+${s.tipsEarned ?? 0} ج.م</b></div>
+            <div class="log-line">⏱️ متوسط الكاشير: <b>${s.averageCheckoutSeconds ?? 0} ث</b></div>
+            <div class="log-line">✨ الديكور: <b>${s.ambienceScore ?? 40}%</b> (أخطاء: ${s.mistakeCount ?? 0})</div>
             <div class="log-line">🏠 إيجار + مرتبات: <b>-${s.rentCost + s.wagesCost} ج.م</b></div>
             <div class="log-line">⭐ السمعة: <b>${s.reputationBefore} ← ${s.reputationAfter}</b></div>
             <div class="log-line">⚡ الهايب: <b>${s.hypeBefore} ← ${s.hypeAfter}</b></div>
@@ -2053,6 +2248,10 @@ export class GameUiController {
       sfx.playPop();
       this.openCashier();
     });
+    document.getElementById("btn-toggle-build")?.addEventListener("click", () => {
+      sfx.playPop();
+      this.handlers.onToggleBuildMode?.();
+    });
     document.getElementById("btn-panel-cashier")?.addEventListener("click", () => {
       sfx.playPop();
       this.openCashier();
@@ -2087,11 +2286,35 @@ export class GameUiController {
       sfx.playPop();
       this.handlers.onSendShopMsg("toggle_open");
     });
+    document.getElementById("btn-pc-build-mode")?.addEventListener("click", () => {
+      sfx.playPop();
+      this.marketOsOpen = false;
+      this.handlers.onToggleBuildMode?.();
+      this.render();
+    });
     this.root.querySelectorAll<HTMLElement>("[data-pc-tab]").forEach((btn) => {
       btn.onclick = () => {
-        this.marketOsTab = btn.dataset.pcTab as "orders" | "pricing" | "furniture";
+        this.marketOsTab = btn.dataset.pcTab as "orders" | "pricing" | "furniture" | "decor";
         sfx.playPop();
         this.render();
+      };
+    });
+    this.root.querySelectorAll<HTMLElement>("[data-buy-floor]").forEach((btn) => {
+      btn.onclick = () => {
+        sfx.playSuccess();
+        this.handlers.onSendShopMsg("buy_decor_theme", { kind: "floor", themeId: btn.dataset.buyFloor });
+      };
+    });
+    this.root.querySelectorAll<HTMLElement>("[data-buy-wall]").forEach((btn) => {
+      btn.onclick = () => {
+        sfx.playSuccess();
+        this.handlers.onSendShopMsg("buy_decor_theme", { kind: "wall", themeId: btn.dataset.buyWall });
+      };
+    });
+    this.root.querySelectorAll<HTMLElement>("[data-buy-decor]").forEach((btn) => {
+      btn.onclick = () => {
+        sfx.playSuccess();
+        this.handlers.onSendShopMsg("buy_decor_prop", { propId: btn.dataset.buyDecor });
       };
     });
     this.root.querySelectorAll<HTMLElement>("[data-cart-delta]").forEach((btn) => {
@@ -2180,60 +2403,155 @@ export class GameUiController {
     // Cashier Station Modal events
     document.getElementById("btn-cashier-close")?.addEventListener("click", () => {
       this.cashierCustomerId = null;
+      this.handlers.onSendShopMsg("claim_cashier_customer", { customerId: "" });
+      this.handlers.onFocusCheckout?.(false);
       this.render();
     });
     document.getElementById("cashier-backdrop")?.addEventListener("click", (ev) => {
       if (ev.target === ev.currentTarget) {
         this.cashierCustomerId = null;
+        this.handlers.onSendShopMsg("claim_cashier_customer", { customerId: "" });
+        this.handlers.onFocusCheckout?.(false);
         this.render();
       }
     });
+    const scanUnitAt = (unitIdx?: number) => {
+      const cust = this.simCustomers.find((c) => c.id === this.cashierCustomerId);
+      const totalUnits = (cust?.cartItems || []).reduce((s, x) => s + Math.max(1, x.qty || 1), 0);
+      if (!cust || totalUnits <= 0) return;
+
+      let chosen = typeof unitIdx === "number" ? unitIdx : -1;
+      if (chosen < 0 || chosen >= totalUnits || this.cashierScannedIndices.includes(chosen)) {
+        for (let i = 0; i < totalUnits; i++) {
+          if (!this.cashierScannedIndices.includes(i)) {
+            chosen = i;
+            break;
+          }
+        }
+      }
+      if (chosen < 0) return;
+
+      const now = performance.now();
+      if (this.cashierLastScanAt > 0 && now - this.cashierLastScanAt <= 1250) {
+        this.cashierCombo += 1;
+      } else {
+        this.cashierCombo = 1;
+      }
+      this.cashierComboPeak = Math.max(this.cashierComboPeak, this.cashierCombo);
+      this.cashierLastScanAt = now;
+      sfx.playBeep();
+      this.cashierScannedIndices.push(chosen);
+      this.cashierScannedCount = this.cashierScannedIndices.length;
+      this.cashierBagsPacked = Math.max(this.cashierBagsPacked, Math.ceil(this.cashierScannedCount / 4));
+      this.handlers.onCashierScanEffect?.([...this.cashierScannedIndices]);
+      this.render();
+    };
+    document.getElementById("btn-scan-next")?.addEventListener("click", () => scanUnitAt());
+    document.getElementById("btn-new-bag")?.addEventListener("click", () => {
+      sfx.playPop();
+      this.cashierBagsPacked += 1;
+      this.render();
+    });
+    this.root.querySelectorAll<HTMLElement>("[data-switch-cust]").forEach((btn) => {
+      btn.onclick = () => {
+        sfx.playPop();
+        this.openCashier(btn.dataset.switchCust);
+      };
+    });
+    this.root.querySelectorAll<HTMLElement>("[data-scan-coupon]").forEach((btn) => {
+      btn.onclick = () => {
+        sfx.playBeep();
+        this.handlers.onSendShopMsg("scan_customer_coupon", { customerId: btn.dataset.scanCoupon });
+      };
+    });
     this.root.querySelectorAll<HTMLElement>("[data-scan-unit]").forEach((btn) => {
       btn.onclick = () => {
-        const idx = Number(btn.dataset.scanUnit);
-        if (idx === this.cashierScannedCount) {
-          sfx.playBeep();
-          this.cashierScannedCount += 1;
-          this.render();
-        }
+        scanUnitAt(Number(btn.dataset.scanUnit));
       };
     });
     this.root.querySelectorAll<HTMLElement>("[data-add-bill]").forEach((btn) => {
       btn.onclick = () => {
-        sfx.playPop();
-        this.cashierCashSum += Number(btn.dataset.addBill || 0);
+        const val = Number(btn.dataset.addBill || 0);
+        if (val <= 1) sfx.playCoinClink();
+        else sfx.playPaperRustle();
+        this.cashierCashStack.push(val);
         this.render();
       };
       btn.oncontextmenu = (ev) => {
         ev.preventDefault();
-        sfx.playPop();
-        this.cashierCashSum = 0;
-        this.render();
+        if (this.cashierCashStack.length > 0) {
+          sfx.playPop();
+          this.cashierCashStack.pop();
+          this.render();
+        }
       };
+    });
+    document.getElementById("cash-drawer-box")?.addEventListener("contextmenu", (ev) => {
+      ev.preventDefault();
+      if (this.cashierCashStack.length > 0) {
+        sfx.playPop();
+        this.cashierCashStack.pop();
+        this.render();
+      }
+    });
+    document.getElementById("btn-undo-cash")?.addEventListener("click", () => {
+      if (this.cashierCashStack.length > 0) {
+        sfx.playPop();
+        this.cashierCashStack.pop();
+        this.render();
+      }
     });
     document.getElementById("btn-clear-cash")?.addEventListener("click", () => {
       sfx.playPop();
-      this.cashierCashSum = 0;
+      this.cashierCashStack = [];
       this.render();
     });
     const advanceCashierQueue = (completedId: string) => {
       const next = this.simCustomers.find(
-        (cust) => cust.id !== completedId && (cust.state === "checking_out" || cust.state === "queued"),
+        (cust) =>
+          cust.id !== completedId &&
+          cust.cartItems.length > 0 &&
+          (cust.state === "checking_out" || cust.state === "queued"),
       );
       this.cashierCustomerId = next ? next.id : null;
+      this.cashierScannedIndices = [];
       this.cashierScannedCount = 0;
-      this.cashierCashSum = 0;
+      this.cashierCombo = 0;
+      this.cashierComboPeak = 1;
+      this.cashierLastScanAt = 0;
+      this.cashierOpenedAt = performance.now();
+      this.cashierBagsPacked = 1;
+      this.cashierCashStack = [];
       this.cashierCardStr = "";
+      this.cashierShake = false;
+      if (!next) {
+        this.handlers.onFocusCheckout?.(false);
+      }
       this.render();
     };
     document.getElementById("btn-confirm-cash")?.addEventListener("click", () => {
       if (!this.cashierCustomerId) return;
-      const doneId = this.cashierCustomerId;
+      const cust = this.simCustomers.find((c) => c.id === this.cashierCustomerId);
+      if (!cust) return;
+      const effectiveTotal = applyCouponTotal(cust.totalPrice, Number(cust.couponDiscount || 0), Boolean(cust.couponApplied));
+      const dueChange = Math.max(0, Math.round((cust.cashTendered - effectiveTotal) * 2) / 2);
+      const cashSum = Math.round(this.cashierCashStack.reduce((s, v) => s + v, 0) * 2) / 2;
+      if (Math.abs(cashSum - dueChange) >= 0.01) {
+        this.triggerCashierError();
+        this.showToast(`❌ الحساب مش مظبوط! المطلوب ترجع ${dueChange} ج.م (المُدخل ${cashSum} ج.م)`, "error");
+        return;
+      }
+      const doneId = cust.id;
+      const elapsedSeconds = Math.max(2, Math.round((performance.now() - this.cashierOpenedAt) / 1000));
       sfx.playCash();
       this.handlers.onSendShopMsg("complete_checkout", {
         customerId: doneId,
         scannedCount: this.cashierScannedCount,
-        tenderedValue: this.cashierCashSum,
+        tenderedValue: cashSum,
+        comboPeak: this.cashierComboPeak,
+        bagsUsed: this.cashierBagsPacked,
+        couponApplied: Boolean(cust.couponApplied),
+        elapsedSeconds,
       });
       advanceCashierQueue(doneId);
     });
@@ -2243,18 +2561,34 @@ export class GameUiController {
         const k = btn.dataset.posKey || "";
         if (k === "C") this.cashierCardStr = "";
         else if (k === "⌫") this.cashierCardStr = this.cashierCardStr.slice(0, -1);
-        else if (this.cashierCardStr.length < 6) this.cashierCardStr += k;
+        else if (k === ".") {
+          if (!this.cashierCardStr.includes(".")) this.cashierCardStr = (this.cashierCardStr || "0") + ".";
+        } else if (this.cashierCardStr.length < 7) this.cashierCardStr += k;
         this.render();
       };
     });
     document.getElementById("btn-confirm-card")?.addEventListener("click", () => {
       if (!this.cashierCustomerId) return;
-      const doneId = this.cashierCustomerId;
+      const cust = this.simCustomers.find((c) => c.id === this.cashierCustomerId);
+      if (!cust) return;
+      const effectiveTotal = applyCouponTotal(cust.totalPrice, Number(cust.couponDiscount || 0), Boolean(cust.couponApplied));
+      const entered = Number(this.cashierCardStr || 0);
+      if (Math.abs(entered - effectiveTotal) >= 0.01) {
+        this.triggerCashierError();
+        this.showToast(`❌ مبلغ الفيزا غلط! اكتب ${effectiveTotal} ج.م بالظبط`, "error");
+        return;
+      }
+      const doneId = cust.id;
+      const elapsedSeconds = Math.max(2, Math.round((performance.now() - this.cashierOpenedAt) / 1000));
       sfx.playCash();
       this.handlers.onSendShopMsg("complete_checkout", {
         customerId: doneId,
         scannedCount: this.cashierScannedCount,
-        tenderedValue: Number(this.cashierCardStr || 0),
+        tenderedValue: entered,
+        comboPeak: this.cashierComboPeak,
+        bagsUsed: this.cashierBagsPacked,
+        couponApplied: Boolean(cust.couponApplied),
+        elapsedSeconds,
       });
       advanceCashierQueue(doneId);
     });
@@ -2292,8 +2626,68 @@ export class GameUiController {
         sfx.playRestock();
         this.handlers.onSendShopMsg("stock_shelf_slot", {
           furnitureId: this.activeFurnitureId,
-          slotIndex: Number(slotStr) as 0 | 1,
+          slotIndex: Number(slotStr),
           amount: Number(amtStr),
+        });
+      };
+    });
+    this.root.querySelectorAll<HTMLElement>("[data-take-slot]").forEach((btn) => {
+      btn.onclick = () => {
+        if (!this.activeFurnitureId) return;
+        sfx.playPop();
+        this.handlers.onSendShopMsg("take_from_shelf_slot", {
+          furnitureId: this.activeFurnitureId,
+          slotIndex: Number(btn.dataset.takeSlot || 0),
+        });
+      };
+    });
+    document.getElementById("btn-build-rot-left")?.addEventListener("click", () => {
+      this.handlers.onRotatePlacement?.(-0.5);
+    });
+    document.getElementById("btn-build-rot-right")?.addEventListener("click", () => {
+      this.handlers.onRotatePlacement?.(0.5);
+    });
+    document.getElementById("btn-build-cancel-piece")?.addEventListener("click", () => {
+      sfx.playPop();
+      this.handlers.onCancelPlacement?.();
+    });
+    document.getElementById("btn-build-exit")?.addEventListener("click", () => {
+      sfx.playPop();
+      this.handlers.onToggleBuildMode?.();
+    });
+
+    this.root.querySelectorAll<HTMLElement>("[data-quick-pickup]").forEach((btn) => {
+      btn.onclick = () => {
+        sfx.playPop();
+        this.handlers.onSendShopMsg("pickup_sidewalk_box", { boxId: btn.dataset.quickPickup });
+      };
+    });
+    this.root.querySelectorAll<HTMLElement>("[data-quick-stock]").forEach((btn) => {
+      btn.onclick = () => {
+        if (!this.activeFurnitureId) return;
+        const [slotStr, pid] = (btn.dataset.quickStock || "").split(":");
+        sfx.playRestock();
+        this.handlers.onSendShopMsg("quick_stock_from_storage", {
+          furnitureId: this.activeFurnitureId,
+          slotIndex: Number(slotStr),
+          productId: pid,
+        });
+      };
+    });
+    document.getElementById("btn-shelf-open-pc")?.addEventListener("click", () => {
+      sfx.playPop();
+      this.activeFurnitureId = null;
+      this.openMarketOs("orders");
+    });
+
+    this.root.querySelectorAll<HTMLElement>("[data-slot-card]").forEach((card) => {
+      card.oncontextmenu = (ev) => {
+        ev.preventDefault();
+        if (!this.activeFurnitureId) return;
+        sfx.playPop();
+        this.handlers.onSendShopMsg("take_from_shelf_slot", {
+          furnitureId: this.activeFurnitureId,
+          slotIndex: Number(card.dataset.slotCard || 0),
         });
       };
     });

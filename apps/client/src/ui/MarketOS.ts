@@ -1,11 +1,15 @@
 import {
+  DECOR_PROPS_CATALOG,
+  FLOOR_THEMES,
   MARKET_PRODUCTS,
   SHOP_EXPANSIONS,
   SHOP_FURNITURE_CATALOG,
+  WALL_THEMES,
   calcWholesaleBoxCost,
   evaluatePriceSentiment,
 } from "@mashro3/shared";
 import type { DeliveryView, ProductStateView, SidewalkBoxView } from "./MarketModals";
+import { renderSpriteThumb } from "../assets/supermarketSprites";
 
 let marketOsStylesInjected = false;
 
@@ -70,23 +74,28 @@ export function ensureMarketOsStyles() {
       padding: 4px 6px; font-family: inherit; font-weight: 900; font-size: 13px;
       text-align: center; background: #FFFFFF; color: #1F4B4F;
     }
-    .mos-cart-footer {
-      margin-top: 12px; background: #FFF8EB; border: 2px solid #E8B04B;
-      border-radius: 16px; padding: 12px 14px;
-      display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
+    .mos-card.is-short { opacity: 0.78; border-style: dashed; }
+    .mos-build-banner {
+      background: linear-gradient(135deg, #1F4B4F, #2B676D); color: #FFF8EB;
+      border-radius: 16px; padding: 10px 14px; margin-bottom: 12px;
+      display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;
     }
   `;
   document.head.appendChild(style);
 }
 
 export interface MarketOSProps {
-  tab: "orders" | "pricing" | "furniture";
+  tab: "orders" | "pricing" | "furniture" | "decor";
   cash: number;
   shopOpen: boolean;
   gridTier: number;
   gridSize: number;
   cameraInstalled: boolean;
   aiCashierHired: boolean;
+  floorTheme: string;
+  wallTheme: string;
+  decorProps: string[];
+  ambienceScore: number;
   products: ProductStateView[];
   cart: Record<string, number>;
   deliveries: DeliveryView[];
@@ -132,8 +141,11 @@ export function renderMarketOS(opts: MarketOSProps): string {
             const qty = opts.cart[p.id] || 0;
             return `
               <div class="mos-card">
-                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-                  <b style="font-size:14px;">${p.emoji} ${p.labelAr}</b>
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:4px;">
+                  <div style="display:flex; align-items:center; gap:8px;">
+                    ${renderSpriteThumb(p.id, p.emoji, 38, "product")}
+                    <b style="font-size:14px;">${p.labelAr}</b>
+                  </div>
                   ${p.isTrending ? `<span class="mos-badge" style="background:#ffe2d8; color:#c4623f;">🔥 ترند</span>` : `<span class="mos-badge" style="background:#F2E4CB; color:#1F4B4F;">${p.boxCapacity} وحدة/كرتونة</span>`}
                 </div>
                 <div style="font-size:11.5px; color:#5a7577; font-weight:700; margin-bottom:8px;">
@@ -202,10 +214,13 @@ export function renderMarketOS(opts: MarketOSProps): string {
             const maxP = Math.ceil(p.marketPrice * 2.1);
             return `
               <div class="mos-card" style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
-                <div style="min-width:170px;">
-                  <div style="font-weight:900; font-size:13.5px;">${p.emoji} ${p.labelAr}</div>
-                  <div style="font-size:11.5px; color:#5a7577; font-weight:700;">
-                    متوسط السوق: <b>${p.marketPrice} ج.م</b> · مخزون الرف: <b>${p.shelfStock}</b>
+                <div style="min-width:170px; display:flex; align-items:center; gap:9px;">
+                  ${renderSpriteThumb(p.id, p.emoji, 34, "product")}
+                  <div>
+                    <div style="font-weight:900; font-size:13.5px;">${p.labelAr}</div>
+                    <div style="font-size:11.5px; color:#5a7577; font-weight:700;">
+                      متوسط السوق: <b>${p.marketPrice} ج.م</b> · مخزون الرف: <b>${p.shelfStock}</b>
+                    </div>
                   </div>
                 </div>
                 <span class="mos-badge ${cls}">${sentimentText}</span>
@@ -222,11 +237,115 @@ export function renderMarketOS(opts: MarketOSProps): string {
           .join("")}
       </div>
     `;
+  } else if (opts.tab === "decor") {
+    bodyHtml = `
+      <div class="mos-build-banner">
+        <div>
+          <b style="font-size:13.5px;">🏗️ تحريك وتدوير الأثاث والرفوف بحرية (Build Mode)</b>
+          <div style="font-size:11px; opacity:0.86;">انقل أي رف أو ثلاجة أو كاشير واضغط [R] للتدوير مع فحص الممرات تلقائياً</div>
+        </div>
+        <button class="clay-btn btn-mustard" id="btn-pc-build-mode" style="font-size:12px;">تفعيل وضع التعديل الآن [B]</button>
+      </div>
+
+      <div style="background:#FFF9EE; border:2px solid #7FBFB0; border-radius:16px; padding:10px 14px; margin-bottom:12px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:6px;">
+          <b style="font-size:14px;">✨ مؤشر أناقة وراحة المحل: ${opts.ambienceScore}%</b>
+          <span class="mos-badge mos-deal-green">🌟 تقييم الديكور ${opts.ambienceScore}/100</span>
+        </div>
+        <div style="height:8px; background:#e7decb; border-radius:99px; overflow:hidden;">
+          <div style="width:${opts.ambienceScore}%; height:100%; background:linear-gradient(90deg,#7FBFB0,#2f8a74);"></div>
+        </div>
+        <div style="font-size:11px; color:#5a7577; font-weight:700; margin-top:4px;">الديكور الأعلى يزود عدد الزبائن وصبرهم وسمعة المحل!</div>
+      </div>
+
+      <div style="font-weight:900; font-size:13.5px; margin-bottom:6px;">🧱 أرضيات المحل:</div>
+      <div class="mos-grid" style="margin-bottom:12px;">
+        ${FLOOR_THEMES.map((fl) => {
+          const active = opts.floorTheme === fl.id;
+          const short = opts.cash < fl.cost;
+          return `
+            <div class="mos-card ${short && !active ? "is-short" : ""}" style="${active ? "border-color:#7FBFB0; background:#eefaf6;" : ""}">
+              <div style="display:flex; align-items:center; gap:8px; margin-bottom:6px;">
+                ${renderSpriteThumb(fl.id, fl.emoji, 34, "decor")}
+                <div>
+                  <b style="font-size:13px;">${fl.titleAr}</b>
+                  <div style="font-size:11px; color:#5a7577; font-weight:700;">+${fl.ambienceBonus} راحة</div>
+                </div>
+              </div>
+              <div style="display:flex; justify-content:space-between; align-items:center;">
+                <b style="color:#C4623F;">${fl.cost === 0 ? "مجاني" : `${fl.cost} ج.م`}</b>
+                ${
+                  active
+                    ? `<span class="mos-badge mos-deal-green">✅ مُركّب</span>`
+                    : `<button class="clay-btn ${short ? "btn-ghost" : "btn-teal"}" style="font-size:11.5px; padding:5px 10px;" data-buy-floor="${fl.id}">${short ? `نقص كاش (${fl.cost})` : "تطبيق"}</button>`
+                }
+              </div>
+            </div>
+          `;
+        }).join("")}
+      </div>
+
+      <div style="font-weight:900; font-size:13.5px; margin-bottom:6px;">🖌️ ألوان الحوائط:</div>
+      <div class="mos-grid" style="margin-bottom:12px;">
+        ${WALL_THEMES.map((wl) => {
+          const active = opts.wallTheme === wl.id;
+          const short = opts.cash < wl.cost;
+          return `
+            <div class="mos-card ${short && !active ? "is-short" : ""}" style="${active ? "border-color:#7FBFB0; background:#eefaf6;" : ""}">
+              <div style="display:flex; align-items:center; gap:8px; margin-bottom:6px;">
+                <span style="width:26px; height:26px; border-radius:8px; border:2px solid ${wl.trimHex}; background:${wl.wallHex}; display:inline-block;"></span>
+                <div>
+                  <b style="font-size:13px;">${wl.emoji} ${wl.titleAr}</b>
+                  <div style="font-size:11px; color:#5a7577; font-weight:700;">+${wl.ambienceBonus} راحة</div>
+                </div>
+              </div>
+              <div style="display:flex; justify-content:space-between; align-items:center;">
+                <b style="color:#C4623F;">${wl.cost === 0 ? "مجاني" : `${wl.cost} ج.م`}</b>
+                ${
+                  active
+                    ? `<span class="mos-badge mos-deal-green">✅ مُطلي</span>`
+                    : `<button class="clay-btn ${short ? "btn-ghost" : "btn-mustard"}" style="font-size:11.5px; padding:5px 10px;" data-buy-wall="${wl.id}">${short ? `نقص كاش (${wl.cost})` : "دهان"}</button>`
+                }
+              </div>
+            </div>
+          `;
+        }).join("")}
+      </div>
+
+      <div style="font-weight:900; font-size:13.5px; margin-bottom:6px;">🪴 ديكورات وإضاءة:</div>
+      <div class="mos-grid">
+        ${DECOR_PROPS_CATALOG.map((dp) => {
+          const owned = opts.decorProps.includes(dp.id);
+          const short = opts.cash < dp.cost;
+          return `
+            <div class="mos-card ${short && !owned ? "is-short" : ""}" style="${owned ? "border-color:#7FBFB0; background:#eefaf6;" : ""}">
+              <div style="display:flex; align-items:center; gap:8px;">
+                ${renderSpriteThumb(dp.id, dp.emoji, 34, "decor")}
+                <div style="font-weight:900; font-size:13.5px;">${dp.titleAr}</div>
+              </div>
+              <div style="font-size:11px; color:#5a7577; font-weight:700; margin:3px 0 8px;">${dp.descAr} (+${dp.ambienceBonus} راحة)</div>
+              <div style="display:flex; justify-content:space-between; align-items:center;">
+                <b style="color:#C4623F;">🪙 ${dp.cost} ج.م</b>
+                ${
+                  owned
+                    ? `<span class="mos-badge mos-deal-green">✅ مُفعّل</span>`
+                    : `<button class="clay-btn ${short ? "btn-ghost" : "btn-coral"}" style="font-size:11.5px; padding:5px 10px;" data-buy-decor="${dp.id}">${short ? `نقص كاش (${dp.cost})` : "تركيب"}</button>`
+                }
+              </div>
+            </div>
+          `;
+        }).join("")}
+      </div>
+    `;
   } else {
     const nextExp = SHOP_EXPANSIONS.find((e) => e.tier === opts.gridTier + 1);
     bodyHtml = `
-      <div style="font-size:12px; font-weight:800; color:#5a7577; margin-bottom:10px;">
-        مساحة المحل الحالية: <b>${opts.gridSize}×${opts.gridSize}</b> · اضغط وضع على الشبكة ثم كليك على الأرض ([R] للتدوير).
+      <div class="mos-build-banner">
+        <div>
+          <b style="font-size:13px;">مساحة المحل الحالية: ${opts.gridSize}×${opts.gridSize}</b>
+          <div style="font-size:11px; opacity:0.86;">لتحريك الأثاث الموجود فعّل وضع التعديل، أو اشترِ وحدات جديدة بالأسفل</div>
+        </div>
+        <button class="clay-btn btn-mustard" id="btn-pc-build-mode" style="font-size:12px;">🏗️ تحريك الأثاث [B]</button>
       </div>
       <div class="mos-grid">
         ${SHOP_FURNITURE_CATALOG.map((item) => {
@@ -234,9 +353,13 @@ export function renderMarketOS(opts: MarketOSProps): string {
           const owned =
             (item.id === "security_camera" && opts.cameraInstalled) ||
             (item.id === "ai_cashier" && opts.aiCashierHired);
+          const short = opts.cash < item.cost;
           return `
-            <div class="mos-card">
-              <div style="font-weight:900; font-size:14px;">${item.emoji} ${item.titleAr}</div>
+            <div class="mos-card ${short && !owned ? "is-short" : ""}">
+              <div style="display:flex; align-items:center; gap:8px;">
+                ${renderSpriteThumb(item.id, item.emoji, 38, "furniture")}
+                <div style="font-weight:900; font-size:14px;">${item.titleAr}</div>
+              </div>
               <div style="font-size:11.5px; color:#5a7577; font-weight:700; margin:4px 0 8px;">${item.descAr}</div>
               <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
                 <b style="color:#C4623F;">🪙 ${item.cost} ج.م</b>
@@ -244,8 +367,8 @@ export function renderMarketOS(opts: MarketOSProps): string {
                   owned
                     ? `<span class="mos-badge mos-deal-green">✅ مُفعّل</span>`
                     : isUpgrade
-                      ? `<button class="clay-btn btn-teal" style="font-size:11.5px;" data-buy-instant="${item.id}" ${opts.cash < item.cost ? "disabled" : ""}>شراء وتفعيل</button>`
-                      : `<button class="clay-btn btn-mustard" style="font-size:11.5px;" data-buy-place="${item.id}" ${opts.cash < item.cost ? "disabled" : ""}>📐 وضع على الشبكة</button>`
+                      ? `<button class="clay-btn ${short ? "btn-ghost" : "btn-teal"}" style="font-size:11.5px;" data-buy-instant="${item.id}">شراء وتفعيل</button>`
+                      : `<button class="clay-btn ${short ? "btn-ghost" : "btn-mustard"}" style="font-size:11.5px;" data-buy-place="${item.id}">📐 وضع على الشبكة</button>`
                 }
               </div>
             </div>
@@ -255,7 +378,7 @@ export function renderMarketOS(opts: MarketOSProps): string {
 
       ${
         nextExp
-          ? `<div class="mos-cart-footer" style="border-color:#7FBFB0;">
+          ? `<div class="mos-cart-footer" style="border-color:#7FBFB0; margin-top:12px; background:#FFF8EB; border:2px solid #7FBFB0; border-radius:16px; padding:12px 14px; display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;">
                <div>
                  <b style="font-size:14px;">📐 توسيع المحل: ${nextExp.labelAr}</b>
                  <div style="font-size:11.5px; color:#5a7577; font-weight:700;">يزود مساحة الشبكة لـ ${nextExp.gridSize}×${nextExp.gridSize}</div>
@@ -287,9 +410,10 @@ export function renderMarketOS(opts: MarketOSProps): string {
         </div>
 
         <div class="mos-tabs">
-          <button class="mos-tab-btn ${opts.tab === "orders" ? "active" : ""}" data-pc-tab="orders">📦 طلب بضاعة (Wholesale)</button>
-          <button class="mos-tab-btn ${opts.tab === "pricing" ? "active" : ""}" data-pc-tab="pricing">🏷️ إدارة الأسعار (Pricing)</button>
+          <button class="mos-tab-btn ${opts.tab === "orders" ? "active" : ""}" data-pc-tab="orders">📦 طلب بضاعة</button>
+          <button class="mos-tab-btn ${opts.tab === "pricing" ? "active" : ""}" data-pc-tab="pricing">🏷️ الأسعار</button>
           <button class="mos-tab-btn ${opts.tab === "furniture" ? "active" : ""}" data-pc-tab="furniture">🏗️ الأثاث والتوسعة</button>
+          <button class="mos-tab-btn ${opts.tab === "decor" ? "active" : ""}" data-pc-tab="decor">🎨 الديكور والتشطيبات</button>
         </div>
 
         ${bodyHtml}

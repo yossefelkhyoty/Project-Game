@@ -9,7 +9,10 @@ import {
   pickCashTendered,
   validateCardAmount,
   validateCashChange,
+  calcAmbienceScore,
 } from "./supermarket";
+import { calcBagCount, calcCashierTip, calcComboMultiplier, validateExactChange, validatePosCardAmount } from "./cashier";
+import { validateFurniturePlacement } from "./gridValidation";
 
 describe("supermarket simulator shared formulas", () => {
   it("computes wholesale box cost safely and clamps invalid box counts", () => {
@@ -53,5 +56,32 @@ describe("supermarket simulator shared formulas", () => {
     for (const step of path) {
       assert.equal(blocked.has(`${step.x},${step.z}`), false);
     }
+  });
+
+  it("computes cashier speed combos, tips, bagging, and decimal EGP validation", () => {
+    assert.equal(calcComboMultiplier(1), 1.0);
+    assert.equal(calcComboMultiplier(2), 1.2);
+    assert.equal(calcComboMultiplier(3), 1.5);
+    assert.equal(calcComboMultiplier(5), 2.0);
+    assert.equal(calcBagCount(1), 1);
+    assert.equal(calcBagCount(5), 2);
+    assert.ok(calcCashierTip(100, 0.9, 5, "vip", true) > 15);
+    assert.equal(calcCashierTip(100, 0.9, 5, "normal", false), 0); // AI cashier earns 0 tip
+    assert.equal(validateExactChange(74.5, 100, 25.5), true);
+    assert.equal(validatePosCardAmount(89.5, 89.5), true);
+  });
+
+  it("blocks placements that seal off aisles using A* reachability and scores ambience", () => {
+    const starter = createStarterFurniture();
+    // Surround a shelf tightly in test scenario
+    const cramped = [
+      ...starter,
+      { id: "wall_1", kind: "shelf_mint" as const, gx: 5, gz: 5, rot: 0, productA: "", countA: 0, productB: "", countB: 0 },
+      { id: "wall_2", kind: "shelf_mint" as const, gx: 7, gz: 5, rot: 0, productA: "", countA: 0, productB: "", countB: 0 },
+      { id: "wall_3", kind: "shelf_mint" as const, gx: 6, gz: 4, rot: 0, productA: "", countA: 0, productB: "", countB: 0 },
+    ];
+    const sealing = validateFurniturePlacement(cramped, 10, 6, 6);
+    assert.equal(sealing.valid, false);
+    assert.ok(calcAmbienceScore("luxury_marble", "deep_teal", ["potted_plant", "neon_open_sign"], 90) > 65);
   });
 });

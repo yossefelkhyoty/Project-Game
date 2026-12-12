@@ -122,6 +122,10 @@ export interface ShiftSummary {
   chapterLevel: number;
   sabersNoteAr: string;
   eventsTriggered: string[];
+  tipsEarned?: number;
+  averageCheckoutSeconds?: number;
+  mistakeCount?: number;
+  ambienceScore?: number;
 }
 
 export interface CustomerOrder {
@@ -156,6 +160,12 @@ export type FurnitureKind =
   | "counter_coral"
   | "storage_rack";
 
+export interface ShelfSlotRecord {
+  productId: string;
+  count: number;
+  maxCount?: number;
+}
+
 export interface PlacedFurnitureRecord {
   id: string;
   kind: FurnitureKind;
@@ -166,6 +176,7 @@ export interface PlacedFurnitureRecord {
   countA: number;
   productB: string;
   countB: number;
+  slots?: ShelfSlotRecord[];
 }
 
 export interface PendingDeliveryRecord {
@@ -208,4 +219,8 @@ export interface CustomerSimSnapshot {
   thoughtBubble: string;
   isShoplifter: boolean;
   isVip: boolean;
+  mood?: "normal" | "impatient" | "coupon" | "vip";
+  hasCoupon?: boolean;
+  couponApplied?: boolean;
+  couponDiscount?: number;
 }

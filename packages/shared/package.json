@@ -11,7 +11,10 @@
     "./types": "./src/types.ts",
     "./economy": "./src/economy.ts",
     "./gameData": "./src/content/gameData.ts",
-    "./district": "./src/world/district.json"
+    "./district": "./src/world/district.json",
+    "./cashier": "./src/cashier.ts",
+    "./gridValidation": "./src/gridValidation.ts",
+    "./supermarket": "./src/supermarket.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

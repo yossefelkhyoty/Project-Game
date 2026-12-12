@@ -28,6 +28,9 @@ export interface PersistedSupermarketData {
   sidewalkBoxes: SidewalkBoxRecord[];
   emptyBoxesOnFloor: number;
   aiCashierHired: boolean;
+  floorTheme?: string;
+  wallTheme?: string;
+  decorProps?: string[];
 }
 
 export interface GroupRecord {
@@ -66,6 +69,9 @@ export function createDefaultSupermarketData(): PersistedSupermarketData {
     sidewalkBoxes: [],
     emptyBoxesOnFloor: 0,
     aiCashierHired: false,
+    floorTheme: "terracotta_cream",
+    wallTheme: "pastel_cream",
+    decorProps: [],
   };
 }
 
@@ -73,6 +79,9 @@ export function ensureSupermarketData(group: GroupRecord): PersistedSupermarketD
   if (!group.supermarket) {
     group.supermarket = createDefaultSupermarketData();
   }
+  if (!group.supermarket.floorTheme) group.supermarket.floorTheme = "terracotta_cream";
+  if (!group.supermarket.wallTheme) group.supermarket.wallTheme = "pastel_cream";
+  if (!Array.isArray(group.supermarket.decorProps)) group.supermarket.decorProps = [];
   return group.supermarket;
 }
 

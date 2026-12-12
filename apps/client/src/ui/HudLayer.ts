@@ -85,14 +85,12 @@ export class HudLayer {
         <canvas id="mini-canvas" width="220" height="158"></canvas>
       </div>
       <div class="keycap-row">
-        <span class="kc"><b>W A S D</b> مشي</span>
+        <span class="kc"><b>WASD</b> مشي</span>
         <span class="kc"><b>Shift</b> جري</span>
-        <span class="kc"><b>سحب / L</b> كاميرا ماوس</span>
         <span class="kc"><b>E</b> تفاعل</span>
+        <span class="kc"><b>B</b> تعديل</span>
         <span class="kc"><b>V</b> منظور</span>
-        <span class="kc"><b>I</b> نظرة الحي</span>
         <span class="kc"><b>Tab</b> خريطة</span>
-        <span class="kc"><b>H</b> قائمة</span>
       </div>
       <div id="bigmap" class="bigmap hidden">
         <div class="bigmap-card">

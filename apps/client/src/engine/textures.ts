@@ -52,18 +52,68 @@ export function makeSidewalkTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-export function makeSupermarketFloorTexture(): THREE.CanvasTexture {
+export function makeSupermarketFloorTexture(
+  colorA = "#f6e7cf",
+  colorB = "#cd724b",
+  pattern: "checker" | "parquet" | "ceramic" | "marble" | "mosaic" = "checker",
+): THREE.CanvasTexture {
   const [c, ctx] = createCanvas(512, 512);
-  const size = 64;
-  for (let y = 0; y < 512; y += size) {
-    for (let x = 0; x < 512; x += size) {
-      const alt = ((x / size + y / size) % 2) === 0;
-      ctx.fillStyle = alt ? "#f6e7cf" : "#cd724b";
-      ctx.fillRect(x, y, size, size);
-      // Warm grout bevel
-      ctx.strokeStyle = "rgba(128, 62, 34, 0.14)";
-      ctx.lineWidth = 2;
-      ctx.strokeRect(x + 1, y + 1, size - 2, size - 2);
+  if (pattern === "parquet") {
+    ctx.fillStyle = colorA;
+    ctx.fillRect(0, 0, 512, 512);
+    const pw = 128;
+    const ph = 32;
+    for (let y = 0; y < 512; y += ph) {
+      const offset = (y / ph) % 2 === 0 ? 0 : 64;
+      for (let x = -64; x < 512; x += pw) {
+        ctx.fillStyle = ((x + y) / 32) % 2 === 0 ? colorA : colorB;
+        ctx.fillRect(x + offset, y, pw - 2, ph - 2);
+      }
+    }
+  } else if (pattern === "marble") {
+    ctx.fillStyle = colorA;
+    ctx.fillRect(0, 0, 512, 512);
+    ctx.strokeStyle = colorB;
+    ctx.lineWidth = 3;
+    for (let i = 0; i < 8; i++) {
+      ctx.beginPath();
+      ctx.moveTo(0, i * 64 + 12);
+      ctx.bezierCurveTo(160, i * 64 - 20, 340, i * 64 + 48, 512, i * 64 + 8);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = "rgba(180,170,155,0.28)";
+    ctx.lineWidth = 2;
+    for (let y = 0; y < 512; y += 128) {
+      for (let x = 0; x < 512; x += 128) ctx.strokeRect(x, y, 128, 128);
+    }
+  } else if (pattern === "mosaic") {
+    const size = 64;
+    for (let y = 0; y < 512; y += size) {
+      for (let x = 0; x < 512; x += size) {
+        const alt = ((x / size + y / size) % 2) === 0;
+        ctx.fillStyle = alt ? colorA : colorB;
+        ctx.fillRect(x, y, size, size);
+        ctx.fillStyle = "#e8b04b";
+        ctx.beginPath();
+        ctx.moveTo(x + size / 2, y + 10);
+        ctx.lineTo(x + size - 10, y + size / 2);
+        ctx.lineTo(x + size / 2, y + size - 10);
+        ctx.lineTo(x + 10, y + size / 2);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+  } else {
+    const size = 64;
+    for (let y = 0; y < 512; y += size) {
+      for (let x = 0; x < 512; x += size) {
+        const alt = ((x / size + y / size) % 2) === 0;
+        ctx.fillStyle = alt ? colorA : colorB;
+        ctx.fillRect(x, y, size, size);
+        ctx.strokeStyle = "rgba(80, 60, 45, 0.14)";
+        ctx.lineWidth = 2;
+        ctx.strokeRect(x + 1, y + 1, size - 2, size - 2);
+      }
     }
   }
   const tex = new THREE.CanvasTexture(c);

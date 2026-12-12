@@ -357,5 +357,75 @@ export function findGridPath(
     }
   }
 
-  return [{ x: gx, z: gz }];
+  return [];
+}
+
+export interface FloorThemeDef {
+  id: string;
+  titleAr: string;
+  emoji: string;
+  colorA: string;
+  colorB: string;
+  pattern: "checker" | "parquet" | "ceramic" | "marble" | "mosaic";
+  cost: number;
+  ambienceBonus: number;
+}
+
+export interface WallThemeDef {
+  id: string;
+  titleAr: string;
+  emoji: string;
+  wallHex: string;
+  trimHex: string;
+  cost: number;
+  ambienceBonus: number;
+}
+
+export interface DecorPropDef {
+  id: string;
+  titleAr: string;
+  emoji: string;
+  cost: number;
+  ambienceBonus: number;
+  descAr: string;
+}
+
+export const FLOOR_THEMES: FloorThemeDef[] = [
+  { id: "terracotta_cream", titleAr: "بلاط كريمة وتيراكوتا", emoji: "🟫", colorA: "#F4E8D2", colorB: "#D6825E", pattern: "checker", cost: 0, ambienceBonus: 4 },
+  { id: "wood_parquet", titleAr: "باركيه خشبي دافئ", emoji: "🪵", colorA: "#D7A36E", colorB: "#BD844D", pattern: "parquet", cost: 420, ambienceBonus: 12 },
+  { id: "mint_ceramic", titleAr: "سيراميك نعناعي عصري", emoji: "🟩", colorA: "#E7F5F2", colorB: "#7FBFB0", pattern: "ceramic", cost: 520, ambienceBonus: 15 },
+  { id: "luxury_marble", titleAr: "رخام فاخر", emoji: "⬜", colorA: "#FAF7F2", colorB: "#D8D3CA", pattern: "marble", cost: 880, ambienceBonus: 22 },
+  { id: "egyptian_mosaic", titleAr: "فسيفساء مصري أصيل", emoji: "🕌", colorA: "#F2E4CB", colorB: "#1F4B4F", pattern: "mosaic", cost: 740, ambienceBonus: 20 },
+];
+
+export const WALL_THEMES: WallThemeDef[] = [
+  { id: "pastel_cream", titleAr: "كريمي دافئ", emoji: "🍦", wallHex: "#F7EEDF", trimHex: "#D17954", cost: 0, ambienceBonus: 4 },
+  { id: "warm_terracotta", titleAr: "تيراكوتا مصري", emoji: "🧱", wallHex: "#DF9270", trimHex: "#9C4729", cost: 340, ambienceBonus: 10 },
+  { id: "cozy_mint", titleAr: "نعناعي هادئ", emoji: "🌿", wallHex: "#C5E7DF", trimHex: "#4E9484", cost: 410, ambienceBonus: 13 },
+  { id: "deep_teal", titleAr: "بترولي فاخر", emoji: "🌊", wallHex: "#2F666B", trimHex: "#E8B04B", cost: 560, ambienceBonus: 17 },
+  { id: "exposed_brick", titleAr: "طوب أحمر عصري", emoji: "🏛️", wallHex: "#C87358", trimHex: "#4B352A", cost: 640, ambienceBonus: 19 },
+];
+
+export const DECOR_PROPS_CATALOG: DecorPropDef[] = [
+  { id: "potted_plant", titleAr: "نباتات زينة داخلية", emoji: "🪴", cost: 220, ambienceBonus: 8, descAr: "أصص زرع طبيعية تعطي راحة للزباين." },
+  { id: "neon_open_sign", titleAr: "لافتة نيون مضيئة", emoji: "✨", cost: 320, ambienceBonus: 10, descAr: "لافتة ترحيب نيون بتزود الجاذبية." },
+  { id: "fairy_lights", titleAr: "إضاءة زينة دافئة", emoji: "💡", cost: 290, ambienceBonus: 9, descAr: "حبل أنوار دافئ فوق الممرات." },
+  { id: "pendant_lamps", titleAr: "نجف إضاءة مودرن", emoji: "🛋️", cost: 450, ambienceBonus: 14, descAr: "إضاءة احترافية للمنتجات." },
+  { id: "wall_poster", titleAr: "بوسترات عروض الحي", emoji: "🖼️", cost: 180, ambienceBonus: 6, descAr: "لوحات دعائية أنيقة على الحوائط." },
+];
+
+export function calcAmbienceScore(
+  floorThemeId: string,
+  wallThemeId: string,
+  ownedDecorIds: string[],
+  cleanliness = 85,
+): number {
+  const fl = FLOOR_THEMES.find((f) => f.id === floorThemeId) ?? FLOOR_THEMES[0];
+  const wl = WALL_THEMES.find((w) => w.id === wallThemeId) ?? WALL_THEMES[0];
+  const decorSum = ownedDecorIds.reduce((sum, id) => {
+    const d = DECOR_PROPS_CATALOG.find((x) => x.id === id);
+    return sum + (d ? d.ambienceBonus : 0);
+  }, 0);
+  const cleanPart = Math.round(clamp(cleanliness, 0, 100) * 0.25);
+  return Math.round(clamp(15 + fl.ambienceBonus + wl.ambienceBonus + decorSum + cleanPart, 0, 100));
 }

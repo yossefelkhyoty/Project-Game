@@ -7,6 +7,7 @@ import type {
   PlacedFurnitureRecord,
   PlotSnapshot,
   RoleId,
+  ShelfSlotRecord,
   ShiftSummary,
 } from "@mashro3/shared/types";
 import { DISTRICT_SLOTS } from "./engine/StreetBuilder";
@@ -152,6 +153,15 @@ const world = new World3D(container, {
   },
   onPlaceFurnitureAt(kind: FurnitureKind, gx: number, gz: number, rot: number) {
     net.shopRoom?.send("buy_furniture", { kind, gx, gz, rot });
+  },
+  onMoveFurnitureAt(furnitureId: string, gx: number, gz: number, rot: number) {
+    net.shopRoom?.send("move_furniture", { furnitureId, gx, gz, rot });
+  },
+  onBuildModeChange(active) {
+    ui?.setBuildMode(active);
+  },
+  onBuildPlacementChange(info) {
+    ui?.setBuildPlacementInfo(info);
   },
   onHoverPrompt(promptAr) {
     ui?.setHoverPrompt(promptAr);
@@ -303,6 +313,12 @@ function extractShopState() {
 
   const furniture: PlacedFurnitureRecord[] = [];
   s.furniture?.forEach((f: Record<string, unknown>) => {
+    let parsedSlots: ShelfSlotRecord[] = [];
+    try {
+      parsedSlots = JSON.parse(String(f.slotsJson || "[]")) as ShelfSlotRecord[];
+    } catch {
+      parsedSlots = [];
+    }
     furniture.push({
       id: String(f.id),
       kind: f.kind as FurnitureKind,
@@ -313,6 +329,7 @@ function extractShopState() {
       countA: Number(f.countA),
       productB: String(f.productB || ""),
       countB: Number(f.countB),
+      slots: parsedSlots,
     });
   });
 
@@ -342,6 +359,10 @@ function extractShopState() {
       thoughtBubble: String(c.thoughtBubble || ""),
       isShoplifter: Boolean(c.isShoplifter),
       isVip: Boolean(c.isVip),
+      mood: (String(c.mood || "normal") as CustomerSimSnapshot["mood"]),
+      hasCoupon: Boolean(c.hasCoupon),
+      couponApplied: Boolean(c.couponApplied),
+      couponDiscount: Number(c.couponDiscount || 0),
     });
   });
 
@@ -384,6 +405,12 @@ function extractShopState() {
     emptyBoxesOnFloor: s.emptyBoxesOnFloor,
     aiCashierHired: s.aiCashierHired,
     trendingProductId: s.trendingProductId,
+    floorTheme: s.floorTheme || "terracotta_cream",
+    wallTheme: s.wallTheme || "pastel_cream",
+    ambienceScore: Number(s.ambienceScore || 38),
+    tipsEarned: Number(s.tipsEarned || 0),
+    mistakeCount: Number(s.mistakeCount || 0),
+    decorProps: Array.from((s.decorProps as Iterable<string>) || []),
     shiftNumber: s.shiftNumber,
     shiftActive: s.shiftActive,
     shiftTimeLeft: s.shiftTimeLeft,
@@ -424,6 +451,9 @@ function extractShopState() {
     sidewalkBoxes,
     playerHoldingBox: Boolean(heldBox),
     prices,
+    floorTheme: String(s.floorTheme || "terracotta_cream"),
+    wallTheme: String(s.wallTheme || "pastel_cream"),
+    decorProps: Array.from((s.decorProps as Iterable<string>) || []),
   });
 }
 
@@ -433,6 +463,9 @@ async function ensureShopRoomConnected(plotId?: string) {
   const shopRoom = await net.connectShop(net.group.id, plotId);
   shopRoom.onMessage("toast", (msg: { type: "info" | "success" | "error"; text: string }) => {
     ui.showToast(msg.text, msg.type);
+  });
+  shopRoom.onMessage("cashier_error", () => {
+    ui.triggerCashierError();
   });
   shopRoom.onMessage("shift_summary", (summary: ShiftSummary) => {
     ui.showShiftSummary(summary);
@@ -519,6 +552,7 @@ ui = new GameUiController({
 
   onRoleChange(role) {
     net.role = role;
+    world.setPlayerRole(role);
     net.streetRoom?.send("set_role", { role });
     saveSession({ role });
   },
@@ -596,6 +630,26 @@ ui = new GameUiController({
 
   onStartPlacement(kind) {
     world.startFurniturePlacement(kind);
+  },
+
+  onFocusCheckout(active) {
+    world.setCashierView(active);
+  },
+
+  onCashierScanEffect(scannedMask?: number[]) {
+    world.pulseCashierScan(scannedMask);
+  },
+
+  onToggleBuildMode() {
+    world.toggleBuildMode();
+  },
+
+  onRotatePlacement(deltaStep: number) {
+    world.rotatePlacement(deltaStep);
+  },
+
+  onCancelPlacement() {
+    world.startFurniturePlacement(null, null);
   },
 
   onLogoutToMenu() {

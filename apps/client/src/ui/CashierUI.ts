@@ -1,5 +1,13 @@
-import { MARKET_PRODUCT_MAP } from "@mashro3/shared";
+import {
+  EGYPTIAN_BILLS,
+  EGYPTIAN_COINS,
+  MARKET_PRODUCT_MAP,
+  applyCouponTotal,
+  calcBagCount,
+  calcComboMultiplier,
+} from "@mashro3/shared";
 import type { CustomerSimSnapshot } from "@mashro3/shared/types";
+import { renderSpriteThumb, spriteUrl } from "../assets/supermarketSprites";
 
 let cashierStylesInjected = false;
 
@@ -11,61 +19,128 @@ export function ensureCashierStyles() {
   style.textContent = `
     .cui-backdrop {
       position: fixed; inset: 0; z-index: 92;
-      background: rgba(18, 35, 37, 0.56);
-      backdrop-filter: blur(5px);
+      background: rgba(18, 35, 37, 0.28);
+      backdrop-filter: blur(4px);
       display: flex; align-items: center; justify-content: center;
-      padding: 16px; direction: rtl; font-family: "Cairo", sans-serif;
+      padding: 10px 14px; direction: rtl; font-family: "Cairo", sans-serif;
       pointer-events: auto;
     }
     .cui-card {
-      width: 100%; max-width: 680px; max-height: 92vh; overflow-y: auto;
-      background: #F2E4CB; color: #1F4B4F;
-      border-radius: 26px; border: 3px solid #E8B04B;
-      padding: 18px 20px;
-      box-shadow: 0 22px 48px rgba(15, 32, 34, 0.36), inset 0 2px 0 rgba(255,255,255,0.75);
+      width: 100%; max-width: 940px; max-height: 94vh; overflow-y: auto;
+      background: linear-gradient(180deg, #F6EBDC 0%, #EFE0C6 100%);
+      color: #1F4B4F;
+      border-radius: 26px; border: 3px solid #E97B5E;
+      padding: 12px 16px;
+      box-shadow: 0 24px 52px rgba(15, 32, 34, 0.42), inset 0 2px 0 rgba(255,255,255,0.9);
+    }
+    @keyframes cuiShake {
+      0%, 100% { transform: translateX(0); }
+      20% { transform: translateX(-8px); }
+      40% { transform: translateX(8px); }
+      60% { transform: translateX(-6px); }
+      80% { transform: translateX(6px); }
+    }
+    .cui-card.cui-shake { animation: cuiShake 0.36s ease; border-color: #d63c2f; }
+    .cui-arch-header {
+      display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;
+      background: #FFF9EE; border: 2px solid #7FBFB0; border-radius: 18px; padding: 8px 12px;
+      margin-bottom: 8px;
+    }
+    .cui-queue-bar {
+      display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: 8px;
+    }
+    .cui-queue-pill {
+      border: 2px solid rgba(31,75,79,0.16); border-radius: 999px;
+      padding: 3px 10px; font-family: inherit; font-weight: 800; font-size: 11px;
+      cursor: pointer; background: #FFF9EE; color: #1F4B4F;
+    }
+    .cui-queue-pill.active { background: #1F4B4F; color: #FFF8EB; border-color: #1F4B4F; }
+    .cui-main-grid {
+      display: grid; grid-template-columns: 1.55fr 0.85fr; gap: 10px; align-items: stretch;
+    }
+    @media (max-width: 740px) { .cui-main-grid { grid-template-columns: 1fr; } }
+    .cui-belt-frame {
+      position: relative;
+      background: #F5ECDC;
+      border-radius: 18px; padding: 8px;
+      border: 3px solid #E97B5E;
+      box-shadow: 0 5px 0 #7FBFB0;
     }
     .cui-conveyor {
-      background: linear-gradient(180deg, #32494d, #233639);
-      border-radius: 16px; padding: 12px; border: 3px solid #172729;
-      display: flex; gap: 8px; flex-wrap: wrap; align-items: center;
-      box-shadow: inset 0 4px 10px rgba(0,0,0,0.35);
+      position: relative;
+      background: repeating-linear-gradient(
+        90deg,
+        #2b3338 0px,
+        #2b3338 56px,
+        #3a444b 56px,
+        #3a444b 60px
+      );
+      border-radius: 12px; padding: 10px; border: 2px solid #1b2226;
+      display: flex; gap: 8px; flex-wrap: wrap; align-items: center; min-height: 98px;
+      box-shadow: inset 0 4px 10px rgba(0,0,0,0.4);
+    }
+    .cui-laser-arch {
+      position: absolute; top: -4px; bottom: -4px; left: 50%; width: 6px;
+      transform: translateX(-50%);
+      border-radius: 99px;
+      background: linear-gradient(180deg, #E97B5E 0%, #ff3b3b 25%, #ff3b3b 75%, #E97B5E 100%);
+      box-shadow: 0 0 12px rgba(255, 50, 50, 0.85);
+      pointer-events: none; z-index: 2;
     }
     .cui-item-btn {
-      min-width: 72px; border-radius: 14px; padding: 8px 10px;
+      position: relative; z-index: 3;
+      min-width: 78px; border-radius: 13px; padding: 6px 8px;
       font-family: inherit; cursor: pointer;
       display: flex; flex-direction: column; align-items: center; gap: 2px;
-      border: 2px solid transparent; transition: transform .1s ease;
+      border: 2px solid transparent; transition: transform .12s ease, opacity .15s ease;
     }
     .cui-item-btn.next {
       background: #FFF9EE; border-color: #F07A5B;
-      box-shadow: 0 0 0 3px rgba(240, 122, 91, 0.28); transform: scale(1.04);
+      box-shadow: 0 0 0 3px rgba(240, 122, 91, 0.38); transform: scale(1.04);
     }
-    .cui-item-btn.pending { background: #FFF9EE; opacity: 0.72; }
-    .cui-item-btn.scanned { background: #7FBFB0; color: #0F2E30; border-color: #1F4B4F; }
-    .cui-split { display: grid; grid-template-columns: 1.25fr 0.95fr; gap: 12px; margin-top: 12px; }
-    @media (max-width: 640px) { .cui-split { grid-template-columns: 1fr; } }
+    .cui-item-btn.pending { background: #FFF9EE; }
+    .cui-item-btn.pending:hover { border-color: #E8B04B; transform: translateY(-2px); }
+    .cui-item-btn.scanned {
+      background: rgba(127, 191, 176, 0.92); color: #0F2E30; border-color: #1F4B4F;
+      opacity: 0.72;
+    }
     .cui-receipt {
-      background: #FFFFFF; border-radius: 16px; padding: 12px;
-      border: 2px dashed rgba(31, 75, 79, 0.22);
-      font-size: 12px; max-height: 220px; overflow-y: auto;
+      background: #FFFFFF; border-radius: 18px; padding: 10px 12px;
+      border: 2px dashed rgba(31, 75, 79, 0.25);
+      font-size: 11.5px; display: flex; flex-direction: column; justify-content: space-between;
+      min-height: 220px; max-height: 360px; overflow-y: auto;
     }
     .cui-drawer {
-      background: #FFF9EE; border-radius: 18px; padding: 14px;
-      border: 2px solid #E8B04B; margin-top: 12px;
+      background: #FFF9EE; border-radius: 18px; padding: 10px 12px;
+      border: 2.5px solid #E97B5E; margin-top: 8px;
+      box-shadow: inset 0 2px 0 rgba(255,255,255,0.9);
     }
-    .cui-bill-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 10px; }
+    .cui-pay-grid {
+      display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: start;
+    }
+    @media (max-width: 560px) { .cui-pay-grid { grid-template-columns: 1fr; } }
+    .cui-bill-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 8px; }
     .cui-bill {
-      border: 2px solid rgba(31,75,79,0.2); border-radius: 12px;
-      padding: 8px 6px; font-family: inherit; font-weight: 900; font-size: 13px;
+      border: 2px solid rgba(31,75,79,0.22); border-radius: 11px;
+      padding: 6px 5px; font-family: inherit; font-weight: 900; font-size: 12px;
       cursor: pointer; background: linear-gradient(180deg, #dff5ec, #b8e4d4); color: #1F4B4F;
-      box-shadow: 0 4px 0 rgba(31,75,79,0.16);
+      box-shadow: 0 3px 0 rgba(31,75,79,0.16);
     }
+    .cui-bill.coin { background: linear-gradient(180deg, #fff1c7, #e8b04b); color: #4a2f08; }
     .cui-bill:active { transform: translateY(2px); }
-    .cui-keypad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; max-width: 240px; margin: 0 auto 10px; }
+    .cui-keypad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; width: 220px; }
     .cui-pos-screen {
-      background: #172f32; color: #95f2db; font-weight: 900; font-size: 22px;
-      border-radius: 12px; padding: 8px 12px; text-align: center;
-      letter-spacing: 1px; margin-bottom: 10px; border: 2px solid #2b4c50;
+      background: #172f32; color: #95f2db; font-weight: 900; font-size: 20px;
+      border-radius: 12px; padding: 6px 10px; text-align: center;
+      letter-spacing: 1px; margin-bottom: 6px; border: 2px solid #7FBFB0;
+    }
+    .cui-stack-preview {
+      display: flex; gap: 4px; flex-wrap: wrap; align-items: center; min-height: 24px;
+      margin-bottom: 7px; background: #f8f0df; padding: 4px 8px; border-radius: 10px;
+    }
+    .cui-chip {
+      background: #e9f6f3; border: 1px solid #7FBFB0; border-radius: 8px;
+      padding: 1px 6px; font-size: 11px; font-weight: 900;
     }
   `;
   document.head.appendChild(style);
@@ -73,145 +148,287 @@ export function ensureCashierStyles() {
 
 export interface CashierUIProps {
   customer: CustomerSimSnapshot;
-  queueCount: number;
+  waitingCustomers?: CustomerSimSnapshot[];
+  aiCashierHired?: boolean;
+  scannedIndices?: number[];
   scannedCount: number;
-  cashChangeSum: number;
+  comboStreak?: number;
+  bagsPacked?: number;
+  cashChangeStack?: number[];
   cardKeypadStr: string;
+  shakeError?: boolean;
 }
 
 export function renderCashierUI(opts: CashierUIProps): string {
   ensureCashierStyles();
   const c = opts.customer;
+  const safeCart = Array.isArray(c.cartItems) ? c.cartItems : [];
 
   const flatUnits: Array<{ productId: string; labelAr: string; emoji: string; unitPrice: number }> = [];
-  for (const line of c.cartItems) {
+  for (const line of safeCart) {
     const def = MARKET_PRODUCT_MAP[line.productId];
-    for (let i = 0; i < line.qty; i++) {
+    const qty = Math.max(1, Number(line.qty) || 1);
+    for (let i = 0; i < qty; i++) {
       flatUnits.push({
         productId: line.productId,
-        labelAr: def?.labelAr || line.productId,
-        emoji: def?.emoji || "📦",
-        unitPrice: line.unitPrice,
+        labelAr: line.labelAr || def?.labelAr || line.productId,
+        emoji: line.emoji || def?.emoji || "📦",
+        unitPrice: Number(line.unitPrice) || def?.recommendedPrice || 10,
       });
     }
   }
 
-  const allScanned = opts.scannedCount >= flatUnits.length;
-  const scannedTotal = flatUnits.slice(0, opts.scannedCount).reduce((s, u) => s + u.unitPrice, 0);
-  const dueChange = Math.max(0, c.cashTendered - c.totalPrice);
-  const bills = [1, 5, 10, 20, 50, 100];
+  const scannedSet = new Set<number>(
+    opts.scannedIndices && opts.scannedIndices.length > 0
+      ? opts.scannedIndices
+      : Array.from({ length: opts.scannedCount }, (_, i) => i),
+  );
+  const scannedCount = scannedSet.size;
+  const allScanned = flatUnits.length > 0 && scannedCount >= flatUnits.length;
+  const effectiveTotal = applyCouponTotal(c.totalPrice, Number(c.couponDiscount || 0), Boolean(c.couponApplied));
+  const scannedTotal = flatUnits.reduce((sum, u, idx) => (scannedSet.has(idx) ? sum + u.unitPrice : sum), 0);
+  const dueChange = Math.max(0, Math.round((c.cashTendered - effectiveTotal) * 2) / 2);
+
+  const stack = opts.cashChangeStack ?? [];
+  const cashChangeSum = Math.round(stack.reduce((s, v) => s + v, 0) * 2) / 2;
+  const cashExact = Math.abs(cashChangeSum - dueChange) < 0.01;
+  const cashRemaining = Math.round((dueChange - cashChangeSum) * 2) / 2;
+
+  const cardVal = Number(opts.cardKeypadStr || 0);
+  const cardExact = opts.cardKeypadStr.length > 0 && Math.abs(cardVal - effectiveTotal) < 0.01;
+
+  const comboStreak = opts.comboStreak ?? 0;
+  const comboMult = calcComboMultiplier(comboStreak);
+  const neededBags = calcBagCount(flatUnits.length);
+  const bagsPacked = Math.max(1, opts.bagsPacked ?? Math.ceil(Math.max(1, scannedCount) / 4));
+  const patiencePct = Math.round((c.patience / Math.max(1, c.maxPatience)) * 100);
+
+  const moodBadge =
+    c.mood === "impatient"
+      ? `<span class="badge" style="background:#ffe2d8; color:#b52d20;">⚡ زبون مستعجل</span>`
+      : c.mood === "coupon"
+        ? `<span class="badge" style="background:#fff4d6; color:#9c660c;">🎟️ معاه كوبون خصم</span>`
+        : c.isVip || c.mood === "vip"
+          ? `<span class="badge" style="background:#ffeeb0; color:#8f5d00;">🌟 VIP / إنفلونسر</span>`
+          : `<span class="badge">🙂 زبون عادي</span>`;
+
+  const queue = opts.waitingCustomers ?? [];
+  const nextUnscanned = flatUnits.findIndex((_, i) => !scannedSet.has(i));
 
   return `
     <div class="cui-backdrop" id="cashier-backdrop">
-      <div class="cui-card">
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
-          <div>
-            <h2 style="margin:0; font-size:18px; font-weight:900; color:#1F4B4F;">
-              🧾 محطة الكاشير — ${c.avatarEmoji} ${c.nameAr} ${c.isVip ? "👑" : ""}
-            </h2>
-            <div style="font-size:12px; color:#5a7577; font-weight:800;">
-              المرحلة: ${allScanned ? "2️⃣ التحصيل والدفع" : "1️⃣ مسح الباركود على السير"} · منتظرين في الطابور: ${opts.queueCount}
-            </div>
-          </div>
-          <button class="clay-btn btn-ghost" id="btn-cashier-close" style="padding:6px 12px;">✕</button>
-        </div>
-
-        <div class="cui-split">
-          <div>
-            <div style="font-weight:900; font-size:13px; margin-bottom:6px;">
-              🔍 السير الكهربائي (${opts.scannedCount}/${flatUnits.length} ممسوح):
-            </div>
-            <div class="cui-conveyor">
-              ${flatUnits
-                .map((u, idx) => {
-                  const done = idx < opts.scannedCount;
-                  const isNext = idx === opts.scannedCount;
-                  const stateCls = done ? "scanned" : isNext ? "next" : "pending";
-                  return `
-                    <button class="cui-item-btn ${stateCls}" data-scan-unit="${idx}" ${done ? "disabled" : ""}>
-                      <span style="font-size:22px;">${u.emoji}</span>
-                      <span style="font-size:11px; font-weight:900;">${u.unitPrice} ج.م</span>
-                      <span style="font-size:10px; font-weight:800;">${done ? "✅ تم" : isNext ? "📍 امسح" : "⏳"}</span>
-                    </button>
-                  `;
-                })
-                .join("")}
+      <div class="cui-card ${opts.shakeError ? "cui-shake" : ""}">
+        <div class="cui-arch-header">
+          <div style="display:flex; align-items:center; gap:10px;">
+            <img src="${spriteUrl("checkout_front")}" alt="Cashier Counter" style="width:52px; height:40px; object-fit:contain;" />
+            <div>
+              <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap;">
+                <h2 style="margin:0; font-size:16px; font-weight:900; color:#1F4B4F;">
+                  🧾 كاشير المشروع — ${c.avatarEmoji} ${c.nameAr}
+                </h2>
+                ${moodBadge}
+                ${comboMult > 1 ? `<span class="badge" style="background:#dff7eb; color:#1d7a4a;">🔥 كومبو ×${comboMult}</span>` : ""}
+                ${opts.aiCashierHired ? `<span class="badge" style="background:#e5f3ff; color:#1c5680;">🤖 AI متاح</span>` : ""}
+              </div>
+              <div style="display:flex; align-items:center; gap:8px; margin-top:3px;">
+                <div class="patience-bar" style="width:160px; margin:0;">
+                  <div class="patience-fill ${patiencePct < 35 ? "low" : ""}" style="width:${patiencePct}%;"></div>
+                </div>
+                <span style="font-size:11px; font-weight:800; color:#5a7577;">صبر: ${patiencePct}%</span>
+                <span style="font-size:11px; font-weight:800; color:#5a7577;">· 🛍️ أكياس ${bagsPacked}/${neededBags}</span>
+              </div>
             </div>
           </div>
 
-          <div class="cui-receipt">
-            <div style="font-weight:900; text-align:center; border-bottom:1px dashed #9cb3b5; padding-bottom:4px; margin-bottom:6px;">
-              🧾 فاتورة العميل (الحي)
-            </div>
+          <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
             ${
-              opts.scannedCount === 0
-                ? `<div style="text-align:center; color:#7c9496; padding:16px 0;">اضغط على الصنف المحدد على السير لمسحه...</div>`
-                : flatUnits
-                    .slice(0, opts.scannedCount)
-                    .map(
-                      (u, idx) => `
-                        <div style="display:flex; justify-content:space-between; font-weight:700; padding:2px 0;">
-                          <span>#${idx + 1} ${u.emoji} ${u.labelAr}</span>
-                          <span>${u.unitPrice} ج.م</span>
-                        </div>
-                      `,
-                    )
-                    .join("")
+              !allScanned && flatUnits.length > 0
+                ? `<button class="clay-btn btn-coral" id="btn-scan-next" style="padding:6px 12px; font-size:12px;">🔍 امسح التالي (${scannedCount}/${flatUnits.length}) [Space]</button>`
+                : `<span class="badge" style="background:#dff7eb; color:#1d7a4a; font-size:12px;">✅ كل المنتجات اتسحبت!</span>`
             }
-            <div style="border-top:2px solid #1F4B4F; margin-top:8px; padding-top:6px; display:flex; justify-content:space-between; font-weight:900; font-size:13.5px;">
-              <span>الممسوح: ${scannedTotal} ج.م</span>
-              <span>الإجمالي: ${c.totalPrice} ج.م</span>
-            </div>
+            <button class="clay-btn btn-ghost" id="btn-cashier-close" style="padding:6px 11px;">✕ إغلاق</button>
           </div>
         </div>
 
         ${
-          !allScanned
-            ? `<div style="margin-top:12px; text-align:center; padding:12px; border-radius:14px; background:#FFF9EE; border:2px dashed #E8B04B; font-weight:900; font-size:13px;">
-                 👆 امسح باقي المنتجات على السير لفتح درج الفلوس أو جهاز الكارت!
+          queue.length > 1
+            ? `<div class="cui-queue-bar">
+                 <span style="font-size:11px; font-weight:800;">الطابور (${queue.length}):</span>
+                 ${queue
+                   .map(
+                     (q) => `<button class="cui-queue-pill ${q.id === c.id ? "active" : ""}" data-switch-cust="${q.id}">${q.avatarEmoji} ${q.nameAr} (${q.totalPrice}ج)</button>`,
+                   )
+                   .join("")}
                </div>`
-            : c.paymentMethod === "cash"
-              ? `
-                <div class="cui-drawer">
-                  <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; font-weight:900; font-size:13.5px; margin-bottom:10px;">
-                    <span>💵 المدفوع (Tendered): <b>${c.cashTendered} ج.م</b></span>
-                    <span>🧾 الإجمالي (Total): <b>${c.totalPrice} ج.م</b></span>
-                    <span style="color:#C4623F;">🪙 الباقي للعميل: <b>${dueChange} ج.م</b></span>
-                  </div>
-                  <div style="font-size:11.5px; color:#5a7577; font-weight:700; margin-bottom:8px;">
-                    اضغط على الفئات لإرجاع الباقي (${opts.cashChangeSum} ج.م) — كليك يمين أو تصفير للمسح:
-                  </div>
-                  <div class="cui-bill-grid">
-                    ${bills
-                      .map((b) => `<button class="cui-bill" data-add-bill="${b}">💵 ${b} ج.م</button>`)
-                      .join("")}
-                  </div>
-                  <div style="display:flex; gap:8px;">
-                    <button class="clay-btn btn-ghost" id="btn-clear-cash">🔄 تصفير (${opts.cashChangeSum})</button>
-                    <button class="clay-btn btn-mint" style="flex:1; font-size:14px;" id="btn-confirm-cash">
-                      ✅ تأكيد العملية (${opts.cashChangeSum} / ${dueChange} ج.م)
-                    </button>
-                  </div>
-                </div>
-              `
-              : `
-                <div class="cui-drawer">
-                  <div style="display:flex; justify-content:space-between; font-weight:900; font-size:13.5px; margin-bottom:8px;">
-                    <span>💳 الدفع بالفيزا (POS)</span>
-                    <span>اكتب الإجمالي المطلوب: <b style="color:#C4623F;">${c.totalPrice} ج.م</b></span>
-                  </div>
-                  <div class="cui-pos-screen">${opts.cardKeypadStr || "0"} ج.م</div>
-                  <div class="cui-keypad">
-                    ${["1", "2", "3", "4", "5", "6", "7", "8", "9", "C", "0", "⌫"]
-                      .map((k) => `<button class="clay-btn btn-ghost" style="font-weight:900; font-size:15px;" data-pos-key="${k}">${k}</button>`)
-                      .join("")}
-                  </div>
-                  <button class="clay-btn btn-coral" style="width:100%; font-size:14px;" id="btn-confirm-card">
-                    ✅ تأكيد العملية (Enter)
-                  </button>
-                </div>
-              `
+            : ""
         }
+
+        ${
+          c.hasCoupon
+            ? `<div style="margin-bottom:8px; background:${c.couponApplied ? "#dff7eb" : "#fff4d6"}; border:2px dashed #E8B04B; border-radius:12px; padding:5px 12px; display:flex; justify-content:space-between; align-items:center;">
+                 <span style="font-size:12px; font-weight:900;">🎟️ كوبون خصم العميل (-${c.couponDiscount || 10} ج.م)</span>
+                 ${
+                   c.couponApplied
+                     ? `<b style="color:#1d7a4a; font-size:12px;">✅ الخصم مفعّل!</b>`
+                     : `<button class="clay-btn btn-mustard" style="padding:4px 10px; font-size:11.5px;" data-scan-coupon="${c.id}">امسح الكوبون أولاً 🔍</button>`
+                 }
+               </div>`
+            : ""
+        }
+
+        <div class="cui-main-grid">
+          <!-- Conveyor Belt + Payment Section -->
+          <div style="display:flex; flex-direction:column;">
+            <div class="cui-belt-frame">
+              <div style="font-weight:900; font-size:11.5px; margin-bottom:5px; display:flex; justify-content:space-between; align-items:center;">
+                <span>1️⃣ السير المتحرك — اضغط على كل منتج بالماوس أو [Space] للمسح (${scannedCount}/${flatUnits.length})</span>
+                <button class="clay-btn btn-ghost" id="btn-new-bag" style="padding:2px 8px; font-size:10.5px;">🛍️ كيس جديد</button>
+              </div>
+              <div class="cui-conveyor">
+                <div class="cui-laser-arch"></div>
+                ${
+                  flatUnits.length === 0
+                    ? `<div style="color:#fff8eb; font-size:12.5px; font-weight:800; padding:12px; width:100%; text-align:center;">
+                         🛒 سلة الزبون فارغة حالياً
+                       </div>`
+                    : flatUnits
+                        .map((u, idx) => {
+                          const done = scannedSet.has(idx);
+                          const isNext = idx === nextUnscanned;
+                          const stateCls = done ? "scanned" : isNext ? "next" : "pending";
+                          return `
+                            <button class="cui-item-btn ${stateCls}" data-scan-unit="${idx}" ${done ? "disabled" : ""}>
+                              ${renderSpriteThumb(u.productId, u.emoji, 34, "product")}
+                              <span style="font-size:10.5px; font-weight:800; max-width:74px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${u.labelAr}</span>
+                              <span style="font-size:11px; font-weight:900;">${u.unitPrice} ج.م</span>
+                              <span style="font-size:9.5px; font-weight:900;">${done ? "✅ اتسحب" : isNext ? "📍 امسح" : "🔍 امسح"}</span>
+                            </button>
+                          `;
+                        })
+                        .join("")
+                }
+              </div>
+            </div>
+
+            <!-- Payment Drawer / Visa POS ALWAYS visible so full cashier cockpit fits on 1 screen -->
+            ${
+              c.paymentMethod === "cash"
+                ? `
+                  <div class="cui-drawer" id="cash-drawer-box">
+                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; font-weight:900; font-size:13px; margin-bottom:6px;">
+                      <div style="display:flex; align-items:center; gap:7px;">
+                        <img src="${spriteUrl("register_drawer_open")}" alt="درج الكاشير" style="width:42px; height:34px; object-fit:contain;" />
+                        <span>2️⃣ الدفع كاش · المدفوع: <b style="color:#1F4B4F;">${c.cashTendered} ج.م</b></span>
+                      </div>
+                      <span>الإجمالي: <b>${effectiveTotal} ج.م</b></span>
+                      <span style="color:#C4623F;">الباقي المطلوب: <b style="font-size:14.5px;">${dueChange} ج.م</b></span>
+                    </div>
+
+                    <div class="cui-stack-preview">
+                      <span style="font-size:11px; color:#5a7577; font-weight:800;">
+                        اللي في إيدك (${cashChangeSum} ج.م):
+                      </span>
+                      ${
+                        stack.length === 0
+                          ? `<span style="font-size:11px; color:#8ba1a3;">اختار الفئات تحت (أو أرقام 1–6 · كليك يمين/Backspace للتراجع)</span>`
+                          : stack.map((b) => `<span class="cui-chip">+${b}ج</span>`).join("")
+                      }
+                      <span style="margin-right:auto; font-size:11px; font-weight:900; color:${cashExact ? "#1d7a4a" : "#C4623F"};">
+                        ${cashExact ? "✅ الباقي مظبوط!" : cashRemaining > 0 ? `ناقص ${cashRemaining} ج` : `زيادة ${Math.abs(cashRemaining)} ج`}
+                      </span>
+                    </div>
+
+                    <div class="cui-bill-grid">
+                      ${EGYPTIAN_BILLS.map(
+                        (b, idx) =>
+                          `<button class="cui-bill" data-add-bill="${b}">💵 ${b} ج <small style="opacity:0.65;">[${idx + 1}]</small></button>`,
+                      ).join("")}
+                      ${EGYPTIAN_COINS.map(
+                        (cn) => `<button class="cui-bill coin" data-add-bill="${cn}">🪙 ${cn} ج</button>`,
+                      ).join("")}
+                      <button class="clay-btn btn-ghost" style="padding:5px; font-size:11.5px;" id="btn-undo-cash">↩️ تراجع</button>
+                    </div>
+
+                    <div style="display:flex; gap:8px;">
+                      <button class="clay-btn btn-ghost" id="btn-clear-cash" style="font-size:12px;">🔄 تصفير</button>
+                      <button class="clay-btn ${allScanned ? "btn-mint" : "btn-ghost"}" style="flex:1; font-size:13.5px;" id="btn-confirm-cash" ${!allScanned ? "disabled" : ""}>
+                        ${allScanned ? `✅ تسليم الباقي وإتمام الحساب (${cashChangeSum}/${dueChange} ج) [Enter]` : `⏳ امسح المنتجات أولاً (${scannedCount}/${flatUnits.length})`}
+                      </button>
+                    </div>
+                  </div>
+                `
+                : `
+                  <div class="cui-drawer">
+                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; font-weight:900; font-size:13px; margin-bottom:6px;">
+                      <div style="display:flex; align-items:center; gap:7px;">
+                        <img src="${spriteUrl("pos_terminal")}" alt="POS" style="width:46px; height:32px; object-fit:contain;" />
+                        <span>2️⃣ الدفع بالفيزا (POS)</span>
+                      </div>
+                      <span>المطلوب إدخاله: <b style="color:#C4623F; font-size:14.5px;">${effectiveTotal} ج.م</b></span>
+                    </div>
+                    <div class="cui-pay-grid">
+                      <div>
+                        <div class="cui-pos-screen">${opts.cardKeypadStr || "0"} ج.م</div>
+                        <div style="font-size:11px; font-weight:800; margin-bottom:8px; color:${cardExact ? "#1d7a4a" : "#5a7577"};">
+                          ${cardExact ? "✅ المبلغ مطابق تماماً — اضغط تأكيد!" : `اكتب ${effectiveTotal} بالظبط بالكيبورد أو بالأزرار`}
+                        </div>
+                        <div style="display:flex; gap:6px;">
+                          <button class="clay-btn btn-ghost" data-pos-key="C" style="font-size:12px;">مسح C</button>
+                          <button class="clay-btn ${allScanned ? "btn-coral" : "btn-ghost"}" style="flex:1; font-size:13px;" id="btn-confirm-card" ${!allScanned ? "disabled" : ""}>
+                            ${allScanned ? "✅ سحب البطاقة وإتمام الحساب [Enter]" : `⏳ امسح المنتجات أولاً (${scannedCount}/${flatUnits.length})`}
+                          </button>
+                        </div>
+                      </div>
+                      <div class="cui-keypad">
+                        ${["1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "0", "⌫"]
+                          .map((k) => `<button class="clay-btn btn-ghost" style="font-weight:900; font-size:14px; padding:6px;" data-pos-key="${k}">${k}</button>`)
+                          .join("")}
+                      </div>
+                    </div>
+                  </div>
+                `
+            }
+          </div>
+
+          <!-- Thermal Receipt Column -->
+          <div class="cui-receipt">
+            <div>
+              <div style="font-weight:900; text-align:center; border-bottom:1.5px dashed #9cb3b5; padding-bottom:5px; margin-bottom:6px; font-size:12.5px;">
+                🧾 الفاتورة الحرارية المباشرة
+              </div>
+              ${
+                scannedCount === 0
+                  ? `<div style="text-align:center; color:#7c9496; padding:18px 0;">اضغط على المنتجات على السير لمسحها واحد واحد...</div>`
+                  : flatUnits
+                      .map((u, idx) =>
+                        scannedSet.has(idx)
+                          ? `<div style="display:flex; justify-content:space-between; font-weight:700; padding:2.5px 0; border-bottom:1px dotted rgba(31,75,79,0.08);">
+                               <span>✓ ${u.emoji} ${u.labelAr}</span>
+                               <b>${u.unitPrice} ج</b>
+                             </div>`
+                          : "",
+                      )
+                      .join("")
+              }
+            </div>
+
+            <div style="border-top:2px solid #1F4B4F; margin-top:10px; padding-top:6px;">
+              ${
+                c.couponApplied
+                  ? `<div style="display:flex; justify-content:space-between; font-weight:900; color:#1d7a4a; margin-bottom:3px;"><span>🎟️ خصم كوبون</span><span>-${c.couponDiscount} ج.م</span></div>`
+                  : ""
+              }
+              <div style="display:flex; justify-content:space-between; font-weight:800; color:#5a7577; font-size:11.5px;">
+                <span>تم مسحهم:</span>
+                <span>${scannedTotal} ج.م</span>
+              </div>
+              <div style="display:flex; justify-content:space-between; font-weight:900; font-size:14.5px; color:#1F4B4F; margin-top:2px;">
+                <span>الصافي المطلوب:</span>
+                <span style="color:#C4623F;">${effectiveTotal} ج.م</span>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   `;

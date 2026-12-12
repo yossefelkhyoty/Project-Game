@@ -1,7 +1,8 @@
 import * as THREE from "three";
-import { MARKET_PRODUCT_MAP } from "@mashro3/shared";
+import { FLOOR_THEMES, MARKET_PRODUCT_MAP, WALL_THEMES } from "@mashro3/shared";
 import type { CustomerOrder, CustomerSimSnapshot, FurnitureKind, PlacedFurnitureRecord } from "@mashro3/shared/types";
-import { models, type CharacterRig } from "./modelLoader";
+import { models } from "./modelLoader";
+import { ALL_CHARACTER_PRESETS, HeroCharacterRig } from "./HeroCharacter";
 import { GROUND_Y, furnitureBounds } from "./config";
 import {
   makeCardboardTexture,
@@ -16,7 +17,7 @@ interface Customer3D {
   group: THREE.Group;
   targetPos: THREE.Vector3;
   isVip: boolean;
-  rig?: CharacterRig;
+  rig?: HeroCharacterRig;
 }
 
 export interface CounterScanItem {
@@ -47,7 +48,7 @@ export class SupermarketBuilder {
       id: string;
       group: THREE.Group;
       targetPos: THREE.Vector3;
-      rig?: CharacterRig;
+      rig?: HeroCharacterRig;
       bubble?: THREE.Sprite;
       lastBubble: string;
       lastState: string;
@@ -57,6 +58,15 @@ export class SupermarketBuilder {
   >();
   private extraFurnitureGroup = new THREE.Group();
   private emptyFloorBoxesGroup = new THREE.Group();
+  private decorPropsGroup = new THREE.Group();
+  private ceilingShellGroup = new THREE.Group();
+  private buildGridGroup = new THREE.Group();
+  private lastOverlayGrid = 10;
+  private floorMesh?: THREE.Mesh;
+  private counterGroup?: THREE.Group;
+  private wallMeshes: THREE.Mesh[] = [];
+  private baseboardMeshes: THREE.Mesh[] = [];
+  private lastDecorSig = "";
   private prevShelfCounts = new Map<string, number>();
   private floatingPops: Array<{ sprite: THREE.Sprite; vy: number; age: number; maxAge: number }> = [];
   private placementGhost: THREE.Group | null = null;
@@ -80,10 +90,44 @@ export class SupermarketBuilder {
     this.root.add(this.simCustomersGroup);
     this.root.add(this.extraFurnitureGroup);
     this.root.add(this.emptyFloorBoxesGroup);
+    this.root.add(this.decorPropsGroup);
+    this.root.add(this.ceilingShellGroup);
+    this.root.add(this.buildGridGroup);
     this.buildShell();
     this.buildAislesAndStock();
     this.buildCheckoutCounter();
     this.buildProps();
+    this.buildGridOverlay(10);
+  }
+
+  private buildGridOverlay(gridSize: number) {
+    this.lastOverlayGrid = gridSize;
+    this.buildGridGroup.clear();
+    const cellW = 11.8 / Math.max(4, gridSize);
+    const cellD = 10.0 / Math.max(4, gridSize);
+    const lineMat = new THREE.LineBasicMaterial({ color: 0x3ba896, transparent: true, opacity: 0.45 });
+
+    for (let i = 0; i <= gridSize; i++) {
+      const x = -5.9 + i * cellW;
+      const gV = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(x, 0.03, -17.0),
+        new THREE.Vector3(x, 0.03, -7.0),
+      ]);
+      this.buildGridGroup.add(new THREE.Line(gV, lineMat));
+
+      const z = -17.0 + i * cellD;
+      const gH = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(-5.9, 0.03, z),
+        new THREE.Vector3(5.9, 0.03, z),
+      ]);
+      this.buildGridGroup.add(new THREE.Line(gH, lineMat));
+    }
+    this.buildGridGroup.visible = false;
+  }
+
+  public setBuildTopDown(active: boolean) {
+    this.ceilingShellGroup.visible = !active;
+    this.buildGridGroup.visible = active;
   }
 
   public gridToWorld(gx: number, gz: number, gridSize: number): { x: number; z: number } {
@@ -124,6 +168,8 @@ export class SupermarketBuilder {
     }> = [];
     for (let i = 0; i < this.lastFurniture.length; i++) {
       const f = this.lastFurniture[i];
+      // Starter checkout counter collider is already matched by static shopObstacles[0]
+      if (f.id === "furn_counter_1") continue;
       const size = furnitureBounds(f.kind);
       const swap = f.rot % 2 === 1;
       const w = swap ? size.d : size.w;
@@ -152,6 +198,7 @@ export class SupermarketBuilder {
     floor.rotation.x = -Math.PI / 2;
     floor.position.set(0, 0.01, -12.2);
     floor.receiveShadow = true;
+    this.floorMesh = floor;
     this.root.add(floor);
 
     const wallMat = new THREE.MeshStandardMaterial({ color: 0xf7eedf, roughness: 0.85 });
@@ -161,10 +208,12 @@ export class SupermarketBuilder {
     const backWall = new THREE.Mesh(new THREE.BoxGeometry(14.2, 4.2, 0.25), wallMat);
     backWall.position.set(0, 2.1, -18.1);
     backWall.receiveShadow = true;
+    this.wallMeshes.push(backWall);
     this.root.add(backWall);
 
     const backTrim = new THREE.Mesh(new THREE.BoxGeometry(14.0, 0.22, 0.3), baseboardMat);
     backTrim.position.set(0, 0.11, -18.02);
+    this.baseboardMeshes.push(backTrim);
     this.root.add(backTrim);
 
     // Side walls + baseboards
@@ -172,10 +221,12 @@ export class SupermarketBuilder {
       const side = new THREE.Mesh(new THREE.BoxGeometry(0.25, 4.2, 11.8), wallMat);
       side.position.set(wx, 2.1, -12.2);
       side.receiveShadow = true;
+      this.wallMeshes.push(side);
       this.root.add(side);
 
       const sTrim = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.22, 11.6), baseboardMat);
       sTrim.position.set(wx, 0.11, -12.2);
+      this.baseboardMeshes.push(sTrim);
       this.root.add(sTrim);
     }
 
@@ -204,7 +255,7 @@ export class SupermarketBuilder {
     );
     ceil.rotation.x = Math.PI / 2;
     ceil.position.set(0, 4.18, -12.2);
-    this.root.add(ceil);
+    this.ceilingShellGroup.add(ceil);
 
     // Mustard-Gold Track Rail + 4 Hanging Dome Pendant Lamps (Image 1!)
     const railMat = new THREE.MeshStandardMaterial({ color: 0xe3ac48, roughness: 0.55 });
@@ -212,7 +263,7 @@ export class SupermarketBuilder {
     backRail.position.set(-0.5, 3.65, -16.6);
     const sideRail = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.1, 6.2), railMat);
     sideRail.position.set(4.8, 3.65, -13.5);
-    this.root.add(backRail, sideRail);
+    this.ceilingShellGroup.add(backRail, sideRail);
 
     const bulbMatBase = new THREE.MeshStandardMaterial({
       color: 0xfff8dc,
@@ -234,7 +285,7 @@ export class SupermarketBuilder {
       shade.position.set(lx, 3.18, lz);
       const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 10), bulbMatBase.clone());
       bulb.position.set(lx, 3.06, lz);
-      this.root.add(stem, shade, bulb);
+      this.ceilingShellGroup.add(stem, shade, bulb);
       this.ceilingPanels.push(bulb);
 
       const light = new THREE.PointLight(0xfff1d0, 10.5, 14, 1.35);
@@ -261,59 +312,10 @@ export class SupermarketBuilder {
   }
 
   private buildAislesAndStock() {
-    const mintMat = new THREE.MeshStandardMaterial({ color: 0x7ac7b8, roughness: 0.52 });
-    const mintTrimMat = new THREE.MeshStandardMaterial({ color: 0x5aa89a, roughness: 0.55 });
     const woodMat = new THREE.MeshStandardMaterial({ color: 0xb7804f, roughness: 0.78 });
     const woodDarkMat = new THREE.MeshStandardMaterial({ color: 0x916138, roughness: 0.8 });
 
-    // 1. Two Mint-Teal Double-Sided Center Gondola Shelves (matching Image 1!)
-    const gondolaSpots = [
-      { x: 1.8, z: -12.2, tag: "مشروبات وقهوة" },
-      { x: 1.8, z: -14.8, tag: "سناكس وحلويات" },
-    ];
-    for (const g of gondolaSpots) {
-      const grp = new THREE.Group();
-      grp.position.set(g.x, 0, g.z);
-
-      const base = new THREE.Mesh(new THREE.BoxGeometry(2.7, 0.2, 1.15), mintTrimMat);
-      base.position.y = 0.1;
-      base.castShadow = true;
-      base.receiveShadow = true;
-      const spine = new THREE.Mesh(new THREE.BoxGeometry(2.55, 1.55, 0.16), mintMat);
-      spine.position.y = 0.92;
-      spine.castShadow = true;
-      grp.add(base, spine);
-
-      for (const px of [-1.25, 1.25]) {
-        const endCap = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.62, 1.12), mintMat);
-        endCap.position.set(px, 0.9, 0);
-        endCap.castShadow = true;
-        grp.add(endCap);
-      }
-
-      for (const sy of [0.58, 1.06, 1.52]) {
-        const shelf = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.08, 1.06), mintMat);
-        shelf.position.y = sy;
-        shelf.castShadow = true;
-        shelf.receiveShadow = true;
-        grp.add(shelf);
-      }
-      this.root.add(grp);
-
-      const hit = new THREE.Mesh(
-        new THREE.BoxGeometry(2.7, 1.8, 1.3),
-        new THREE.MeshBasicMaterial({ visible: false }),
-      );
-      hit.position.set(g.x, 0.9, g.z);
-      hit.userData = {
-        action: "interact_shelf",
-        labelAr: `🛒 ${g.tag} — اضغط لرصّ البضاعة أو تعديل السعر`,
-      };
-      this.root.add(hit);
-      this.interactables.push(hit);
-    }
-
-    // 2. Back-Wall Stepped Wooden Produce Racks (apples, oranges, cabbages, carrots!)
+    // Back-Wall Stepped Wooden Produce Racks (apples, oranges, cabbages, carrots!)
     const produceBins: Array<{ x: number; z: number; color: number; kind: "sphere" | "carrot" }> = [
       { x: -5.0, z: -16.9, color: 0xdd4b39, kind: "sphere" },
       { x: -3.6, z: -16.9, color: 0xf2a93b, kind: "sphere" },
@@ -360,144 +362,141 @@ export class SupermarketBuilder {
       this.root.add(hit);
       this.interactables.push(hit);
     }
+  }
 
-    // 3. Right-Wall Standing Glass-Door Drink Fridges (matching Image 1!)
-    for (const [fz, tag] of [
-      [-12.2, "ثلاجة المشروبات"],
-      [-15.0, "ثلاجة العصائر والألبان"],
-    ] as const) {
-      const fridge = new THREE.Group();
-      fridge.position.set(5.3, 0, fz);
-      fridge.rotation.y = -Math.PI / 2;
+  private buildCheckoutCounterMesh(target: THREE.Group, scaleX = 1.0) {
+    const coralMat = new THREE.MeshStandardMaterial({ color: 0xec7b5e, roughness: 0.52 });
+    const mintMat = new THREE.MeshStandardMaterial({ color: 0x7fbfb0, roughness: 0.48 });
+    const creamMat = new THREE.MeshStandardMaterial({ color: 0xf5ecdc, roughness: 0.55 });
+    const beltMat = new THREE.MeshStandardMaterial({ color: 0x2f363d, roughness: 0.82 });
+    const slatMat = new THREE.MeshStandardMaterial({ color: 0x454f58, roughness: 0.72 });
 
-      const shell = new THREE.Mesh(
-        new THREE.BoxGeometry(1.65, 2.25, 0.95),
-        new THREE.MeshStandardMaterial({ color: 0xf4eee2, roughness: 0.45 }),
-      );
-      shell.position.y = 1.12;
-      shell.castShadow = true;
-      const interiorGlow = new THREE.Mesh(
-        new THREE.BoxGeometry(1.38, 1.72, 0.14),
-        new THREE.MeshStandardMaterial({
-          color: 0xdff7fa,
-          emissive: 0x99e7f0,
-          emissiveIntensity: 0.6,
-          roughness: 0.2,
-        }),
-      );
-      interiorGlow.position.set(0, 1.2, 0.42);
-      fridge.add(shell, interiorGlow);
+    // Mint bottom plinth trim + rounded coral-terracotta base
+    const mintPlinth = new THREE.Mesh(new THREE.BoxGeometry(2.96 * scaleX, 0.1, 1.14), mintMat);
+    mintPlinth.position.set(0, 0.05, 0);
+    const base = new THREE.Mesh(new THREE.BoxGeometry(2.86 * scaleX, 0.84, 1.06), coralMat);
+    base.position.set(0, 0.52, 0);
+    base.castShadow = true;
+    base.receiveShadow = true;
+    const creamTop = new THREE.Mesh(new THREE.BoxGeometry(2.94 * scaleX, 0.07, 1.12), creamMat);
+    creamTop.position.set(0, 0.96, 0);
+    target.add(mintPlinth, base, creamTop);
 
-      const drinkCols = [0x42a5f5, 0xef5350, 0x66bb6a, 0xffca28];
-      for (let row = 0; row < 3; row++) {
-        for (let col = -2; col <= 2; col++) {
-          const bottle = new THREE.Mesh(
-            new THREE.CylinderGeometry(0.06, 0.06, 0.24, 8),
-            new THREE.MeshStandardMaterial({ color: drinkCols[(row + col + 4) % drinkCols.length], roughness: 0.3 }),
-          );
-          bottle.position.set(col * 0.24, 0.62 + row * 0.52, 0.49);
-          fridge.add(bottle);
-        }
-      }
-      this.root.add(fridge);
-
-      const hit = new THREE.Mesh(
-        new THREE.BoxGeometry(1.2, 2.2, 1.8),
-        new THREE.MeshBasicMaterial({ visible: false }),
-      );
-      hit.position.set(5.3, 1.1, fz);
-      hit.userData = {
-        action: "interact_shelf",
-        labelAr: `🥤 ${tag} — اضغط لرصّ البضاعة`,
-      };
-      this.root.add(hit);
-      this.interactables.push(hit);
+    for (const ex of [-1.42 * scaleX, 1.42 * scaleX]) {
+      const capPlinth = new THREE.Mesh(new THREE.CylinderGeometry(0.56, 0.56, 0.1, 16), mintMat);
+      capPlinth.position.set(ex, 0.05, 0);
+      const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.53, 0.53, 0.84, 16), coralMat);
+      cap.position.set(ex, 0.52, 0);
+      cap.castShadow = true;
+      const capTop = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.55, 0.07, 16), creamMat);
+      capTop.position.set(ex, 0.96, 0);
+      target.add(capPlinth, cap, capTop);
     }
 
-    // 4. Colorful 3D Product Boxes on Center Mint Gondolas (controlled by stock level)
-    const productColors = [0xdf5844, 0xf0ba43, 0x4b93c9, 0xec7a5d, 0x5ca874, 0xf7e7c8];
-    const shelfAnchors = [
-      { x: 1.8, z: -12.2 },
-      { x: 1.8, z: -14.8 },
-    ];
-    for (const anchor of shelfAnchors) {
-      for (const sideZ of [-0.3, 0.3]) {
-        for (let row = 0; row < 3; row++) {
-          for (let col = -3; col <= 3; col++) {
-            const color = productColors[(Math.abs(col) + row) % productColors.length];
-            const item = new THREE.Mesh(
-              new THREE.BoxGeometry(0.22, 0.3, 0.2),
-              new THREE.MeshStandardMaterial({ color, roughness: 0.45 }),
-            );
-            item.position.set(anchor.x + col * 0.32, 0.76 + row * 0.48, anchor.z + sideZ);
-            item.castShadow = true;
-            this.root.add(item);
-            this.stockItemMeshes.push(item);
-          }
-        }
-      }
+    // Dark ribbed conveyor belt + raised cream belt edge rails
+    const beltW = 1.56 * scaleX;
+    const belt = new THREE.Mesh(new THREE.BoxGeometry(beltW, 0.05, 0.6), beltMat);
+    belt.position.set(0.45 * scaleX, 1.01, 0);
+    target.add(belt);
+    for (let s = 0; s < 5; s++) {
+      const slat = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.015, 0.58), slatMat);
+      slat.position.set((-0.18 + s * 0.31) * scaleX, 1.038, 0);
+      target.add(slat);
     }
+    for (const rz of [-0.32, 0.32]) {
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(beltW + 0.06, 0.09, 0.05), creamMat);
+      rail.position.set(0.45 * scaleX, 1.03, rz);
+      target.add(rail);
+    }
+
+    // Curved Coral & Mint Overhead Barcode Scanner Arch
+    const archLeft = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.62, 0.11), coralMat);
+    archLeft.position.set(0.16 * scaleX, 1.3, -0.35);
+    const archRight = archLeft.clone();
+    archRight.position.set(0.16 * scaleX, 1.3, 0.35);
+    const archTop = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.11, 0.78), coralMat);
+    archTop.position.set(0.16 * scaleX, 1.62, 0);
+    const scannerHead = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.14, 0.24), mintMat);
+    scannerHead.position.set(0.16 * scaleX, 1.63, 0);
+    target.add(archLeft, archRight, archTop, scannerHead);
+
+    // Rotary Mint Shopping Bag Carousel at end of counter
+    const carouselBase = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.26, 0.06, 12), creamMat);
+    carouselBase.position.set(-1.18 * scaleX, 1.02, 0.22);
+    const carouselPole = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.26, 8), creamMat);
+    carouselPole.position.set(-1.18 * scaleX, 1.16, 0.22);
+    target.add(carouselBase, carouselPole);
+    for (const bx of [-0.12, 0.12]) {
+      const bag = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.22, 0.12), mintMat);
+      bag.position.set(-1.18 * scaleX + bx, 1.15, 0.22);
+      target.add(bag);
+    }
+
+    // Protruding Open Cash Drawer + colored bills beside Register
+    const drawerFrame = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.09, 0.38), coralMat);
+    drawerFrame.position.set(-0.82 * scaleX, 1.03, -0.18);
+    const openTray = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.06, 0.26), mintMat);
+    openTray.position.set(-0.82 * scaleX, 1.03, -0.34);
+    const billPink = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.015, 0.14), new THREE.MeshStandardMaterial({ color: 0xf497a9 }));
+    billPink.position.set(-0.91 * scaleX, 1.065, -0.34);
+    const billMint = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.015, 0.14), mintMat);
+    billMint.position.set(-0.82 * scaleX, 1.065, -0.34);
+    const billGold = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.015, 0.14), new THREE.MeshStandardMaterial({ color: 0xe8b04b }));
+    billGold.position.set(-0.73 * scaleX, 1.065, -0.34);
+    target.add(drawerFrame, openTray, billPink, billMint, billGold);
+
+    // Mint + Coral POS Card Terminal with inserted Visa Card
+    const posBody = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.09, 0.25), mintMat);
+    posBody.position.set(-0.42 * scaleX, 1.05, 0.18);
+    posBody.rotation.x = -0.22;
+    const posScreen = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.13, 0.08),
+      new THREE.MeshBasicMaterial({ color: 0x172f32 }),
+    );
+    posScreen.position.set(-0.42 * scaleX, 1.1, 0.16);
+    posScreen.rotation.x = -Math.PI / 2 - 0.22;
+    const visaCard = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.01, 0.08), coralMat);
+    visaCard.position.set(-0.42 * scaleX, 1.03, 0.31);
+    target.add(posBody, posScreen, visaCard);
+
+    models.spawnInto(target, "mini-shop_cash-register.glb", {
+      x: -0.82 * scaleX,
+      y: 1.07,
+      z: -0.12,
+      rotY: Math.PI,
+      fitHeight: 0.36,
+    });
   }
 
   private buildCheckoutCounter() {
     const counterGroup = new THREE.Group();
     counterGroup.position.set(-4.2, 0, -9.2);
+    this.counterGroup = counterGroup;
 
-    // Warm Coral Rounded Checkout Counter (matching Image 1!)
-    const coralMat = new THREE.MeshStandardMaterial({ color: 0xec7b5e, roughness: 0.55 });
-    const counterTopMat = new THREE.MeshStandardMaterial({ color: 0xf59980, roughness: 0.48 });
+    this.buildCheckoutCounterMesh(counterGroup, 1.0);
 
-    const base = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.94, 1.16), coralMat);
-    base.position.set(0, 0.47, 0);
-    base.castShadow = true;
-    base.receiveShadow = true;
-    const topLip = new THREE.Mesh(new THREE.BoxGeometry(3.3, 0.08, 1.24), counterTopMat);
-    topLip.position.set(0, 0.95, 0);
-    counterGroup.add(base, topLip);
-
-    // Conveyor belt surface
-    const belt = new THREE.Mesh(
-      new THREE.BoxGeometry(1.85, 0.05, 0.7),
-      new THREE.MeshStandardMaterial({ color: 0x2f343a, roughness: 0.78 }),
+    // Compact LCD Register Screen on slender stand facing the cashier
+    const standPole = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.025, 0.025, 0.42, 8),
+      new THREE.MeshStandardMaterial({ color: 0x2b3438, roughness: 0.5 }),
     );
-    belt.position.set(0.5, 1.0, 0);
-    counterGroup.add(belt);
-
-    // Red stacked shopping baskets beside counter (matching Image 1!)
-    const basketRed = new THREE.MeshStandardMaterial({ color: 0xdd4b3b, roughness: 0.5 });
-    for (let b = 0; b < 3; b++) {
-      const basket = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.24, 0.36), basketRed);
-      basket.position.set(1.95, 0.14 + b * 0.22, 0.25);
-      basket.castShadow = true;
-      counterGroup.add(basket);
-    }
-
-    // CC0 cash register GLB
-    models.spawnInto(counterGroup, "mini-shop_cash-register.glb", {
-      x: -0.95,
-      y: 0.98,
-      z: 0,
-      rotY: 0,
-      scale: 2.1,
-    });
-
-    // Glowing LCD Register Screen facing the player
+    standPole.position.set(-0.82, 1.32, -0.24);
     this.registerScreenMesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.75, 0.45),
+      new THREE.PlaneGeometry(0.58, 0.34),
       new THREE.MeshBasicMaterial({
         map: makeRegisterScreenTexture(["الكاشير جاهز", "0 ج.م", "اضغط على المنتجات"]),
       }),
     );
-    this.registerScreenMesh.position.set(-0.95, 1.62, -0.2);
+    this.registerScreenMesh.position.set(-0.82, 1.62, -0.24);
     this.registerScreenMesh.rotation.y = Math.PI;
-    counterGroup.add(this.registerScreenMesh);
+    counterGroup.add(standPole, this.registerScreenMesh);
 
-    // Red laser scanner beam flash
+    // Red laser scanner beam inside overhead coral arch
     this.laserBeam = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.6, 0.04),
+      new THREE.PlaneGeometry(0.58, 0.045),
       new THREE.MeshBasicMaterial({ color: 0xff2b2b, side: THREE.DoubleSide, transparent: true, opacity: 0 }),
     );
-    this.laserBeam.position.set(0.2, 1.15, 0);
+    this.laserBeam.position.set(0.16, 1.16, 0);
     this.laserBeam.rotation.x = Math.PI / 2;
     counterGroup.add(this.laserBeam);
 
@@ -506,7 +505,7 @@ export class SupermarketBuilder {
       new THREE.BoxGeometry(1.1, 1.1, 1.1),
       new THREE.MeshBasicMaterial({ visible: false }),
     );
-    regHit.position.set(-0.95, 1.3, 0);
+    regHit.position.set(-0.82, 1.3, 0);
     regHit.userData = {
       action: "finish_checkout",
       labelAr: "💵 اضغط على الكاشير لإتمام الدفع للزبون",
@@ -650,6 +649,9 @@ export class SupermarketBuilder {
     gridSize?: number;
     customers?: CustomerSimSnapshot[];
     prices?: Record<string, number>;
+    floorTheme?: string;
+    wallTheme?: string;
+    decorProps?: string[];
   }) {
     // Visual shelf product visibility proportional to stock
     const visibleItems = Math.min(
@@ -673,11 +675,20 @@ export class SupermarketBuilder {
     }
 
     if (opts.furniture && opts.gridSize) {
+      if (opts.gridSize !== this.lastOverlayGrid) {
+        const prevVis = this.buildGridGroup.visible;
+        this.buildGridOverlay(opts.gridSize);
+        this.buildGridGroup.visible = prevVis;
+      }
       this.syncDynamicFurniture(opts.furniture, opts.gridSize, opts.prices);
     }
 
     if (opts.customers && opts.gridSize) {
       this.syncSimCustomers(opts.customers, opts.gridSize);
+    }
+
+    if (opts.floorTheme || opts.wallTheme || opts.decorProps) {
+      this.syncDecor(opts.floorTheme || "terracotta_cream", opts.wallTheme || "pastel_cream", opts.decorProps || []);
     }
 
     // Power outage lights
@@ -694,9 +705,12 @@ export class SupermarketBuilder {
       );
     }
 
-    // Sync customer 3D queue standing at checkout counter
+    // Sync customer 3D queue & conveyor belt (supports both live CustomerSimSnapshot & legacy orders)
     this.syncCustomers(opts.orders);
-    this.syncCounterBelt(opts.orders[0]);
+    const activeSimCust =
+      opts.customers?.find((c) => c.state === "checking_out") ||
+      opts.customers?.find((c) => c.state === "queued");
+    this.syncCounterBelt(opts.orders[0], activeSimCust);
   }
 
   private syncCustomers(orders: CustomerOrder[]) {
@@ -708,24 +722,19 @@ export class SupermarketBuilder {
       }
     }
 
-    const charFiles = [
-      "mini-characters_character-male-a.glb",
-      "mini-characters_character-female-a.glb",
-      "mini-characters_character-male-b.glb",
-      "mini-characters_character-female-b.glb",
-    ];
-
     orders.forEach((order, idx) => {
       const targetPos = new THREE.Vector3(-4.0, 0.02, -7.8 + idx * 1.15);
       let vis = this.customerVisuals.get(order.id);
       if (!vis) {
         const grp = new THREE.Group();
         grp.position.set(0, 0.02, -6.2); // Enter right from the street glass door!
-        const file = charFiles[idx % charFiles.length];
-        const created: Customer3D = { orderId: order.id, group: grp, targetPos, isVip: Boolean(order.isVip) };
-        models.spawnCharacter(grp, file, { height: 1.7, rotY: Math.PI }).then((rig) => {
-          if (rig && this.customerVisuals.get(order.id) === created) created.rig = rig;
-        });
+        const preset = order.isVip
+          ? "finance"
+          : ALL_CHARACTER_PRESETS[idx % ALL_CHARACTER_PRESETS.length];
+        const rig = new HeroCharacterRig(preset);
+        rig.rotation.y = Math.PI;
+        grp.add(rig);
+        const created: Customer3D = { orderId: order.id, group: grp, targetPos, isVip: Boolean(order.isVip), rig };
 
         // Overhead status ring
         const halo = new THREE.Mesh(
@@ -751,8 +760,15 @@ export class SupermarketBuilder {
     });
   }
 
-  private syncCounterBelt(frontOrder?: CustomerOrder) {
-    if (!frontOrder) {
+  public pulseScannerLaser() {
+    this.laserTimer = 0.25;
+    if (this.laserBeam) {
+      (this.laserBeam.material as THREE.MeshBasicMaterial).opacity = 0.95;
+    }
+  }
+
+  private syncCounterBelt(frontOrder?: CustomerOrder, simCust?: CustomerSimSnapshot) {
+    if (!frontOrder && !simCust) {
       if (this.activeCounterOrderId !== null) {
         this.activeCounterOrderId = null;
         this.clearCounterBelt();
@@ -761,42 +777,103 @@ export class SupermarketBuilder {
       return;
     }
 
-    if (this.activeCounterOrderId === frontOrder.id) return;
-    this.activeCounterOrderId = frontOrder.id;
-    this.scannedCount = 0;
-    this.requiredScans = 2;
-    this.clearCounterBelt();
+    if (frontOrder) {
+      if (this.activeCounterOrderId === frontOrder.id) return;
+      this.activeCounterOrderId = frontOrder.id;
+      this.scannedCount = 0;
+      this.requiredScans = 2;
+      this.clearCounterBelt();
 
-    const itemColors = [0xf07a5b, 0x7fbfb0, 0xe8b04b];
-    for (let i = 0; i < this.requiredScans; i++) {
-      const box = new THREE.Mesh(
-        new THREE.BoxGeometry(0.24, 0.32, 0.24),
-        new THREE.MeshStandardMaterial({ color: itemColors[i % itemColors.length], roughness: 0.4 }),
-      );
-      box.position.set(-4.2 + i * 0.45, 1.16, -9.2);
-      box.castShadow = true;
-      box.userData = {
-        action: "scan_item",
-        orderId: frontOrder.id,
-        itemId: frontOrder.itemId,
-        scanIdx: i,
-        labelAr: `🔍 اضغط لمسح ${frontOrder.itemLabelAr} (${i + 1}/${this.requiredScans})`,
-      };
-      this.counterItemsGroup.add(box);
-      this.interactables.push(box);
-      this.counterScanItems.push({
-        mesh: box,
-        orderId: frontOrder.id,
-        itemId: frontOrder.itemId,
-        scanned: false,
-      });
+      const itemColors = [0xf07a5b, 0x7fbfb0, 0xe8b04b];
+      for (let i = 0; i < this.requiredScans; i++) {
+        const box = new THREE.Mesh(
+          new THREE.BoxGeometry(0.24, 0.32, 0.24),
+          new THREE.MeshStandardMaterial({ color: itemColors[i % itemColors.length], roughness: 0.4 }),
+        );
+        box.position.set(-4.2 + i * 0.45, 1.16, -9.2);
+        box.castShadow = true;
+        box.userData = {
+          action: "scan_item",
+          orderId: frontOrder.id,
+          itemId: frontOrder.itemId,
+          scanIdx: i,
+          labelAr: `🔍 اضغط لمسح ${frontOrder.itemLabelAr} (${i + 1}/${this.requiredScans})`,
+        };
+        this.counterItemsGroup.add(box);
+        this.interactables.push(box);
+        this.counterScanItems.push({
+          mesh: box,
+          orderId: frontOrder.id,
+          itemId: frontOrder.itemId,
+          scanned: false,
+        });
+      }
+
+      this.updateRegisterScreen([
+        `${frontOrder.nameAr}: ${frontOrder.itemLabelAr}`,
+        `السعر: ${frontOrder.price} ج.م`,
+        `امسح المنتجات (0/${this.requiredScans})`,
+      ]);
+      return;
     }
 
-    this.updateRegisterScreen([
-      `${frontOrder.nameAr}: ${frontOrder.itemLabelAr}`,
-      `السعر: ${frontOrder.price} ج.م`,
-      `امسح المنتجات (0/${this.requiredScans})`,
-    ]);
+    if (simCust) {
+      const sig = `${simCust.id}_${simCust.cartItems.length}_${simCust.totalPrice}`;
+      if (this.activeCounterOrderId === sig) return;
+      this.activeCounterOrderId = sig;
+      this.clearCounterBelt();
+
+      const flatUnits: Array<{ productId: string; labelAr: string }> = [];
+      for (const line of simCust.cartItems) {
+        const qty = Math.max(1, line.qty || 1);
+        for (let q = 0; q < qty && flatUnits.length < 8; q++) {
+          flatUnits.push({ productId: line.productId, labelAr: line.labelAr });
+        }
+      }
+      const originX = this.counterGroup ? this.counterGroup.position.x : -4.2;
+      const originZ = this.counterGroup ? this.counterGroup.position.z : -9.2;
+      flatUnits.forEach((u, i) => {
+        const def = MARKET_PRODUCT_MAP[u.productId];
+        const col = def ? new THREE.Color(def.colorHex) : new THREE.Color(0xf07a5b);
+        const box = new THREE.Mesh(
+          def?.category === "fridge"
+            ? new THREE.CylinderGeometry(0.085, 0.085, 0.24, 10)
+            : new THREE.BoxGeometry(0.18, 0.24, 0.16),
+          new THREE.MeshStandardMaterial({ color: col, roughness: 0.42 }),
+        );
+        box.position.set(originX + 0.95 - i * 0.16, 1.16, originZ + (i % 2 === 0 ? -0.09 : 0.09));
+        box.castShadow = true;
+        box.userData = {
+          action: "scan_item",
+          isSimOrder: true,
+          customerId: simCust.id,
+          scanIdx: i,
+          labelAr: `🔍 ${u.labelAr} (${simCust.nameAr}) — اضغط لفتح السكانر`,
+        };
+        this.counterItemsGroup.add(box);
+        this.interactables.push(box);
+      });
+
+      const unitTotal = simCust.cartItems.reduce((s, x) => s + x.qty, 0);
+      this.updateRegisterScreen([
+        `🧾 ${simCust.nameAr} (${unitTotal} قطع)`,
+        `الإجمالي: ${simCust.totalPrice} ج.م`,
+        simCust.paymentMethod === "cash" ? "الدفع: 💵 كاش" : "الدفع: 💳 فيزا",
+      ]);
+    }
+  }
+
+  public setCounterScannedState(scannedMask: number[]) {
+    const originX = this.counterGroup ? this.counterGroup.position.x : -4.2;
+    this.counterItemsGroup.children.forEach((ch, idx) => {
+      const m = ch as THREE.Mesh;
+      const done = scannedMask.includes(idx);
+      if (done) {
+        m.position.x = originX - 0.65 - (idx % 3) * 0.12;
+        m.scale.setScalar(0.75);
+        (m.material as THREE.MeshStandardMaterial).emissive.setHex(0x2f7a68);
+      }
+    });
   }
 
   public scanCounterItem(scanIdx: number): { orderId: string; itemId: string; readyToPay: boolean } | null {
@@ -856,6 +933,7 @@ export class SupermarketBuilder {
 
       if (c.rig) {
         c.rig.playLocomotion(Math.min(moved, 4), 4.4);
+        c.rig.update(dt);
         // Face the checkout queue destination while walking
         const dir = c.targetPos.clone().sub(c.group.position);
         if (dir.lengthSq() > 0.004) {
@@ -885,6 +963,7 @@ export class SupermarketBuilder {
       const moved = dt > 0 ? before.distanceTo(sc.group.position) / dt : 0;
       if (sc.rig) {
         sc.rig.playLocomotion(Math.min(moved, 4), 4.4);
+        sc.rig.update(dt);
         const dir = sc.targetPos.clone().sub(sc.group.position);
         if (dir.lengthSq() > 0.002) {
           sc.group.rotation.y = Math.atan2(dir.x, dir.z);
@@ -938,26 +1017,57 @@ export class SupermarketBuilder {
     this.extraFurnitureGroup.clear();
     this.interactables = this.interactables.filter((o) => o.userData?.action !== "furniture_slot");
 
-    const starterIds = new Set(["furn_counter_1", "furn_shelf_1", "furn_shelf_2", "furn_fridge_1", "furn_rack_1"]);
-
     for (const f of list) {
-      const pos = this.gridToWorld(f.gx, f.gz, gridSize);
-      const isStarter = starterIds.has(f.id);
+      const isStarterCounter = f.id === "furn_counter_1";
+      const pos = isStarterCounter && f.gx === 2 && f.gz === 7
+        ? { x: -4.2, z: -9.2 }
+        : this.gridToWorld(f.gx, f.gz, gridSize);
 
-      // Build visual mesh for newly bought furniture, and stock/status indicators for ALL slots!
+      if (isStarterCounter && this.counterGroup) {
+        this.counterGroup.position.set(pos.x, 0, pos.z);
+        this.counterGroup.rotation.y = f.gx === 2 && f.gz === 7 && f.rot === 0 ? 0 : f.rot * (Math.PI / 2);
+      }
+
       const grp = new THREE.Group();
       grp.position.set(pos.x, 0, pos.z);
-      grp.rotation.y = f.rot * (Math.PI / 2);
+      grp.rotation.y = isStarterCounter && f.gx === 2 && f.gz === 7 && f.rot === 0 ? 0 : f.rot * (Math.PI / 2);
 
-      if (!isStarter) {
+      if (!isStarterCounter) {
         if (f.kind === "shelf_mint") {
-          const base = new THREE.Mesh(
-            new THREE.BoxGeometry(1.4, 1.35, 0.8),
-            new THREE.MeshStandardMaterial({ color: 0x7ac7b8, roughness: 0.55 }),
-          );
-          base.position.y = 0.68;
-          base.castShadow = true;
-          grp.add(base);
+          const terraMat = new THREE.MeshStandardMaterial({ color: 0xc4623f, roughness: 0.62 });
+          const mintMat = new THREE.MeshStandardMaterial({ color: 0x85cbbd, roughness: 0.48 });
+          const mintDarkMat = new THREE.MeshStandardMaterial({ color: 0x62aa9b, roughness: 0.52 });
+          const labelStripMat = new THREE.MeshStandardMaterial({ color: 0xf6f6f2, roughness: 0.4 });
+
+          const plinth = new THREE.Mesh(new THREE.BoxGeometry(1.74, 0.16, 0.96), terraMat);
+          plinth.position.y = 0.08;
+          plinth.castShadow = true;
+          plinth.receiveShadow = true;
+
+          const spine = new THREE.Mesh(new THREE.BoxGeometry(1.62, 1.56, 0.1), mintDarkMat);
+          spine.position.y = 0.92;
+          spine.castShadow = true;
+
+          for (const px of [-0.79, 0.79]) {
+            const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.11, 1.62, 0.18), mintDarkMat);
+            pillar.position.set(px, 0.94, 0);
+            pillar.castShadow = true;
+            grp.add(pillar);
+          }
+
+          grp.add(plinth, spine);
+
+          for (const sy of [0.2, 0.56, 0.92, 1.28]) {
+            const tier = new THREE.Mesh(new THREE.BoxGeometry(1.64, 0.055, 0.86), mintMat);
+            tier.position.y = sy;
+            tier.castShadow = true;
+            grp.add(tier);
+            for (const sz of [0.435, -0.435]) {
+              const strip = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.04, 0.014), labelStripMat);
+              strip.position.set(0, sy - 0.005, sz);
+              grp.add(strip);
+            }
+          }
         } else if (f.kind === "fridge_double") {
           const fr = new THREE.Mesh(
             new THREE.BoxGeometry(1.3, 1.9, 0.8),
@@ -972,13 +1082,10 @@ export class SupermarketBuilder {
           gl.position.set(0, 1.0, 0.39);
           grp.add(fr, gl);
         } else if (f.kind === "counter_coral") {
-          const ct = new THREE.Mesh(
-            new THREE.BoxGeometry(1.5, 0.95, 0.85),
-            new THREE.MeshStandardMaterial({ color: 0xec7b5e, roughness: 0.52 }),
-          );
-          ct.position.y = 0.48;
-          ct.castShadow = true;
-          grp.add(ct);
+          this.buildCheckoutCounterMesh(grp, 0.58);
+          const badge = makeLabelSprite("🧾 كاشير", "#1F4B4F", "#FFF6DF", 1.1);
+          badge.position.set(0, 1.95, 0);
+          grp.add(badge);
         } else {
           const rk = new THREE.Mesh(
             new THREE.BoxGeometry(1.4, 1.5, 0.8),
@@ -1011,17 +1118,49 @@ export class SupermarketBuilder {
         }
         this.prevShelfCounts.set(f.id, total);
 
-        // Visual fill boxes when stocked
-        if (!isStarter && total > 0) {
-          const colA = pA ? new THREE.Color(pA.colorHex) : new THREE.Color(0xe8b04b);
-          const countShown = Math.min(6, Math.ceil(total / 4));
-          for (let k = 0; k < countShown; k++) {
-            const box = new THREE.Mesh(
-              new THREE.BoxGeometry(0.18, 0.22, 0.18),
-              new THREE.MeshStandardMaterial({ color: colA, roughness: 0.45 }),
-            );
-            box.position.set(-0.4 + (k % 3) * 0.4, 0.7 + Math.floor(k / 3) * 0.45, 0.36);
-            grp.add(box);
+        // Visual 1-by-1 item rendering per slot across all 4 tiers × 2 sides of the gondola!
+        if (!isStarterCounter) {
+          const slots = Array.isArray(f.slots) && f.slots.length > 0 ? f.slots : [];
+          const tierHeights = [0.24, 0.6, 0.96, 1.32];
+          if (slots.length > 0) {
+            slots.forEach((sl, sIdx) => {
+              if (!sl.productId || sl.count <= 0) return;
+              const sp = MARKET_PRODUCT_MAP[sl.productId];
+              const col = sp ? new THREE.Color(sp.colorHex) : new THREE.Color(0xe8b04b);
+              const tier = Math.floor(sIdx / 2) % 4;
+              const sideSign = sIdx % 2 === 0 ? -1 : 1;
+              const bayCenter = sideSign * 0.37;
+              const isCylinder = sl.productId === "soda" || sl.productId === "coffee" || sl.productId === "cleaning";
+              const count = Math.min(12, sl.count);
+              const mat = new THREE.MeshStandardMaterial({ color: col, roughness: 0.42 });
+
+              for (let k = 0; k < count; k++) {
+                const colIdx = k % 6;
+                const rowDepth = Math.floor(k / 6);
+                const ix = bayCenter - 0.25 + colIdx * 0.1;
+                const iz = f.kind === "fridge_double"
+                  ? 0.24 - rowDepth * 0.14
+                  : rowDepth === 0 ? 0.27 : -0.27;
+                const itemMesh = new THREE.Mesh(
+                  isCylinder
+                    ? new THREE.CylinderGeometry(0.042, 0.042, 0.17, 10)
+                    : new THREE.BoxGeometry(0.082, 0.16, 0.095),
+                  mat,
+                );
+                itemMesh.position.set(ix, tierHeights[tier] + 0.085, iz);
+                itemMesh.castShadow = true;
+                grp.add(itemMesh);
+              }
+            });
+          } else if (total > 0) {
+            const colA = pA ? new THREE.Color(pA.colorHex) : new THREE.Color(0xe8b04b);
+            const matA = new THREE.MeshStandardMaterial({ color: colA, roughness: 0.45 });
+            const countShown = Math.min(16, total);
+            for (let k = 0; k < countShown; k++) {
+              const box = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.16, 0.1), matA);
+              box.position.set(-0.56 + (k % 8) * 0.16, tierHeights[Math.floor(k / 8) % 4] + 0.085, 0.28);
+              grp.add(box);
+            }
           }
         }
       } else if (f.kind === "storage_rack") {
@@ -1064,13 +1203,6 @@ export class SupermarketBuilder {
     }
     this.interactables = this.interactables.filter((o) => o.userData?.action !== "sim_customer");
 
-    const charFiles = [
-      "mini-characters_character-male-a.glb",
-      "mini-characters_character-female-a.glb",
-      "mini-characters_character-male-b.glb",
-      "mini-characters_character-female-b.glb",
-    ];
-
     customers.forEach((c, idx) => {
       const world = this.gridToWorld(c.gx, c.gz, gridSize);
       const targetPos = new THREE.Vector3(world.x, 0.02, world.z);
@@ -1096,22 +1228,24 @@ export class SupermarketBuilder {
         patienceGroup.visible = false;
         grp.add(patienceGroup);
 
+        const hash = c.id.split("").reduce((acc, ch) => acc + ch.charCodeAt(0), idx);
+        const preset = c.isVip
+          ? "finance"
+          : ALL_CHARACTER_PRESETS[hash % ALL_CHARACTER_PRESETS.length];
+        const rig = new HeroCharacterRig(preset);
+        grp.add(rig);
+
         const created = {
           id: c.id,
           group: grp,
           targetPos,
-          rig: undefined as CharacterRig | undefined,
+          rig,
           bubble: undefined as THREE.Sprite | undefined,
           lastBubble: "",
           lastState: c.state,
           patienceGroup,
           patienceFill: fill,
         };
-        models.spawnCharacter(grp, charFiles[idx % charFiles.length], { height: 1.7 }).then((rig) => {
-          if (rig && this.simCustomerVisuals.get(c.id) === created) {
-            created.rig = rig;
-          }
-        });
 
         const hit = new THREE.Mesh(
           new THREE.BoxGeometry(0.9, 1.9, 0.9),
@@ -1200,6 +1334,75 @@ export class SupermarketBuilder {
     });
   }
 
+  private syncDecor(floorThemeId: string, wallThemeId: string, decorIds: string[]) {
+    const sig = `${floorThemeId}|${wallThemeId}|${decorIds.join(",")}`;
+    if (sig === this.lastDecorSig) return;
+    this.lastDecorSig = sig;
+
+    const fl = FLOOR_THEMES.find((f) => f.id === floorThemeId) ?? FLOOR_THEMES[0];
+    if (this.floorMesh) {
+      const mat = this.floorMesh.material as THREE.MeshStandardMaterial;
+      mat.map = makeSupermarketFloorTexture(fl.colorA, fl.colorB, fl.pattern);
+      mat.needsUpdate = true;
+    }
+
+    const wl = WALL_THEMES.find((w) => w.id === wallThemeId) ?? WALL_THEMES[0];
+    for (const wm of this.wallMeshes) {
+      (wm.material as THREE.MeshStandardMaterial).color.set(wl.wallHex);
+    }
+    for (const bm of this.baseboardMeshes) {
+      (bm.material as THREE.MeshStandardMaterial).color.set(wl.trimHex);
+    }
+
+    this.decorPropsGroup.clear();
+    if (decorIds.includes("potted_plant")) {
+      const potMat = new THREE.MeshStandardMaterial({ color: 0xc4623f, roughness: 0.75 });
+      const leafMat = new THREE.MeshStandardMaterial({ color: 0x4e9484, roughness: 0.55 });
+      for (const [px, pz] of [
+        [-6.2, -7.2],
+        [6.2, -7.2],
+      ]) {
+        const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.2, 0.45, 12), potMat);
+        pot.position.set(px, 0.24, pz);
+        const leaf = new THREE.Mesh(new THREE.SphereGeometry(0.36, 10, 10), leafMat);
+        leaf.position.set(px, 0.68, pz);
+        this.decorPropsGroup.add(pot, leaf);
+      }
+    }
+    if (decorIds.includes("neon_open_sign")) {
+      const neon = new THREE.Mesh(
+        new THREE.BoxGeometry(1.4, 0.42, 0.08),
+        new THREE.MeshStandardMaterial({ color: 0x7fbfb0, emissive: 0x4ef0d0, emissiveIntensity: 0.9 }),
+      );
+      neon.position.set(-3.4, 2.8, -6.3);
+      this.decorPropsGroup.add(neon);
+    }
+    if (decorIds.includes("fairy_lights")) {
+      for (let i = -4; i <= 4; i++) {
+        const bulb = new THREE.Mesh(
+          new THREE.SphereGeometry(0.08, 8, 8),
+          new THREE.MeshBasicMaterial({ color: i % 2 === 0 ? 0xffdf80 : 0xff9e7d }),
+        );
+        bulb.position.set(i * 1.3, 3.62 + Math.sin(i) * 0.14, -9.2);
+        this.decorPropsGroup.add(bulb);
+      }
+    }
+    if (decorIds.includes("wall_poster")) {
+      const poster = new THREE.Mesh(
+        new THREE.PlaneGeometry(1.6, 1.1),
+        new THREE.MeshBasicMaterial({ map: makeSignTexture("عروض اليوم 🔥", "أفضل أسعار الحي", "#F07A5B", "#FFF8EB") }),
+      );
+      poster.position.set(-6.84, 2.1, -11.5);
+      poster.rotation.y = Math.PI / 2;
+      this.decorPropsGroup.add(poster);
+    }
+    if (decorIds.includes("pendant_lamps")) {
+      this.ceilingLights.forEach((l) => {
+        l.intensity = Math.max(l.intensity, 11.5);
+      });
+    }
+  }
+
   public setPlacementPreview(kind: FurnitureKind | null, gx: number, gz: number, rot: number, valid: boolean, gridSize: number) {
     if (!kind) {
       if (this.placementGhost) this.placementGhost.visible = false;
@@ -1208,22 +1411,45 @@ export class SupermarketBuilder {
     if (!this.placementGhost) {
       this.placementGhost = new THREE.Group();
       const pad = new THREE.Mesh(
-        new THREE.PlaneGeometry(1.15, 1.0),
-        new THREE.MeshBasicMaterial({ color: 0x4cc980, transparent: true, opacity: 0.5, side: THREE.DoubleSide }),
+        new THREE.PlaneGeometry(1.45, 1.05),
+        new THREE.MeshBasicMaterial({ color: 0x4cc980, transparent: true, opacity: 0.42, side: THREE.DoubleSide }),
       );
       pad.rotation.x = -Math.PI / 2;
       pad.position.y = 0.05;
       pad.name = "ghost_pad";
 
       const box = new THREE.Mesh(
-        new THREE.BoxGeometry(1.0, 1.1, 0.7),
-        new THREE.MeshBasicMaterial({ color: 0x4cc980, transparent: true, opacity: 0.45, wireframe: false }),
+        new THREE.BoxGeometry(1.38, 1.35, 0.85),
+        new THREE.MeshBasicMaterial({ color: 0x4cc980, transparent: true, opacity: 0.45 }),
       );
-      box.position.y = 0.6;
+      box.position.y = 0.7;
       box.name = "ghost_box";
 
-      this.placementGhost.add(pad, box);
+      const frontArrow = new THREE.Mesh(
+        new THREE.ConeGeometry(0.24, 0.45, 12),
+        new THREE.MeshBasicMaterial({ color: 0xfff07a, transparent: true, opacity: 0.94 }),
+      );
+      frontArrow.rotation.x = Math.PI / 2;
+      frontArrow.position.set(0, 0.28, 0.74);
+      frontArrow.name = "ghost_arrow";
+
+      this.placementGhost.add(pad, box, frontArrow);
       this.root.add(this.placementGhost);
+    }
+
+    const b = furnitureBounds(kind);
+    const boxMesh = this.placementGhost.getObjectByName("ghost_box") as THREE.Mesh | undefined;
+    const padMesh = this.placementGhost.getObjectByName("ghost_pad") as THREE.Mesh | undefined;
+    const arrowMesh = this.placementGhost.getObjectByName("ghost_arrow") as THREE.Mesh | undefined;
+    if (boxMesh) {
+      boxMesh.scale.set(b.w / 1.38, b.h / 1.35, b.d / 0.85);
+      boxMesh.position.y = b.h * 0.5;
+    }
+    if (padMesh) {
+      padMesh.scale.set(Math.max(1, b.w / 1.3), 1, Math.max(1, b.d / 0.95));
+    }
+    if (arrowMesh) {
+      arrowMesh.position.set(0, 0.3, b.d * 0.5 + 0.28);
     }
 
     const pos = this.gridToWorld(gx, gz, gridSize);
@@ -1233,7 +1459,7 @@ export class SupermarketBuilder {
     const col = valid ? 0x4cc980 : 0xef5350;
     this.placementGhost.traverse((o) => {
       const m = o as THREE.Mesh;
-      if (m.isMesh) (m.material as THREE.MeshBasicMaterial).color.setHex(col);
+      if (m.isMesh && m.name !== "ghost_arrow") (m.material as THREE.MeshBasicMaterial).color.setHex(col);
     });
   }
 }

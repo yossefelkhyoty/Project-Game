@@ -120,12 +120,14 @@ export class StreetBuilder {
   public fountainWater?: THREE.Mesh;
   public heroSignMesh?: THREE.Mesh;
   public openSignMesh?: THREE.Mesh;
+  private heroUpperStories = new THREE.Group();
   private rentPinMode = false;
   private selectedRentPlotId = "";
 
   constructor(scene: THREE.Scene) {
     scene.add(this.root);
     this.root.add(this.deliveryBoxesGroup);
+    this.root.add(this.heroUpperStories);
     this.buildEnvironmentLights();
     this.buildDioramaBaseAndRoads();
     this.buildCentralFountainPlaza();
@@ -378,17 +380,18 @@ export class StreetBuilder {
     const darkMetal = new THREE.MeshStandardMaterial({ color: 0x1f4b4f, roughness: 0.4, metalness: 0.45 });
 
     // Upper 2 cozy clay-sandstone apartment stories above the supermarket (Y = 4.2 to 11.4)
+    // Placed in heroUpperStories so top-down Build Mode can hide them cleanly!
     const upperBlock = new THREE.Mesh(new THREE.BoxGeometry(14.8, 7.0, 12.2), facadeMat);
     upperBlock.position.set(0, 7.7, -12.2);
     upperBlock.castShadow = true;
     upperBlock.receiveShadow = true;
-    heroGroup.add(upperBlock);
+    this.heroUpperStories.add(upperBlock);
 
     // Warm roof parapet & trim
     const roofTrim = new THREE.Mesh(new THREE.BoxGeometry(15.2, 0.5, 12.6), trimMat);
     roofTrim.position.set(0, 11.35, -12.2);
     roofTrim.castShadow = true;
-    heroGroup.add(roofTrim);
+    this.heroUpperStories.add(roofTrim);
 
     // Cozy rooftop pergola on the Hero building so it matches the city skyline!
     const woodMat = new THREE.MeshStandardMaterial({ color: 0x7c4e32, roughness: 0.75 });
@@ -400,7 +403,7 @@ export class StreetBuilder {
     ]) {
       const post = new THREE.Mesh(new THREE.BoxGeometry(0.18, 2.0, 0.18), woodMat);
       post.position.set(px, 12.6, pz);
-      heroGroup.add(post);
+      this.heroUpperStories.add(post);
     }
     const roofCanopy = new THREE.Mesh(
       new THREE.BoxGeometry(7.8, 0.14, 5.6),
@@ -408,7 +411,7 @@ export class StreetBuilder {
     );
     roofCanopy.position.set(0, 13.65, -12.3);
     roofCanopy.castShadow = true;
-    heroGroup.add(roofCanopy);
+    this.heroUpperStories.add(roofCanopy);
 
     // Balconies & lit apartment windows on upper stories
     const winMat = new THREE.MeshStandardMaterial({
@@ -423,16 +426,16 @@ export class StreetBuilder {
         frame.position.set(wx, floorY, -6.08);
         const win = new THREE.Mesh(new THREE.BoxGeometry(2.05, 1.55, 0.19), winMat);
         win.position.set(wx, floorY, -6.05);
-        heroGroup.add(frame, win);
+        this.heroUpperStories.add(frame, win);
 
         const balcony = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.22, 0.9), trimMat);
         balcony.position.set(wx, floorY - 0.9, -5.7);
         balcony.castShadow = true;
-        heroGroup.add(balcony);
+        this.heroUpperStories.add(balcony);
 
         const rail = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.75, 0.08), darkMetal);
         rail.position.set(wx, floorY - 0.45, -5.28);
-        heroGroup.add(rail);
+        this.heroUpperStories.add(rail);
       }
     }
 
@@ -504,7 +507,7 @@ export class StreetBuilder {
 
     const heroMarker = makeLabelSprite("🏠 محلك — ادخل", "#C4623F", "#FFF6DF", 5.0);
     heroMarker.position.set(0, 6.6, -5.9);
-    heroGroup.add(heroMarker);
+    this.heroUpperStories.add(heroMarker);
 
     const dropPad = new THREE.Mesh(
       new THREE.PlaneGeometry(3.4, 2.2),
@@ -558,6 +561,13 @@ export class StreetBuilder {
     this.interactables.push(binBody);
 
     this.root.add(heroGroup);
+  }
+
+  public setInteriorTopDownView(active: boolean) {
+    this.heroUpperStories.visible = !active;
+    if (this.heroSignMesh) {
+      this.heroSignMesh.visible = !active;
+    }
   }
 
   public setShopOpenSign(isOpen: boolean) {
