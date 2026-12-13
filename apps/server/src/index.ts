@@ -7,6 +7,7 @@ import { createServer } from "node:http";
 import { StreetRoom } from "./rooms/StreetRoom";
 import { ShopRoom } from "./rooms/ShopRoom";
 import { gameStore } from "./store";
+import { projectService } from "./services/ProjectService";
 
 const port = Number(process.env.PORT) || 2567;
 const app = express();
@@ -47,13 +48,131 @@ app.get("/api/groups/invite/:code", (req, res) => {
   res.json(group);
 });
 
+// ============================================================
+// Auth, Profiles & Multi-Project Save Slots (Max 3 per User)
+// ============================================================
+
+app.post("/api/auth/guest", async (req, res) => {
+  try {
+    const session = await projectService.loginGuest(req.body?.displayName, req.body?.selectedSkin);
+    res.json(session);
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+app.post("/api/auth/login", async (req, res) => {
+  try {
+    const session = await projectService.loginWithEmail({
+      email: String(req.body?.email || ""),
+      password: req.body?.password ? String(req.body.password) : undefined,
+      mode: (req.body?.mode as "login" | "register" | "google") || "login",
+      displayName: req.body?.displayName,
+      selectedSkin: req.body?.selectedSkin,
+    });
+    res.json(session);
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+app.post("/api/auth/link", async (req, res) => {
+  try {
+    const profile = await projectService.linkGuestAccount(
+      String(req.body?.userId || ""),
+      String(req.body?.email || ""),
+      String(req.body?.password || ""),
+    );
+    res.json({ profile });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+app.get("/api/auth/session", (req, res) => {
+  const token = String(req.query.token || req.headers.authorization?.replace(/^Bearer\s+/i, "") || "");
+  const session = projectService.getSessionByToken(token);
+  if (!session) {
+    res.status(401).json({ error: "جلسة غير صالحة" });
+    return;
+  }
+  res.json(session);
+});
+
+app.get("/api/profile/:userId", (req, res) => {
+  const profile = projectService.getProfile(req.params.userId);
+  if (!profile) {
+    res.status(404).json({ error: "البروفايل غير موجود" });
+    return;
+  }
+  res.json({ profile });
+});
+
+app.put("/api/profile", (req, res) => {
+  try {
+    const profile = projectService.updateProfile(
+      String(req.body?.userId || ""),
+      String(req.body?.displayName || ""),
+      String(req.body?.selectedSkin || "manager"),
+    );
+    res.json({ profile });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+app.get("/api/projects", (req, res) => {
+  const userId = String(req.query.userId || "");
+  if (!userId) {
+    res.status(400).json({ error: "userId مطلوب" });
+    return;
+  }
+  res.json({ projects: projectService.getProjectsForUser(userId) });
+});
+
+app.post("/api/projects", (req, res) => {
+  try {
+    const project = projectService.createProject({
+      userId: String(req.body?.userId || ""),
+      shopName: String(req.body?.shopName || ""),
+      role: req.body?.role || "manager",
+      businessType: req.body?.businessType || "supermarket",
+    });
+    res.json({ project });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+app.post("/api/projects/join", (req, res) => {
+  try {
+    const project = projectService.joinProjectByCode({
+      userId: String(req.body?.userId || ""),
+      inviteCode: String(req.body?.inviteCode || ""),
+      role: req.body?.role || "ops",
+    });
+    res.json({ project });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+app.delete("/api/projects/:projectId", (req, res) => {
+  try {
+    projectService.deleteProject(req.params.projectId, String(req.query.userId || req.body?.userId || ""));
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
 const httpServer = createServer(app);
 const gameServer = new Server({
   transport: new WebSocketTransport({ server: httpServer }),
 });
 
 gameServer.define("street", StreetRoom);
-gameServer.define("shop", ShopRoom).filterBy(["groupId"]);
+gameServer.define("shop", ShopRoom).filterBy(["projectId"]);
 
 let listenRetries = 0;
 async function startListening() {

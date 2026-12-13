@@ -1,14 +1,17 @@
 import * as THREE from "three";
-import { validateFurniturePlacement } from "@mashro3/shared";
+import { SHOP_FLOOR_BOUNDS, snapShopWorldPosition, validateFurniturePlacement } from "@mashro3/shared";
+import type { CharacterSkinId } from "@mashro3/shared";
 import type {
   CustomerOrder,
   CustomerSimSnapshot,
   FurnitureKind,
+  PlacedDecorRecord,
   PlacedFurnitureRecord,
   PlotSnapshot,
   RoleId,
 } from "@mashro3/shared/types";
 import { StreetBuilder } from "./StreetBuilder";
+import { SkySystem, type SkyPresetName } from "./SkySystem";
 import { SupermarketBuilder } from "./SupermarketBuilder";
 import type { CharacterRig } from "./modelLoader";
 import { ALL_CHARACTER_PRESETS, HeroCharacterRig } from "./HeroCharacter";
@@ -50,8 +53,20 @@ export interface WorldCallbacks {
   onCatchShoplifter?: (customerId: string) => void;
   onPlaceFurnitureAt?: (kind: FurnitureKind, gx: number, gz: number, rot: number) => void;
   onMoveFurnitureAt?: (furnitureId: string, gx: number, gz: number, rot: number) => void;
+  onSellFurniture?: (furnitureId: string) => void;
+  onPlaceDecorAt?: (propId: string, x: number, z: number, rot: number) => void;
+  onMoveDecorAt?: (decorId: string, x: number, z: number, rot: number) => void;
+  onRemoveDecor?: (decorId: string) => void;
   onBuildModeChange?: (active: boolean) => void;
-  onBuildPlacementChange?: (info: { active: boolean; kind: FurnitureKind | null; rotDeg: number; valid: boolean }) => void;
+  onBuildPlacementChange?: (info: {
+    active: boolean;
+    kind: FurnitureKind | null;
+    decorPropId?: string | null;
+    gridSnap?: boolean;
+    rotDeg: number;
+    valid: boolean;
+    moving: boolean;
+  }) => void;
 }
 
 export interface HudState {
@@ -144,6 +159,7 @@ export class World3D {
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private street: StreetBuilder;
+  private sky!: SkySystem;
   private market: SupermarketBuilder;
   private callbacks: WorldCallbacks;
 
@@ -159,6 +175,14 @@ export class World3D {
   private streetObstacles: BoxCollider[] = [];
   private placementKind: FurnitureKind | null = null;
   private movingFurnitureId: string | null = null;
+  private placementDecorPropId: string | null = null;
+  private movingDecorId: string | null = null;
+  private decorSnapToGrid = true;
+  private placementDecorX = 0;
+  private placementDecorZ = -12.0;
+  private placementDecorRot = 0;
+  private placementDecorValid = true;
+  private carryActionLockTimer = 0;
   public buildMode = false;
   private draggingFurniture = false;
   private buildCamHeight = 14.2;
@@ -168,6 +192,8 @@ export class World3D {
   private placementRot = 0;
   private placementGx = 4;
   private placementGz = 4;
+  private placementRawX: number | null = null;
+  private placementRawZ: number | null = null;
   private placementValid = true;
   private currentFurniture: PlacedFurnitureRecord[] = [];
   private currentGridSize = 10;
@@ -185,6 +211,7 @@ export class World3D {
   private readonly char = new KinematicCharacter(SHOP_MOVEMENT, 0, GROUND_Y.shop, 1.5);
   private playerFacingYaw = Math.PI;
   private currentRole: RoleId = "manager";
+  private currentSkin: CharacterSkinId | null = null;
   private lastDoorTransitionAt = 0;
   private lastMoveSyncAt = 0;
   private streetCamDist: number = CAMERA.streetDistance;
@@ -235,10 +262,9 @@ export class World3D {
   private cashierViewActive = false;
   private transitionOverlay: HTMLDivElement | null = null;
 
-  // Static colliders inside Supermarket (counter & back produce racks; shelves/fridges come from live getFurnitureColliders)
+  // Static fixture collider inside Supermarket (PC Desk; all counters/shelves/fridges come from live getFurnitureColliders)
   private shopObstacles: BoxCollider[] = [
-    { minX: -5.9, maxX: -2.5, minZ: -9.9, maxZ: -8.5 }, // Checkout counter
-    { minX: -5.6, maxX: 1.2, minZ: -17.6, maxZ: -16.1 }, // Back produce racks
+    { minX: -6.42, maxX: -5.45, minZ: -14.85, maxZ: -13.15 }, // MarketOS PC Desk
   ];
 
   // Camera & Input State
@@ -279,8 +305,6 @@ export class World3D {
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0xf4e8d2);
-    this.scene.fog = new THREE.FogExp2(0xf4e5cc, 0.0042);
 
     this.camera = new THREE.PerspectiveCamera(
       CAMERA.fov,
@@ -291,6 +315,7 @@ export class World3D {
     this.scene.add(this.camera);
 
     this.street = new StreetBuilder(this.scene);
+    this.sky = new SkySystem(this.scene);
     this.market = new SupermarketBuilder(this.scene);
     this.streetObstacles = this.street.getStreetColliders();
 
@@ -348,13 +373,22 @@ export class World3D {
     this.setPlayerRole(this.currentRole);
   }
 
+  public setPlayerSkin(skin: CharacterSkinId) {
+    this.currentSkin = skin;
+    this.setPlayerRole(this.currentRole);
+  }
+
   public setPlayerRole(role: RoleId) {
     this.currentRole = role;
     if (this.playerRingMesh) {
       (this.playerRingMesh.material as THREE.MeshBasicMaterial).color.setHex(ROLE_COLORS[role]);
     }
     this.playerModelHolder.clear();
-    const rig = new HeroCharacterRig(role);
+    const preset = this.currentSkin ?? role;
+    const safePreset = ALL_CHARACTER_PRESETS.includes(preset as (typeof ALL_CHARACTER_PRESETS)[number])
+      ? (preset as (typeof ALL_CHARACTER_PRESETS)[number])
+      : role;
+    const rig = new HeroCharacterRig(safePreset);
     this.playerRig = rig;
     rig.play("idle", 0);
     rig.setHoldingBox(this.holdingBox);
@@ -430,6 +464,7 @@ export class World3D {
     }
     this.remotePlayers.clear();
     this.lastDoorTransitionAt = performance.now();
+    this.sky?.setIndoors(mode === "shop");
     if (mode === "street") {
       if (this.buildMode) {
         this.buildMode = false;
@@ -552,6 +587,9 @@ export class World3D {
   }
 
   public setHoldingBox(holding: boolean) {
+    if (this.holdingBox !== holding) {
+      this.carryActionLockTimer = 0.4;
+    }
     this.holdingBox = holding;
     this.playerRig?.setHoldingBox(holding);
     this.market.setHoldingBox(holding);
@@ -565,16 +603,43 @@ export class World3D {
     return this.street.getMapRects();
   }
 
+  public triggerSecurityAlarm() {
+    sfx.playAlert();
+    this.market.triggerSecurityAlarm();
+  }
+
+  public triggerLevelUpCelebration() {
+    sfx.playSuccess();
+    this.market.spawnEmoteBubble("emote_crown", new THREE.Vector3(this.playerPos.x, 2.3, this.playerPos.z), 2.8, 0.95);
+    this.market.spawnEmoteBubble("emote_coin", new THREE.Vector3(this.playerPos.x + 0.65, 2.1, this.playerPos.z), 2.4, 0.72);
+  }
+
+  public triggerTaskClaimedEmote() {
+    sfx.playCash();
+    this.market.spawnEmoteBubble("emote_check", new THREE.Vector3(this.playerPos.x, 2.25, this.playerPos.z), 2.0, 0.75);
+    this.market.spawnEmoteBubble("emote_coin", new THREE.Vector3(this.playerPos.x - 0.5, 2.05, this.playerPos.z), 2.0, 0.68);
+  }
+
+  public animateDumpster() {
+    this.street.animateDumpsterDispose();
+  }
+
   public syncMarketState(opts: {
     stock: number;
     cleanliness: number;
     cameraInstalled: boolean;
+    antiTheftGatesInstalled?: boolean;
+    acUnitInstalled?: boolean;
     powerOutage: boolean;
     orders: CustomerOrder[];
     shopOpen?: boolean;
     emptyBoxesOnFloor?: number;
     furniture?: PlacedFurnitureRecord[];
     gridSize?: number;
+    gridTier?: number;
+    shopLevel?: number;
+    shopName?: string;
+    rating?: number;
     customers?: CustomerSimSnapshot[];
     sidewalkBoxes?: Array<{ id: string; productId: string; labelAr: string; emoji: string; units: number; maxUnits: number }>;
     playerHoldingBox?: boolean;
@@ -582,9 +647,29 @@ export class World3D {
     floorTheme?: string;
     wallTheme?: string;
     decorProps?: string[];
+    placedDecor?: PlacedDecorRecord[];
+    dayClockMinutes?: number;
+    storageBoxesByProduct?: Array<{ id: string; count: number }>;
+    warehousePorterHired?: boolean;
+    porterStatus?: "idle" | "carrying" | "returning";
   }) {
+    if (typeof opts.dayClockMinutes === "number") {
+      this.sky.syncFromClockMinutes(opts.dayClockMinutes);
+    }
     if (typeof opts.shopOpen === "boolean") {
       this.street.setShopOpenSign(opts.shopOpen);
+    }
+    if (typeof opts.acUnitInstalled === "boolean") {
+      this.street.setAcUnitInstalled(opts.acUnitInstalled);
+    }
+    if (opts.shopName || typeof opts.shopLevel === "number" || typeof opts.gridTier === "number") {
+      this.street.syncHeroFacade({
+        shopName: opts.shopName,
+        shopLevel: opts.shopLevel,
+        gridTier: opts.gridTier,
+        rating: opts.rating,
+        acUnitInstalled: opts.acUnitInstalled,
+      });
     }
     if (opts.sidewalkBoxes) {
       this.street.syncSidewalkBoxes(opts.sidewalkBoxes);
@@ -606,15 +691,40 @@ export class World3D {
   }
 
   private notifyPlacementChange() {
+    const activeDecor = Boolean(this.placementDecorPropId);
+    const rotDeg = activeDecor
+      ? Math.round((((this.placementDecorRot * 180) / Math.PI) % 360 + 360) % 360)
+      : Math.round(((this.placementRot % 4 + 4) % 4) * 90);
     this.callbacks.onBuildPlacementChange?.({
-      active: Boolean(this.placementKind),
+      active: Boolean(this.placementKind || this.placementDecorPropId),
       kind: this.placementKind,
-      rotDeg: Math.round(((this.placementRot % 4 + 4) % 4) * 90),
-      valid: this.placementValid,
+      decorPropId: this.placementDecorPropId,
+      gridSnap: this.decorSnapToGrid,
+      rotDeg,
+      valid: activeDecor ? this.placementDecorValid : this.placementValid,
+      moving: Boolean(this.movingFurnitureId || this.movingDecorId),
     });
   }
 
+  public toggleDecorGridSnap(): boolean {
+    this.decorSnapToGrid = !this.decorSnapToGrid;
+    sfx.playPop();
+    if (this.placementDecorPropId) {
+      this.updateDecorGhostAt(0, 0, true);
+    } else {
+      this.notifyPlacementChange();
+    }
+    return this.decorSnapToGrid;
+  }
+
   public rotatePlacement(deltaStep = 0.5) {
+    if (this.placementDecorPropId) {
+      this.placementDecorRot += deltaStep * (Math.PI / 4);
+      sfx.playPop();
+      this.updateDecorGhostAt(0, 0, true);
+      this.notifyPlacementChange();
+      return;
+    }
     if (!this.placementKind) return;
     this.placementRot = ((Math.round((this.placementRot + deltaStep) * 2) / 2) % 4 + 4) % 4;
     sfx.playPop();
@@ -622,10 +732,72 @@ export class World3D {
     this.notifyPlacementChange();
   }
 
+  public setSkyPreset(name: SkyPresetName) {
+    this.sky.setPreset(name);
+  }
+
+  public sellHeldFurniture(): boolean {
+    if (this.movingDecorId) {
+      const decorId = this.movingDecorId;
+      this.startDecorPlacement(null, null);
+      sfx.playPop();
+      this.callbacks.onRemoveDecor?.(decorId);
+      return true;
+    }
+    if (!this.movingFurnitureId) return false;
+    const id = this.movingFurnitureId;
+    this.startFurniturePlacement(null, null);
+    sfx.playPop();
+    this.callbacks.onSellFurniture?.(id);
+    return true;
+  }
+
+  public startDecorPlacement(
+    propId: string | null,
+    movingId: string | null = null,
+    initPos?: { x: number; z: number; rot: number },
+  ) {
+    if (propId && this.placementKind) {
+      this.placementKind = null;
+      this.movingFurnitureId = null;
+      this.market.setPlacementPreview(null, 0, 0, 0, true, this.currentGridSize, null);
+    }
+    this.placementDecorPropId = propId;
+    this.movingDecorId = movingId;
+    if (initPos) {
+      this.placementDecorX = initPos.x;
+      this.placementDecorZ = initPos.z;
+      this.placementDecorRot = initPos.rot;
+    }
+    if (propId && this.mode === "shop" && !this.buildMode) {
+      this.buildMode = true;
+      this.market.setBuildTopDown(true);
+      this.street.setInteriorTopDownView(true);
+      this.callbacks.onBuildModeChange?.(true);
+    }
+    if (!propId) {
+      this.draggingFurniture = false;
+      this.market.setDecorPlacementPreview(null, 0, 0, 0, true);
+      this.callbacks.onHoverPrompt(
+        this.buildMode ? "🏗️ اسحب أي أثاث أو ديكور بالماوس · [G] محاذاة الشبكة · [B] للخروج" : "",
+      );
+      this.notifyPlacementChange();
+    } else {
+      this.updateDecorGhostAt(0, 0, true);
+    }
+  }
+
   public startFurniturePlacement(kind: FurnitureKind | null, movingId: string | null = null) {
+    if (kind && this.placementDecorPropId) {
+      this.placementDecorPropId = null;
+      this.movingDecorId = null;
+      this.market.setDecorPlacementPreview(null, 0, 0, 0, true);
+    }
     this.placementKind = kind;
     this.movingFurnitureId = movingId;
     this.placementRot = 0;
+    this.placementRawX = null;
+    this.placementRawZ = null;
     if (kind && this.mode === "shop" && !this.buildMode) {
       this.buildMode = true;
       this.market.setBuildTopDown(true);
@@ -634,7 +806,7 @@ export class World3D {
     }
     if (!kind) {
       this.draggingFurniture = false;
-      this.market.setPlacementPreview(null, 0, 0, 0, true, this.currentGridSize);
+      this.market.setPlacementPreview(null, 0, 0, 0, true, this.currentGridSize, null);
       this.callbacks.onHoverPrompt(
         this.buildMode ? "🏗️ اسحب أي قطعة أثاث بالماوس لتحريكها · [Wheel/R/Q] لف الزاوية · [B] للخروج" : "",
       );
@@ -654,6 +826,7 @@ export class World3D {
     if (!this.buildMode) {
       this.draggingFurniture = false;
       this.startFurniturePlacement(null, null);
+      this.startDecorPlacement(null, null);
       this.camInitialized = false;
     } else {
       this.buildPanX = 0;
@@ -671,7 +844,7 @@ export class World3D {
   }
 
   public syncRemotePlayers(
-    players: Array<{ sessionId: string; name: string; x: number; y: number; holdingBox?: boolean }>,
+    players: Array<{ sessionId: string; name: string; x: number; y: number; holdingBox?: boolean; selectedSkin?: string }>,
     selfId?: string,
     isWorldCoords = false,
   ) {
@@ -680,12 +853,17 @@ export class World3D {
       if (p.sessionId === selfId) continue;
       seen.add(p.sessionId);
       let grp = this.remotePlayers.get(p.sessionId);
-      if (!grp) {
+      const wantedSkin =
+        p.selectedSkin && ALL_CHARACTER_PRESETS.includes(p.selectedSkin as (typeof ALL_CHARACTER_PRESETS)[number])
+          ? (p.selectedSkin as (typeof ALL_CHARACTER_PRESETS)[number])
+          : ALL_CHARACTER_PRESETS[p.sessionId.split("").reduce((acc, ch) => acc + ch.charCodeAt(0), 0) % ALL_CHARACTER_PRESETS.length];
+      if (!grp || grp.userData.selectedSkin !== wantedSkin) {
+        if (grp) this.scene.remove(grp);
         grp = new THREE.Group();
         grp.position.set(isWorldCoords ? p.x : 0, 0.04, isWorldCoords ? p.y : 0);
-        const hash = p.sessionId.split("").reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
-        const rig = new HeroCharacterRig(ALL_CHARACTER_PRESETS[hash % ALL_CHARACTER_PRESETS.length]);
+        const rig = new HeroCharacterRig(wantedSkin);
         grp.userData.rig = rig;
+        grp.userData.selectedSkin = wantedSkin;
         grp.add(rig);
         const tag = makeLabelSprite(p.name.slice(0, 10), "#7FBFB0", "#0F2E30", 1.7);
         tag.position.set(0, 2.35, 0);
@@ -774,14 +952,28 @@ export class World3D {
         this.toggleBuildMode();
         sfx.playPop();
       }
-      if (e.code === "KeyR" && this.placementKind) {
+      if (e.code === "KeyG" && this.buildMode && this.mode === "shop") {
+        this.toggleDecorGridSnap();
+      }
+      if (e.code === "KeyR" && (this.placementKind || this.placementDecorPropId)) {
         this.rotatePlacement(0.5);
       }
-      if (e.code === "KeyQ" && this.placementKind) {
+      if (e.code === "KeyQ" && (this.placementKind || this.placementDecorPropId)) {
         this.rotatePlacement(-0.5);
       }
-      if (e.code === "Escape" && (this.placementKind || this.buildMode)) {
-        if (this.placementKind) {
+      if (this.placementDecorPropId && (e.code === "ArrowLeft" || e.code === "ArrowRight" || e.code === "ArrowUp" || e.code === "ArrowDown")) {
+        e.preventDefault();
+        const step = 0.15;
+        if (e.code === "ArrowLeft") this.placementDecorX -= step;
+        if (e.code === "ArrowRight") this.placementDecorX += step;
+        if (e.code === "ArrowUp") this.placementDecorZ -= step;
+        if (e.code === "ArrowDown") this.placementDecorZ += step;
+        this.updateDecorGhostAt(0, 0, true);
+      }
+      if (e.code === "Escape" && (this.placementKind || this.placementDecorPropId || this.buildMode)) {
+        if (this.placementDecorPropId) {
+          this.startDecorPlacement(null, null);
+        } else if (this.placementKind) {
           this.startFurniturePlacement(null, null);
         } else {
           this.toggleBuildMode(false);
@@ -813,12 +1005,27 @@ export class World3D {
       this.lastMouseX = e.clientX;
       this.lastMouseY = e.clientY;
 
-      // In Top-Down Build Mode, left-mouse directly grabs & drags furniture!
-      if (this.buildMode && this.mode === "shop" && e.button === 0 && !this.placementKind) {
+      // In Top-Down Build Mode, left-mouse directly grabs & drags furniture or decor!
+      if (this.buildMode && this.mode === "shop" && e.button === 0 && !this.placementKind && !this.placementDecorPropId) {
         const ndcX = (e.clientX / window.innerWidth) * 2 - 1;
         const ndcY = -(e.clientY / window.innerHeight) * 2 + 1;
         this.raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.camera);
         const hits = this.raycaster.intersectObjects(this.getActiveInteractables(), false);
+        const decorHit = hits.find((h) => h.object.userData?.action === "decor_slot" && h.distance <= 140);
+        if (decorHit) {
+          const decorId = decorHit.object.userData.decorId as string;
+          const propId = decorHit.object.userData.propId as string;
+          sfx.playPop();
+          this.startDecorPlacement(propId, decorId, {
+            x: Number(decorHit.object.userData.decorX ?? 0),
+            z: Number(decorHit.object.userData.decorZ ?? -12),
+            rot: Number(decorHit.object.userData.decorRot ?? 0),
+          });
+          this.draggingFurniture = true;
+          this.updateDecorGhostAt(ndcX, ndcY);
+          this.notifyPlacementChange();
+          return;
+        }
         const hit = hits.find((h) => h.object.userData?.action === "furniture_slot" && h.distance <= 140);
         if (hit) {
           const id = hit.object.userData.furnitureId as string;
@@ -834,7 +1041,7 @@ export class World3D {
         }
       }
 
-      if (this.buildMode && this.mode === "shop" && this.placementKind && e.button === 0) {
+      if (this.buildMode && this.mode === "shop" && (this.placementKind || this.placementDecorPropId) && e.button === 0) {
         return; // Clicking drops placed piece cleanly on mouseup
       }
 
@@ -842,13 +1049,17 @@ export class World3D {
     });
 
     window.addEventListener("mousemove", (e) => {
-      if (this.draggingFurniture && this.placementKind && this.mode === "shop") {
+      if (this.draggingFurniture && (this.placementKind || this.placementDecorPropId) && this.mode === "shop") {
         this.dragMoved += Math.abs(e.clientX - this.lastMouseX) + Math.abs(e.clientY - this.lastMouseY);
         this.lastMouseX = e.clientX;
         this.lastMouseY = e.clientY;
         const ndcX = (e.clientX / window.innerWidth) * 2 - 1;
         const ndcY = -(e.clientY / window.innerHeight) * 2 + 1;
-        this.updatePlacementGhostAt(ndcX, ndcY);
+        if (this.placementDecorPropId) {
+          this.updateDecorGhostAt(ndcX, ndcY);
+        } else {
+          this.updatePlacementGhostAt(ndcX, ndcY);
+        }
         return;
       }
 
@@ -892,7 +1103,9 @@ export class World3D {
       } else {
         const ndcX = (e.clientX / window.innerWidth) * 2 - 1;
         const ndcY = -(e.clientY / window.innerHeight) * 2 + 1;
-        if (this.placementKind) {
+        if (this.placementDecorPropId) {
+          this.updateDecorGhostAt(ndcX, ndcY);
+        } else if (this.placementKind) {
           this.updatePlacementGhostAt(ndcX, ndcY);
         } else {
           this.updateHoverPrompt(ndcX, ndcY);
@@ -904,7 +1117,7 @@ export class World3D {
       if (this.draggingFurniture) {
         this.draggingFurniture = false;
         // True drag (>= 12px) drops right at release; short click keeps piece on cursor for easy wheel/R rotation
-        if (this.dragMoved >= 12 && this.placementKind) {
+        if (this.dragMoved >= 12 && (this.placementKind || this.placementDecorPropId)) {
           const ndcX = (e.clientX / window.innerWidth) * 2 - 1;
           const ndcY = -(e.clientY / window.innerHeight) * 2 + 1;
           this.performRaycastClick(ndcX, ndcY);
@@ -912,7 +1125,8 @@ export class World3D {
         return;
       }
 
-      if (this.buildMode && this.mode === "shop" && this.placementKind) {
+      if (this.buildMode && this.mode === "shop" && (this.placementKind || this.placementDecorPropId)) {
+        if (e.target !== this.renderer.domElement) return;
         if (e.button === 0 && !this.isDraggingLook) {
           const ndcX = (e.clientX / window.innerWidth) * 2 - 1;
           const ndcY = -(e.clientY / window.innerHeight) * 2 + 1;
@@ -942,7 +1156,7 @@ export class World3D {
     dom.addEventListener(
       "wheel",
       (e) => {
-        if (this.placementKind && this.mode === "shop") {
+        if ((this.placementKind || this.placementDecorPropId) && this.mode === "shop") {
           this.rotatePlacement(e.deltaY > 0 ? 0.5 : -0.5);
           return;
         }
@@ -982,13 +1196,20 @@ export class World3D {
     };
 
     if (this.mode === "shop") {
-      // Shop shell (the doorway gap stays open so the camera can peek outside).
-      add(-7.18, 7.18, -18.3, -17.88, 0, 4.35); // back wall
+      // Shop shell with open front doorway AND open Backroom Storage doorway (x: 3.2..5.0).
+      add(-7.18, 3.2, -18.3, -17.88, 0, 4.35); // back wall left of storage door
+      add(5.0, 7.18, -18.3, -17.88, 0, 4.35); // back wall right of storage door
+      add(3.2, 5.0, -18.3, -17.88, 2.65, 4.35); // storage door lintel
       add(-7.18, -6.84, -18.3, -6.05, 0, 4.35); // left wall
       add(6.84, 7.18, -18.3, -6.05, 0, 4.35); // right wall
       add(-7.18, -1.95, -6.45, -6.02, 0, 4.35); // front wall, left of door
       add(1.95, 7.18, -6.45, -6.02, 0, 4.35); // front wall, right of door
       add(-7.18, 7.18, -18.3, -6.02, 4.02, 4.45); // ceiling
+      // Walk-In Backroom Storage Room shell
+      add(-1.55, -1.25, -23.75, -18.0, 0, 4.35);
+      add(6.84, 7.18, -23.75, -18.0, 0, 4.35);
+      add(-1.55, 7.18, -23.75, -23.45, 0, 4.35);
+      add(-1.55, 7.18, -23.75, -18.0, 4.02, 4.45);
 
       // Static fixtures use a conservative height (shelves fridges displays).
       for (const b of this.shopObstacles) {
@@ -1268,14 +1489,22 @@ export class World3D {
     this.raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.camera);
     const hits = this.raycaster.intersectObjects(this.getActiveInteractables(), false);
     const hit = this.buildMode
-      ? hits.find((h) => h.distance < 130 && h.object.userData?.action === "furniture_slot")
+      ? hits.find(
+          (h) =>
+            h.distance < 130 &&
+            (h.object.userData?.action === "furniture_slot" || h.object.userData?.action === "decor_slot"),
+        )
       : hits.find((h) => h.distance < 130);
     if (hit?.object?.userData?.labelAr) {
       this.hoveredInteractable = hit.object;
       if (this.buildMode) {
-        const k = hit.object.userData.furnitureKind;
-        const nameAr = k === "counter_coral" ? "الكاشير" : k === "fridge_double" ? "الثلاجة" : k === "storage_rack" ? "ستاند المخزن" : "الرف";
-        this.callbacks.onHoverPrompt(`🏗️ اضغط لتحريك وتدوير (${nameAr}) · [B] للخروج`);
+        if (hit.object.userData.action === "decor_slot") {
+          this.callbacks.onHoverPrompt(`🎨 اضغط لتحريك وتدوير (${hit.object.userData.labelAr}) · [G] شبكة · [B] خروج`);
+        } else {
+          const k = hit.object.userData.furnitureKind;
+          const nameAr = k === "counter_coral" ? "الكاشير" : k === "fridge_double" ? "الثلاجة" : k === "storage_rack" ? "ستاند المخزن" : "الرف";
+          this.callbacks.onHoverPrompt(`🏗️ اضغط لتحريك وتدوير (${nameAr}) · [B] للخروج`);
+        }
       } else {
         this.callbacks.onHoverPrompt(hit.object.userData.labelAr);
       }
@@ -1307,24 +1536,84 @@ export class World3D {
     }
   }
 
+  private updateDecorGhostAt(ndcX: number, ndcY: number, keepCoords = false) {
+    if (!this.placementDecorPropId) return;
+    if (!keepCoords) {
+      this.raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.camera);
+      const hitPt = new THREE.Vector3();
+      if (this.raycaster.ray.intersectPlane(this.floorPlane, hitPt)) {
+        this.placementDecorX = hitPt.x;
+        this.placementDecorZ = hitPt.z;
+      }
+    }
+    const { minX, maxX, minZ, maxZ } = SHOP_FLOOR_BOUNDS;
+    let x = THREE.MathUtils.clamp(this.placementDecorX, minX + 0.35, maxX - 0.35);
+    let z = THREE.MathUtils.clamp(this.placementDecorZ, minZ + 0.35, maxZ - 0.35);
+    if (this.decorSnapToGrid) {
+      x = Math.round(x * 2) / 2;
+      z = Math.round(z * 2) / 2;
+    } else {
+      x = Math.round(x * 50) / 50;
+      z = Math.round(z * 50) / 50;
+    }
+    this.placementDecorX = x;
+    this.placementDecorZ = z;
+    // Block doorway center strip
+    const blocksDoor = Math.abs(x) < 1.3 && z > maxZ - 1.1;
+    this.placementDecorValid = !blocksDoor;
+    this.market.setDecorPlacementPreview(
+      this.placementDecorPropId,
+      x,
+      z,
+      this.placementDecorRot,
+      this.placementDecorValid,
+    );
+    const deg = Math.round((((this.placementDecorRot * 180) / Math.PI) % 360 + 360) % 360);
+    this.callbacks.onHoverPrompt(
+      this.placementDecorValid
+        ? `🎨 [G] شبكة: ${this.decorSnapToGrid ? "تشغيل" : "حر"} · أسهم للضبط الدقيق · زاوية ${deg}° ([Wheel/R/Q]) · اضغط للوضع`
+        : "⛔ هذا المكان يغلق مدخل المحل!",
+    );
+    this.notifyPlacementChange();
+  }
+
   private updatePlacementGhostAt(ndcX: number, ndcY: number, keepCoords = false) {
     if (!this.placementKind) return;
     if (!keepCoords) {
       this.raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.camera);
       const hitPt = new THREE.Vector3();
       if (this.raycaster.ray.intersectPlane(this.floorPlane, hitPt)) {
-        const g = this.market.worldToGrid(hitPt.x, hitPt.z, this.currentGridSize);
-        this.placementGx = g.gx;
-        this.placementGz = g.gz;
+        this.placementRawX = hitPt.x;
+        this.placementRawZ = hitPt.z;
       }
     }
-    this.placementValid = validateFurniturePlacement(
+    if (this.placementRawX === null || this.placementRawZ === null) {
+      const p = this.market.gridToWorld(this.placementGx, this.placementGz, this.currentGridSize);
+      this.placementRawX = p.x;
+      this.placementRawZ = p.z;
+    }
+
+    const snap = snapShopWorldPosition(
+      this.placementRawX,
+      this.placementRawZ,
+      this.placementKind,
+      this.placementRot,
+      this.currentGridSize,
+      this.movingFurnitureId ?? undefined,
+    );
+    this.placementGx = snap.gx;
+    this.placementGz = snap.gz;
+
+    const check = validateFurniturePlacement(
       this.currentFurniture,
       this.currentGridSize,
       this.placementGx,
       this.placementGz,
       this.movingFurnitureId ?? undefined,
-    ).valid;
+      this.placementKind,
+      this.placementRot,
+    );
+    this.placementValid = check.valid;
     this.market.setPlacementPreview(
       this.placementKind,
       this.placementGx,
@@ -1332,11 +1621,43 @@ export class World3D {
       this.placementRot,
       this.placementValid,
       this.currentGridSize,
+      this.movingFurnitureId,
+      snap.wallFlush,
     );
+
+    const flushSide = snap.wallFlush.back || snap.wallFlush.left || snap.wallFlush.right || snap.wallFlush.front;
+    const deg = Math.round(((this.placementRot % 4 + 4) % 4) * 90);
+    if (!check.valid) {
+      this.callbacks.onHoverPrompt(`⛔ ${check.reasonAr || "المكان ده غير متاح"} · المساحة ${snap.cellSpan.cols}×${snap.cellSpan.rows}`);
+    } else if (flushSide) {
+      this.callbacks.onHoverPrompt(`🧱 ملاصق للحيطة (${snap.cellSpan.cols}×${snap.cellSpan.rows} مربعات · ${deg}°) · اضغط للوضع`);
+    } else {
+      this.callbacks.onHoverPrompt(`📐 المساحة ${snap.cellSpan.cols}×${snap.cellSpan.rows} مربعات · زاوية ${deg}° ([Wheel/R/Q] لف) · اضغط للوضع`);
+    }
     this.notifyPlacementChange();
   }
 
   private performRaycastClick(ndcX: number, ndcY: number) {
+    if (this.placementDecorPropId && this.mode === "shop") {
+      this.updateDecorGhostAt(ndcX, ndcY);
+      if (this.placementDecorValid) {
+        sfx.playSuccess();
+        const propId = this.placementDecorPropId;
+        const moveId = this.movingDecorId;
+        const x = this.placementDecorX;
+        const z = this.placementDecorZ;
+        const rot = Number(this.placementDecorRot.toFixed(3));
+        this.startDecorPlacement(null, null);
+        if (moveId) {
+          this.callbacks.onMoveDecorAt?.(moveId, x, z, rot);
+        } else {
+          this.callbacks.onPlaceDecorAt?.(propId, x, z, rot);
+        }
+      } else {
+        sfx.playAlert();
+      }
+      return;
+    }
     if (this.placementKind && this.mode === "shop") {
       this.updatePlacementGhostAt(ndcX, ndcY);
       if (this.placementValid) {
@@ -1360,7 +1681,10 @@ export class World3D {
     this.raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.camera);
     const hits = this.raycaster.intersectObjects(this.getActiveInteractables(), false);
     const hit = this.buildMode
-      ? hits.find((h) => h.object.userData?.action === "furniture_slot")
+      ? hits.find(
+          (h) =>
+            h.object.userData?.action === "furniture_slot" || h.object.userData?.action === "decor_slot",
+        )
       : hits[0];
     if (hit && hit.distance <= 140) {
       this.triggerInteractable(hit.object);
@@ -1373,7 +1697,7 @@ export class World3D {
       if (this.raycaster.ray.intersectPlane(this.floorPlane, groundPt)) {
         if (this.mode === "shop") {
           groundPt.x = THREE.MathUtils.clamp(groundPt.x, -6.2, 6.2);
-          groundPt.z = THREE.MathUtils.clamp(groundPt.z, -17.1, -5.1);
+          groundPt.z = THREE.MathUtils.clamp(groundPt.z, -22.6, -5.1);
           groundPt.y = 0.04;
         } else {
           groundPt.x = THREE.MathUtils.clamp(groundPt.x, -38, 38);
@@ -1415,6 +1739,15 @@ export class World3D {
         this.street.spawnDeliveryBoxes(this.pendingDeliveryBoxes);
         this.setHoldingBox(true);
       }
+    } else if (data.action === "decor_slot" && data.decorId) {
+      if (this.buildMode) {
+        sfx.playPop();
+        this.startDecorPlacement(data.propId, data.decorId, {
+          x: Number(data.decorX ?? 0),
+          z: Number(data.decorZ ?? -12),
+          rot: Number(data.decorRot ?? 0),
+        });
+      }
     } else if (data.action === "furniture_slot" && data.furnitureId) {
       if (this.buildMode && data.furnitureKind) {
         sfx.playPop();
@@ -1425,6 +1758,9 @@ export class World3D {
       }
       sfx.playPop();
       this.callbacks.onInteractFurniture?.(data.furnitureId, data.furnitureKind);
+    } else if (data.action === "open_backroom_storage") {
+      sfx.playPop();
+      this.callbacks.onInteractFurniture?.("__backroom__", "storage_rack");
     } else if (data.action === "sim_customer" && data.customerId) {
       if (data.isShoplifter) {
         sfx.playSuccess();
@@ -1484,11 +1820,21 @@ export class World3D {
 
     if (this.mode === "shop") {
       const wallTop = 4.4;
-      list.push({ minX: -7.18, maxX: 7.18, minZ: -18.34, maxZ: -17.9, maxY: wallTop }); // back wall
+      // Back wall split around Walk-In Storage Doorway (x: 3.2..5.0)
+      list.push({ minX: -7.18, maxX: 3.2, minZ: -18.34, maxZ: -17.9, maxY: wallTop });
+      list.push({ minX: 5.0, maxX: 7.18, minZ: -18.34, maxZ: -17.9, maxY: wallTop });
       list.push({ minX: -7.18, maxX: -6.86, minZ: -18.34, maxZ: -6.0, maxY: wallTop }); // left wall
       list.push({ minX: 6.86, maxX: 7.18, minZ: -18.34, maxZ: -6.0, maxY: wallTop }); // right wall
       list.push({ minX: -7.18, maxX: -1.95, minZ: -6.5, maxZ: -6.04, maxY: wallTop }); // front + door gap
       list.push({ minX: 1.95, maxX: 7.18, minZ: -6.5, maxZ: -6.04, maxY: wallTop });
+
+      // Walk-In Backroom Storage Room bounds + 5 Warehouse Racks
+      list.push({ minX: -1.55, maxX: -1.25, minZ: -23.75, maxZ: -18.0, maxY: wallTop });
+      list.push({ minX: 6.86, maxX: 7.18, minZ: -23.75, maxZ: -18.0, maxY: wallTop });
+      list.push({ minX: -1.55, maxX: 7.18, minZ: -23.75, maxZ: -23.45, maxY: wallTop });
+      list.push({ minX: -0.45, maxX: 6.05, minZ: -23.38, maxZ: -22.52, maxY: 2.2 }); // 3 back racks
+      list.push({ minX: -1.18, maxX: -0.32, minZ: -21.55, maxZ: -19.65, maxY: 2.2 }); // left rack
+      list.push({ minX: 5.92, maxX: 6.78, minZ: -21.55, maxZ: -19.65, maxY: 2.2 }); // right rack
 
       for (const b of this.shopObstacles) list.push({ ...b, maxY: 2.2 });
 
@@ -1515,6 +1861,33 @@ export class World3D {
 
   private updateMovement(dt: number, elapsed: number) {
     if (this.menuView !== "none") return;
+
+    // Top-Down Build Mode: WASD/Arrows pan the architectural camera cleanly over the floor.
+    if (this.buildMode && this.mode === "shop") {
+      let px = 0;
+      let pz = 0;
+      if (this.keys.has("KeyW") || this.keys.has("ArrowUp")) pz -= 1;
+      if (this.keys.has("KeyS") || this.keys.has("ArrowDown")) pz += 1;
+      if (this.keys.has("KeyD") || this.keys.has("ArrowRight")) px += 1;
+      if (this.keys.has("KeyA") || this.keys.has("ArrowLeft")) px -= 1;
+      if (px !== 0 || pz !== 0) {
+        const len = Math.hypot(px, pz);
+        const speed = 7.5 * dt;
+        const c = Math.cos(this.buildOrbitAngle);
+        const s = Math.sin(this.buildOrbitAngle);
+        this.buildPanX = THREE.MathUtils.clamp(
+          this.buildPanX + ((px * c + pz * s) / len) * speed,
+          -9,
+          9,
+        );
+        this.buildPanZ = THREE.MathUtils.clamp(
+          this.buildPanZ + ((-px * s + pz * c) / len) * speed,
+          -20,
+          -6,
+        );
+      }
+      return;
+    }
 
     // Derive the horizontal basis from the ACTUAL camera so WASD/joystick
     // always match screen directions in 1st person, 3rd person and iso view.
@@ -1590,13 +1963,23 @@ export class World3D {
       intent.magnitude = 0;
     }
 
-    // Backpedal: input points away from the camera, so the body keeps its
-    // heading and walks backwards instead of spinning to face the lens.
+    // Backpedal: in 1st-person mode keep looking straight while walking back;
+    // in 3rd-person, let the character turn naturally toward S instead of moonwalking.
     intent.backpedal =
-      intent.magnitude > 0.02 && intent.dirX * forward.x + intent.dirZ * forward.z < -0.45;
+      this.cameraMode === "first" &&
+      intent.magnitude > 0.02 &&
+      intent.dirX * forward.x + intent.dirZ * forward.z < -0.45;
     intent.sprint =
       this.keys.has("ShiftLeft") || this.keys.has("ShiftRight") || Boolean(touch?.sprint);
-    intent.speedScale = this.holdingBox ? 0.82 : 1;
+    if (this.carryActionLockTimer > 0) {
+      this.carryActionLockTimer = Math.max(0, this.carryActionLockTimer - dt);
+    }
+    if (this.cashierViewActive) {
+      intent.dirX = 0;
+      intent.dirZ = 0;
+      intent.magnitude = 0;
+    }
+    intent.speedScale = this.carryActionLockTimer > 0 ? 0.12 : this.holdingBox ? 0.65 : 1;
 
     this.inputForwardness =
       intent.magnitude > 0.02
@@ -1697,6 +2080,7 @@ export class World3D {
     this.updateCameraRecenter(dt);
     this.updateMovement(dt, elapsed);
     this.updateCameraTransform(dt);
+    this.sky.update(dt, this.camera.position, this.street.sunLight, this.street.hemiLight);
     this.street.update(dt, elapsed, this.menuView === "none" && this.mode === "street" ? this.playerPos : undefined);
     this.market.update(dt, elapsed);
 

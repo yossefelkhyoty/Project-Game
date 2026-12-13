@@ -71,6 +71,8 @@ export interface MovingCar {
   dir?: number;
   minBound?: number;
   maxBound?: number;
+  blockedTime?: number;
+  bypassTime?: number;
 }
 
 interface BuildingSlotDef {
@@ -120,9 +122,19 @@ export class StreetBuilder {
   public fountainWater?: THREE.Mesh;
   public heroSignMesh?: THREE.Mesh;
   public openSignMesh?: THREE.Mesh;
+  public sunLight?: THREE.DirectionalLight;
+  public hemiLight?: THREE.HemisphereLight;
+  public fillLight?: THREE.DirectionalLight;
   private heroUpperStories = new THREE.Group();
   private rentPinMode = false;
   private selectedRentPlotId = "";
+  private dumpsterLid?: THREE.Group;
+  private dumpsterLidTimer = 0;
+  private outdoorAcGroup?: THREE.Group;
+  private outdoorAcFan?: THREE.Group;
+  private heroFacadeTier2 = new THREE.Group();
+  private heroFacadeTier3 = new THREE.Group();
+  private lastFacadeSig = "";
 
   constructor(scene: THREE.Scene) {
     scene.add(this.root);
@@ -149,14 +161,17 @@ export class StreetBuilder {
     sun.shadow.camera.top = 56;
     sun.shadow.camera.bottom = -56;
     sun.shadow.bias = -0.0005;
+    this.sunLight = sun;
     this.root.add(sun);
 
     const hemi = new THREE.HemisphereLight(0xfff1d6, 0xc98b63, 0.95);
+    this.hemiLight = hemi;
     this.root.add(hemi);
 
     // Subtle warm bounce fill from opposite side so shadows stay cozy and soft
     const fill = new THREE.DirectionalLight(0xffdcb0, 0.55);
     fill.position.set(-30, 20, -25);
+    this.fillLight = fill;
     this.root.add(fill);
   }
 
@@ -495,6 +510,51 @@ export class StreetBuilder {
     addPottedPlant(heroGroup, -2.5, 0.1, -5.5, 1.15);
     addPottedPlant(heroGroup, 2.5, 0.1, -5.5, 1.15);
 
+    // Tier 2 Facade (Levels 3-4 / Grid 16x16): Outdoor Produce Crates & Window Display Trim
+    this.heroFacadeTier2.visible = false;
+    const crateMat = new THREE.MeshStandardMaterial({ color: 0xba7d49, roughness: 0.78 });
+    const fruitColors = [0xe85a47, 0xf2a538, 0x62b66b, 0xf5d142];
+    for (let c = 0; c < 3; c++) {
+      const crate = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.44, 0.62), crateMat);
+      crate.position.set(-5.7 + c * 1.05, 0.34, -5.45);
+      crate.rotation.x = 0.14;
+      crate.castShadow = true;
+      this.heroFacadeTier2.add(crate);
+      for (let f = 0; f < 4; f++) {
+        const fruit = new THREE.Mesh(
+          new THREE.SphereGeometry(0.11, 8, 8),
+          new THREE.MeshStandardMaterial({ color: fruitColors[(c + f) % fruitColors.length], roughness: 0.48 }),
+        );
+        fruit.position.set(-5.95 + c * 1.05 + (f % 2) * 0.28, 0.56, -5.5 + Math.floor(f / 2) * 0.22);
+        this.heroFacadeTier2.add(fruit);
+      }
+    }
+    const tier2CanopyTrim = new THREE.Mesh(
+      new THREE.BoxGeometry(14.8, 0.12, 0.18),
+      new THREE.MeshStandardMaterial({ color: 0x7fbfb0, emissive: 0x2d7a69, emissiveIntensity: 0.3, roughness: 0.4 }),
+    );
+    tier2CanopyTrim.position.set(0, 3.22, -4.1);
+    this.heroFacadeTier2.add(tier2CanopyTrim);
+    heroGroup.add(this.heroFacadeTier2);
+
+    // Tier 3 Flagship VIP Facade (Levels 5+ / Grid 24x24): Gold Crest, Lantern Sconces & Topiaries
+    this.heroFacadeTier3.visible = false;
+    const goldTrimMat = new THREE.MeshStandardMaterial({ color: 0xe8b04b, emissive: 0x996515, emissiveIntensity: 0.38, metalness: 0.45, roughness: 0.3 });
+    const crestBase = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 1.15, 0.42, 6), goldTrimMat);
+    crestBase.position.set(0, 5.82, -5.75);
+    this.heroFacadeTier3.add(crestBase);
+    for (const sx of [-7.1, -2.2, 2.2, 7.1]) {
+      const sconce = new THREE.Mesh(
+        new THREE.SphereGeometry(0.22, 10, 10),
+        new THREE.MeshStandardMaterial({ color: 0xffe49c, emissive: 0xffb740, emissiveIntensity: 1.1 }),
+      );
+      sconce.position.set(sx, 3.15, -5.85);
+      this.heroFacadeTier3.add(sconce);
+    }
+    addPottedPlant(this.heroFacadeTier3, -6.9, 0.1, -5.1, 1.45);
+    addPottedPlant(this.heroFacadeTier3, 6.9, 0.1, -5.1, 1.45);
+    heroGroup.add(this.heroFacadeTier3);
+
     // Entrance clickable hotspot trigger at doorway
     const doorTrigger = new THREE.Mesh(
       new THREE.BoxGeometry(4.0, 3.2, 0.6),
@@ -534,25 +594,65 @@ export class StreetBuilder {
     heroGroup.add(this.openSignMesh);
     this.interactables.push(this.openSignMesh);
 
-    // Stylized Outdoor Trash Dumpster beside the Supermarket for empty cardboard boxes!
+    // Stylized Outdoor Wheeled Teal Trash Dumpster (`util_trash_dumpster`) beside the Supermarket!
     const dumpster = new THREE.Group();
     dumpster.position.set(-5.7, 0.12, -4.5);
-    const binBody = new THREE.Mesh(
-      new THREE.BoxGeometry(1.45, 1.05, 1.05),
-      new THREE.MeshStandardMaterial({ color: 0x3b7a62, roughness: 0.6 }),
-    );
-    binBody.position.y = 0.55;
+    const steelTealMat = new THREE.MeshStandardMaterial({ color: 0x2c646d, roughness: 0.48, metalness: 0.16 });
+    const darkLidMat = new THREE.MeshStandardMaterial({ color: 0x1e4a52, roughness: 0.44 });
+    const tireMat = new THREE.MeshStandardMaterial({ color: 0x262d32, roughness: 0.72 });
+
+    const binBody = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.96, 1.02), steelTealMat);
+    binBody.position.y = 0.6;
     binBody.castShadow = true;
     binBody.receiveShadow = true;
-    const binLid = new THREE.Mesh(
-      new THREE.BoxGeometry(1.52, 0.14, 1.12),
-      new THREE.MeshStandardMaterial({ color: 0x253237, roughness: 0.5 }),
-    );
-    binLid.position.set(0, 1.12, -0.06);
-    binLid.rotation.x = -0.18;
-    const binTag = makeLabelSprite("🗑️ صندوق الكراتين", "#244c3c", "#FFF6DF", 2.0);
-    binTag.position.set(0, 1.85, 0);
-    dumpster.add(binBody, binLid, binTag);
+    dumpster.add(binBody);
+
+    // 4 exterior side ribs + side handles
+    for (const rx of [-0.46, -0.15, 0.16, 0.47]) {
+      const rib = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.72, 1.07), darkLidMat);
+      rib.position.set(rx, 0.58, 0);
+      dumpster.add(rib);
+    }
+    for (const sx of [-0.74, 0.74]) {
+      const handle = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.12, 0.36), darkLidMat);
+      handle.position.set(sx, 0.78, 0);
+      dumpster.add(handle);
+    }
+    // 4 caster wheels
+    for (const wx of [-0.55, 0.55]) {
+      for (const wz of [-0.36, 0.36]) {
+        const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.08, 12), tireMat);
+        wheel.rotation.z = Math.PI / 2;
+        wheel.position.set(wx, 0.11, wz);
+        dumpster.add(wheel);
+      }
+    }
+    // Trash bags peeking inside when lid opens
+    for (const [bx, bz, c] of [
+      [-0.3, 0.08, 0x22262b],
+      [0.24, -0.05, 0x678f84],
+    ] as const) {
+      const bag = new THREE.Mesh(
+        new THREE.DodecahedronGeometry(0.24, 1),
+        new THREE.MeshStandardMaterial({ color: c, roughness: 0.75 }),
+      );
+      bag.position.set(bx, 1.02, bz);
+      dumpster.add(bag);
+    }
+
+    // Hinged lid pivot so disposing empty cardboard boxes animates opening!
+    this.dumpsterLid = new THREE.Group();
+    this.dumpsterLid.position.set(0, 1.08, -0.48);
+    const binLidMesh = new THREE.Mesh(new THREE.BoxGeometry(1.48, 0.12, 1.08), darkLidMat);
+    binLidMesh.position.set(0, 0.04, 0.48);
+    binLidMesh.castShadow = true;
+    this.dumpsterLid.add(binLidMesh);
+    this.dumpsterLid.rotation.x = -0.22;
+    dumpster.add(this.dumpsterLid);
+
+    const binTag = makeLabelSprite("🗑️ صندوق الكراتين", "#1F4B4F", "#FFF6DF", 2.0);
+    binTag.position.set(0, 1.9, 0);
+    dumpster.add(binTag);
     binBody.userData = {
       action: "dispose_dumpster",
       labelAr: "🗑️ اضغط لرمي الكرتونة الفاضية في الصندوق",
@@ -560,7 +660,46 @@ export class StreetBuilder {
     heroGroup.add(dumpster);
     this.interactables.push(binBody);
 
+    // Exterior Mounted AC Condenser Unit (`util_ac_unit`) on front-right exterior storefront wall
+    this.outdoorAcGroup = new THREE.Group();
+    this.outdoorAcGroup.position.set(5.45, 2.05, -5.68);
+    const acShellMat = new THREE.MeshStandardMaterial({ color: 0xf5efe3, roughness: 0.42 });
+    const acDarkMat = new THREE.MeshStandardMaterial({ color: 0x374147, roughness: 0.55 });
+    const acMetalMat = new THREE.MeshStandardMaterial({ color: 0x9aa4a9, roughness: 0.4, metalness: 0.45 });
+    const acBody = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.82, 0.46), acShellMat);
+    acBody.castShadow = true;
+    const fanCutout = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.04, 18), acDarkMat);
+    fanCutout.rotation.x = Math.PI / 2;
+    fanCutout.position.set(-0.2, 0, 0.22);
+    this.outdoorAcFan = new THREE.Group();
+    this.outdoorAcFan.position.set(-0.2, 0, 0.245);
+    for (let b = 0; b < 3; b++) {
+      const blade = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.1, 0.02), acMetalMat);
+      blade.rotation.z = (b * Math.PI) / 3;
+      this.outdoorAcFan.add(blade);
+    }
+    const grilleRing = new THREE.Mesh(new THREE.TorusGeometry(0.29, 0.024, 8, 22), acMetalMat);
+    grilleRing.position.set(-0.2, 0, 0.25);
+    for (const bx of [-0.42, 0.42]) {
+      const bracket = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.14, 0.52), acMetalMat);
+      bracket.position.set(bx, -0.44, -0.02);
+      this.outdoorAcGroup.add(bracket);
+    }
+    const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.55, 8), acMetalMat);
+    pipe.position.set(0.64, -0.15, -0.05);
+    this.outdoorAcGroup.add(acBody, fanCutout, this.outdoorAcFan, grilleRing, pipe);
+    this.outdoorAcGroup.visible = false;
+    heroGroup.add(this.outdoorAcGroup);
+
     this.root.add(heroGroup);
+  }
+
+  public setAcUnitInstalled(installed: boolean) {
+    if (this.outdoorAcGroup) this.outdoorAcGroup.visible = installed;
+  }
+
+  public animateDumpsterDispose() {
+    this.dumpsterLidTimer = 1.1;
   }
 
   public setInteriorTopDownView(active: boolean) {
@@ -568,6 +707,43 @@ export class StreetBuilder {
     if (this.heroSignMesh) {
       this.heroSignMesh.visible = !active;
     }
+    if (active) {
+      this.heroFacadeTier3.visible = false;
+    } else {
+      this.lastFacadeSig = "";
+    }
+  }
+
+  public syncHeroFacade(opts: {
+    shopName?: string;
+    shopLevel?: number;
+    gridTier?: number;
+    rating?: number;
+    acUnitInstalled?: boolean;
+  }) {
+    const shopName = (opts.shopName || "سوبر ماركت الصحاب").trim();
+    const lvl = Math.max(1, opts.shopLevel ?? 1);
+    const tier = Math.max(1, opts.gridTier ?? 1);
+    const stars = (opts.rating ?? 4.2).toFixed(1);
+    const ac = Boolean(opts.acUnitInstalled) || lvl >= 3;
+    const sig = `${shopName}|${lvl}|${tier}|${stars}|${ac}`;
+    if (sig === this.lastFacadeSig) return;
+    this.lastFacadeSig = sig;
+
+    if (this.heroSignMesh) {
+      const sub = `⭐ ${stars} · مستوى ${lvl}${tier >= 3 ? " · VIP 👑" : tier >= 2 ? " · فرع موسّع" : ""}`;
+      const bg = tier >= 3 ? "#5e3d0a" : lvl >= 3 || tier >= 2 ? "#14484d" : "#1F4B4F";
+      const fg = tier >= 3 ? "#FFE9A8" : "#FFF6DF";
+      const tex = makeSignTexture(`🛒 ${shopName}`, sub, bg, fg);
+      const mat = this.heroSignMesh.material as THREE.MeshStandardMaterial;
+      mat.map = tex;
+      mat.emissiveMap = tex;
+      mat.needsUpdate = true;
+    }
+
+    this.heroFacadeTier2.visible = lvl >= 3 || tier >= 2;
+    this.heroFacadeTier3.visible = (lvl >= 5 || tier >= 3) && this.heroUpperStories.visible;
+    this.setAcUnitInstalled(ac);
   }
 
   public setShopOpenSign(isOpen: boolean) {
@@ -1111,10 +1287,11 @@ export class StreetBuilder {
       minBound: number;
       maxBound: number;
     }> = [
-      { kind: "sedan_teal", axis: "x", lane: 2.1, start: -31, dir: 1, speed: 7.2, minBound: -39, maxBound: 39 },
-      { kind: "van_tan", axis: "x", lane: 28.1, start: 28, dir: 1, speed: 5.9, minBound: -39, maxBound: 39 },
-      { kind: "scooter_red", axis: "z", lane: -19.1, start: -14, dir: 1, speed: 8.6, minBound: -21, maxBound: 47 },
-      { kind: "car_pink", axis: "z", lane: 19.1, start: 38, dir: -1, speed: 7.4, minBound: -21, maxBound: 47 },
+      // Right-hand aligned avenues so street traffic flows seamlessly without head-on deadlocks
+      { kind: "sedan_teal", axis: "x", lane: 2.35, start: -34, dir: 1, speed: 7.4, minBound: -39, maxBound: 39 },
+      { kind: "van_tan", axis: "x", lane: 28.35, start: 29, dir: 1, speed: 6.2, minBound: -39, maxBound: 39 },
+      { kind: "scooter_red", axis: "z", lane: -19.35, start: -17, dir: 1, speed: 8.6, minBound: -21, maxBound: 47 },
+      { kind: "car_pink", axis: "z", lane: 19.35, start: 38, dir: -1, speed: 7.5, minBound: -21, maxBound: 47 },
     ];
 
     for (const v of lineVehicles) {
@@ -1155,40 +1332,64 @@ export class StreetBuilder {
   }
 
   public update(dt: number, elapsed: number, playerPos?: THREE.Vector3) {
+    const safeDt = Math.max(0.001, Math.min(0.05, dt || 0.016));
     for (let i = 0; i < this.cars.length; i++) {
       const car = this.cars[i];
       const pos = car.obj.position;
       const fwdX = Math.sin(car.yaw);
       const fwdZ = Math.cos(car.yaw);
 
-      // Check forward clearance against other vehicles & walking player
+      if ((car.bypassTime ?? 0) > 0) {
+        car.bypassTime = Math.max(0, (car.bypassTime ?? 0) - safeDt);
+      }
+
+      // Check forward clearance ONLY for same-heading vehicles ahead (never head-on/cross deadlocks!)
       let blocked = false;
-      for (let j = 0; j < this.cars.length; j++) {
-        if (i === j) continue;
-        const other = this.cars[j].obj.position;
-        const dx = other.x - pos.x;
-        const dz = other.z - pos.z;
-        const distSq = dx * dx + dz * dz;
-        if (distSq < 46 && distSq > 0.01) {
-          const dist = Math.sqrt(distSq);
-          const forwardDot = (dx * fwdX + dz * fwdZ) / dist;
-          if (forwardDot > 0.72 && dist < 6.8) {
-            blocked = true;
-            break;
+      if ((car.bypassTime ?? 0) <= 0) {
+        for (let j = 0; j < this.cars.length; j++) {
+          if (i === j) continue;
+          const otherCar = this.cars[j];
+          const other = otherCar.obj.position;
+          const dx = other.x - pos.x;
+          const dz = other.z - pos.z;
+          const distSq = dx * dx + dz * dz;
+          if (distSq < 34 && distSq > 0.01) {
+            const dist = Math.sqrt(distSq);
+            const forwardDot = (dx * fwdX + dz * fwdZ) / dist;
+            const otherFwdX = Math.sin(otherCar.yaw);
+            const otherFwdZ = Math.cos(otherCar.yaw);
+            const headingDot = fwdX * otherFwdX + fwdZ * otherFwdZ;
+            // Only brake for cars ahead moving in a compatible direction or very close in front
+            if (forwardDot > 0.78 && ((headingDot > 0.4 && dist < 5.4) || dist < 3.1)) {
+              blocked = true;
+              break;
+            }
+          }
+        }
+        if (!blocked && playerPos) {
+          const dx = playerPos.x - pos.x;
+          const dz = playerPos.z - pos.z;
+          const distSq = dx * dx + dz * dz;
+          if (distSq < 18 && distSq > 0.01) {
+            const dist = Math.sqrt(distSq);
+            const forwardDot = (dx * fwdX + dz * fwdZ) / dist;
+            if (forwardDot > 0.8 && dist < 4.0) {
+              blocked = true;
+            }
           }
         }
       }
-      if (!blocked && playerPos) {
-        const dx = playerPos.x - pos.x;
-        const dz = playerPos.z - pos.z;
-        const distSq = dx * dx + dz * dz;
-        if (distSq < 30 && distSq > 0.01) {
-          const dist = Math.sqrt(distSq);
-          const forwardDot = (dx * fwdX + dz * fwdZ) / dist;
-          if (forwardDot > 0.75 && dist < 5.2) {
-            blocked = true;
-          }
+
+      // Deadlock breaker: if stopped > 1.3s at an intersection, smoothly creep through
+      if (blocked && car.curSpeed < 0.8) {
+        car.blockedTime = (car.blockedTime ?? 0) + safeDt;
+        if (car.blockedTime > 1.35) {
+          car.blockedTime = 0;
+          car.bypassTime = 1.75;
+          blocked = false;
         }
+      } else {
+        car.blockedTime = 0;
       }
 
       let turnRate = 0;
@@ -1205,32 +1406,32 @@ export class StreetBuilder {
         let diff = desiredYaw - car.yaw;
         while (diff > Math.PI) diff -= Math.PI * 2;
         while (diff < -Math.PI) diff += Math.PI * 2;
-        const step = Math.min(1, dt * 5.2) * diff;
+        const step = Math.min(1, safeDt * 5.6) * diff;
         car.yaw += step;
         turnRate = THREE.MathUtils.clamp(diff, -1, 1);
       }
 
       // Smooth braking / corner slow-down / acceleration
-      const cornerFactor = Math.abs(turnRate) > 0.25 ? 0.62 : 1.0;
+      const cornerFactor = Math.abs(turnRate) > 0.25 ? 0.65 : 1.0;
       const targetSpeed = blocked ? 0 : car.cruiseSpeed * cornerFactor;
       const prevSpeed = car.curSpeed;
       car.curSpeed = THREE.MathUtils.lerp(
         car.curSpeed,
         targetSpeed,
-        1 - Math.exp(-dt * (blocked ? 7.5 : 3.2)),
+        1 - Math.exp(-safeDt * (blocked ? 7.5 : 3.6)),
       );
       const isBraking = blocked || car.curSpeed < prevSpeed - 0.02;
 
       // Advance position along actual heading
       if (car.mode === "loop") {
-        pos.x += Math.sin(car.yaw) * car.curSpeed * dt;
-        pos.z += Math.cos(car.yaw) * car.curSpeed * dt;
+        pos.x += Math.sin(car.yaw) * car.curSpeed * safeDt;
+        pos.z += Math.cos(car.yaw) * car.curSpeed * safeDt;
       } else if (car.axis === "x") {
-        pos.x += (car.dir ?? 1) * car.curSpeed * dt;
+        pos.x += (car.dir ?? 1) * car.curSpeed * safeDt;
         if (pos.x > (car.maxBound ?? 39)) pos.x = car.minBound ?? -39;
         if (pos.x < (car.minBound ?? -39)) pos.x = car.maxBound ?? 39;
       } else {
-        pos.z += (car.dir ?? 1) * car.curSpeed * dt;
+        pos.z += (car.dir ?? 1) * car.curSpeed * safeDt;
         if (pos.z > (car.maxBound ?? 47)) pos.z = car.minBound ?? -21;
         if (pos.z < (car.minBound ?? -21)) pos.z = car.maxBound ?? 47;
       }
@@ -1238,7 +1439,7 @@ export class StreetBuilder {
       car.obj.rotation.y = car.yaw;
 
       // Spin wheels proportionally to speed
-      const wheelSpin = (car.curSpeed * dt) / Math.max(0.1, car.wheelRadius);
+      const wheelSpin = (car.curSpeed * safeDt) / Math.max(0.1, car.wheelRadius);
       for (const w of car.wheels) {
         w.rotation.x += wheelSpin;
       }
@@ -1246,14 +1447,25 @@ export class StreetBuilder {
       // Realistic suspension pitch, corner roll & subtle engine idle vibration
       const targetRoll = -turnRate * 0.08 * (car.curSpeed / Math.max(1, car.cruiseSpeed));
       const targetPitch = isBraking ? 0.04 : -(car.curSpeed / Math.max(1, car.cruiseSpeed)) * 0.015;
-      car.body.rotation.z = THREE.MathUtils.lerp(car.body.rotation.z, targetRoll, Math.min(1, dt * 8));
-      car.body.rotation.x = THREE.MathUtils.lerp(car.body.rotation.x, targetPitch, Math.min(1, dt * 8));
+      car.body.rotation.z = THREE.MathUtils.lerp(car.body.rotation.z, targetRoll, Math.min(1, safeDt * 8));
+      car.body.rotation.x = THREE.MathUtils.lerp(car.body.rotation.x, targetPitch, Math.min(1, safeDt * 8));
       car.body.position.y = Math.sin(elapsed * 18 + i * 2) * (car.curSpeed > 0.4 ? 0.008 : 0.003);
 
       // Glow brake lights bright red when slowing or stopped!
       const brakeGlow = isBraking ? 1.55 : 0.32;
       for (const bm of car.brakeLights) {
-        bm.emissiveIntensity = THREE.MathUtils.lerp(bm.emissiveIntensity, brakeGlow, Math.min(1, dt * 10));
+        bm.emissiveIntensity = THREE.MathUtils.lerp(bm.emissiveIntensity, brakeGlow, Math.min(1, safeDt * 10));
+      }
+    }
+    if (this.outdoorAcFan && this.outdoorAcGroup?.visible) {
+      this.outdoorAcFan.rotation.z += safeDt * 7.5;
+    }
+    if (this.dumpsterLid) {
+      if (this.dumpsterLidTimer > 0) {
+        this.dumpsterLidTimer = Math.max(0, this.dumpsterLidTimer - safeDt);
+        this.dumpsterLid.rotation.x = THREE.MathUtils.lerp(this.dumpsterLid.rotation.x, -1.05, Math.min(1, safeDt * 12));
+      } else {
+        this.dumpsterLid.rotation.x = THREE.MathUtils.lerp(this.dumpsterLid.rotation.x, -0.22, Math.min(1, safeDt * 8));
       }
     }
     if (this.fountainWater) {

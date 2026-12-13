@@ -2,6 +2,9 @@ node_modules/
 dist/
 .pnpm-store/
 apps/data/
+apps/server/data/
+__pycache__/
+*.pyc
 packages/*/dist/
 apps/*/dist/
 *.log

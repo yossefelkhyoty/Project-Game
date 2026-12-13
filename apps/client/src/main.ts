@@ -4,6 +4,9 @@ import type {
   CustomerOrder,
   CustomerSimSnapshot,
   FurnitureKind,
+  LedgerEntry,
+  LiveTaskRecord,
+  PlacedDecorRecord,
   PlacedFurnitureRecord,
   PlotSnapshot,
   RoleId,
@@ -34,6 +37,7 @@ interface SavedSession {
   inviteCode: string;
   mode: "street" | "shop";
   plotId?: string;
+  projectId?: string;
 }
 
 function saveSession(patch: Partial<SavedSession>) {
@@ -136,6 +140,7 @@ const world = new World3D(container, {
     net.shopRoom?.send("pickup_sidewalk_box", { boxId });
   },
   onDisposeDumpster() {
+    world.animateDumpster();
     net.shopRoom?.send("dispose_empty_box", { method: "dumpster" });
   },
   onInteractFurniture(furnitureId, furnitureKind) {
@@ -156,6 +161,18 @@ const world = new World3D(container, {
   },
   onMoveFurnitureAt(furnitureId: string, gx: number, gz: number, rot: number) {
     net.shopRoom?.send("move_furniture", { furnitureId, gx, gz, rot });
+  },
+  onSellFurniture(furnitureId: string) {
+    net.shopRoom?.send("sell_furniture", { furnitureId });
+  },
+  onPlaceDecorAt(propId: string, x: number, z: number, rot: number) {
+    net.shopRoom?.send("buy_decor_prop", { propId, x, z, rot });
+  },
+  onMoveDecorAt(decorId: string, x: number, z: number, rot: number) {
+    net.shopRoom?.send("move_decor", { decorId, x, z, rot });
+  },
+  onRemoveDecor(decorId: string) {
+    net.shopRoom?.send("remove_decor", { decorId });
   },
   onBuildModeChange(active) {
     ui?.setBuildMode(active);
@@ -266,6 +283,7 @@ function extractShopState() {
       labelAr: String(p.labelAr),
       emoji: String(p.emoji),
       category: String(p.category),
+      department: String(p.department || "essentials"),
       wholesaleCost: Number(p.wholesaleCost),
       marketPrice: Number(p.marketPrice),
       retailPrice: Number(p.retailPrice),
@@ -366,7 +384,14 @@ function extractShopState() {
     });
   });
 
-  const shopPlayers: Array<{ sessionId: string; name: string; x: number; y: number; holdingBox: boolean }> = [];
+  const shopPlayers: Array<{
+    sessionId: string;
+    name: string;
+    x: number;
+    y: number;
+    holdingBox: boolean;
+    selectedSkin: string;
+  }> = [];
   s.players?.forEach((pl: Record<string, unknown>) => {
     const sid = String(pl.sessionId);
     shopPlayers.push({
@@ -375,12 +400,14 @@ function extractShopState() {
       x: Number(pl.x || 0),
       y: Number(pl.z || -7.2),
       holdingBox: Boolean(s.heldBoxes?.get?.(sid)),
+      selectedSkin: String(pl.selectedSkin || pl.role || "manager"),
     });
   });
   if (world.mode === "shop") {
     world.syncRemotePlayers(shopPlayers, room.sessionId, true);
   }
 
+  const m = (s.meta || {}) as Record<string, unknown>;
   const snapshot = {
     groupId: s.groupId,
     groupName: s.groupName,
@@ -402,15 +429,55 @@ function extractShopState() {
     gridTier: s.gridTier,
     gridSize: s.gridSize,
     dayClockMinutes: s.dayClockMinutes,
-    emptyBoxesOnFloor: s.emptyBoxesOnFloor,
-    aiCashierHired: s.aiCashierHired,
-    trendingProductId: s.trendingProductId,
-    floorTheme: s.floorTheme || "terracotta_cream",
-    wallTheme: s.wallTheme || "pastel_cream",
-    ambienceScore: Number(s.ambienceScore || 38),
-    tipsEarned: Number(s.tipsEarned || 0),
-    mistakeCount: Number(s.mistakeCount || 0),
-    decorProps: Array.from((s.decorProps as Iterable<string>) || []),
+    emptyBoxesOnFloor: m.emptyBoxesOnFloor,
+    aiCashierHired: m.aiCashierHired,
+    warehousePorterHired: Boolean(m.warehousePorterHired),
+    antiTheftGatesInstalled: Boolean(m.antiTheftGatesInstalled),
+    acUnitInstalled: Boolean(m.acUnitInstalled),
+    porterStatus: String(m.porterStatus || "idle"),
+    liveTasks: (() => {
+      try {
+        return JSON.parse(String(m.liveTasksJson || "[]")) as LiveTaskRecord[];
+      } catch {
+        return [];
+      }
+    })(),
+    departments: (() => {
+      try {
+        return JSON.parse(String(m.departmentsJson || '{"essentials":1}')) as Record<string, number>;
+      } catch {
+        return { essentials: 1 };
+      }
+    })(),
+    trendingProductId: m.trendingProductId,
+    floorTheme: m.floorTheme || "terracotta_cream",
+    wallTheme: m.wallTheme || "pastel_cream",
+    ambienceScore: Number(m.ambienceScore || 38),
+    tipsEarned: Number(m.tipsEarned || 0),
+    mistakeCount: Number(m.mistakeCount || 0),
+    onboardingClaimed: Boolean(m.onboardingClaimed),
+    ledger: (() => {
+      try {
+        return JSON.parse(String(m.ledgerJson || "[]")) as LedgerEntry[];
+      } catch {
+        return [];
+      }
+    })(),
+    shiftHistory: (() => {
+      try {
+        return JSON.parse(String(m.shiftHistoryJson || "[]")) as ShiftSummary[];
+      } catch {
+        return [];
+      }
+    })(),
+    decorProps: Array.from((m.decorProps as Iterable<string>) || []),
+    placedDecor: (() => {
+      try {
+        return JSON.parse(String(m.placedDecorJson || "[]")) as PlacedDecorRecord[];
+      } catch {
+        return [];
+      }
+    })(),
     shiftNumber: s.shiftNumber,
     shiftActive: s.shiftActive,
     shiftTimeLeft: s.shiftTimeLeft,
@@ -426,6 +493,17 @@ function extractShopState() {
     voteEndsAt: s.voteEndsAt,
   };
 
+  if (net.group && net.group.id === s.groupId) {
+    net.group.cash = Number(s.cash);
+    net.group.debt = Number(s.debt);
+    net.group.reputation = Number(s.reputation);
+    net.group.hype = Number(s.hype);
+    net.group.xp = Number(s.xp);
+    net.group.chapter = Number(s.chapter);
+    net.group.name = String(s.groupName || net.group.name);
+    ui.setGroup(net.group);
+  }
+
   ui.updateShopSnapshot(snapshot, orders, logs, votes, {
     products,
     deliveries,
@@ -437,30 +515,53 @@ function extractShopState() {
   const prices: Record<string, number> = {};
   for (const prod of products) prices[prod.id] = prod.retailPrice;
 
+  const placedDecor = snapshot.placedDecor || [];
   world.syncMarketState({
     stock: Number(s.stock),
     cleanliness: Number(s.cleanliness),
     cameraInstalled: Boolean(s.cameraInstalled),
+    antiTheftGatesInstalled: Boolean(m.antiTheftGatesInstalled),
+    acUnitInstalled: Boolean(m.acUnitInstalled),
     powerOutage: s.activeEventId === "power_outage" && !s.eventResolved,
     orders,
     shopOpen: Boolean(s.shopOpen),
-    emptyBoxesOnFloor: Number(s.emptyBoxesOnFloor || 0),
+    emptyBoxesOnFloor: Number(m.emptyBoxesOnFloor || 0),
     furniture,
     gridSize: Number(s.gridSize || 10),
+    gridTier: Number(s.gridTier || 1),
+    shopLevel: Number(s.level || 1),
+    shopName: String(s.shopName || ""),
+    rating: Number((3.5 + (Number(s.reputation || 50) / 100) * 1.5).toFixed(1)),
     customers: simCustomers,
     sidewalkBoxes,
     playerHoldingBox: Boolean(heldBox),
     prices,
-    floorTheme: String(s.floorTheme || "terracotta_cream"),
-    wallTheme: String(s.wallTheme || "pastel_cream"),
-    decorProps: Array.from((s.decorProps as Iterable<string>) || []),
+    floorTheme: String(m.floorTheme || "terracotta_cream"),
+    wallTheme: String(m.wallTheme || "pastel_cream"),
+    decorProps: Array.from((m.decorProps as Iterable<string>) || []),
+    placedDecor,
+    dayClockMinutes: Number(s.dayClockMinutes || 540),
+    storageBoxesByProduct: products.map((p) => ({ id: p.id, count: p.storageBoxes })),
+    warehousePorterHired: Boolean(m.warehousePorterHired),
+    porterStatus: (String(m.porterStatus || "idle") as "idle" | "carrying" | "returning"),
   });
 }
 
-async function ensureShopRoomConnected(plotId?: string) {
-  if (!net.group) return null;
+async function ensureShopRoomConnected(plotId?: string, projectId?: string) {
+  if (!net.group && !projectId) return null;
   if (net.shopRoom) return net.shopRoom;
-  const shopRoom = await net.connectShop(net.group.id, plotId);
+  const shopRoom = await net.connectShop(net.group?.id || projectId || "grp_demo01", plotId, projectId);
+  shopRoom.onMessage("project_reset", () => {
+    try {
+      localStorage.removeItem("mashro3_onboard_steps");
+      localStorage.removeItem("mashro3_onboard_skip");
+    } catch {
+      // ignore storage errors
+    }
+    ui.resetOnboardingLocal();
+    extractShopState();
+    net.syncPlots();
+  });
   shopRoom.onMessage("toast", (msg: { type: "info" | "success" | "error"; text: string }) => {
     ui.showToast(msg.text, msg.type);
   });
@@ -469,6 +570,17 @@ async function ensureShopRoomConnected(plotId?: string) {
   });
   shopRoom.onMessage("shift_summary", (summary: ShiftSummary) => {
     ui.showShiftSummary(summary);
+  });
+  shopRoom.onMessage("level_up", (info: { level: number; xp: number }) => {
+    world.triggerLevelUpCelebration();
+    ui.showLevelUpBanner(info.level);
+  });
+  shopRoom.onMessage("security_alarm", () => {
+    world.triggerSecurityAlarm();
+    ui.showToast("🚨 إنذار بوابات السكيورتي! اضغط على الحرامي للقبض عليه!", "error");
+  });
+  shopRoom.onMessage("task_claimed", () => {
+    world.triggerTaskClaimedEmote();
   });
   shopRoom.onMessage("post_result", (res: { score: number; hypeGain: number }) => {
     ui.setMarketingFeedback(`🔥 الترند سكور: ${res.score}/100 (+${res.hypeGain} هايب ⚡)`, "");
@@ -512,6 +624,7 @@ async function enterShopFlow(plot: PlotSnapshot) {
 async function connectStreetRoom(opts: {
   playerName: string;
   role: RoleId;
+  groupId?: string;
   inviteCode?: string;
   createGroupName?: string;
 }) {
@@ -632,6 +745,14 @@ ui = new GameUiController({
     world.startFurniturePlacement(kind);
   },
 
+  onStartDecorPlacement(propId) {
+    world.startDecorPlacement(propId);
+  },
+
+  onToggleDecorGridSnap() {
+    world.toggleDecorGridSnap();
+  },
+
   onFocusCheckout(active) {
     world.setCashierView(active);
   },
@@ -650,6 +771,11 @@ ui = new GameUiController({
 
   onCancelPlacement() {
     world.startFurniturePlacement(null, null);
+    world.startDecorPlacement(null, null);
+  },
+
+  onSellHeldFurniture() {
+    world.sellHeldFurniture();
   },
 
   onLogoutToMenu() {
@@ -676,6 +802,49 @@ ui = new GameUiController({
   onSpawnDeliveryBox() {
     world.addDeliveryBox();
   },
+
+  onSkinChange(skin) {
+    net.selectedSkin = skin;
+    world.setPlayerSkin(skin);
+  },
+
+  async onLaunchProject(project) {
+    try {
+      net.activeProject = project;
+      net.role = project.myRole || net.role;
+      world.setPlayerSkin(net.profile?.selectedSkin || net.selectedSkin);
+      world.setPlayerRole(net.role);
+      await connectStreetRoom({
+        playerName: net.profile?.displayName || net.playerName,
+        role: net.role,
+        groupId: project.groupId,
+        inviteCode: project.inviteCode,
+      });
+      await net.leaveShop();
+      await ensureShopRoomConnected(undefined, project.id);
+      ui.setJoined(true);
+      hud.setVisible(true);
+      touch?.setVisible(true);
+      world.setMenuView("none");
+      world.setMode("shop");
+      ui.setMode("shop");
+      saveSession({
+        joined: true,
+        playerName: net.profile?.displayName || net.playerName,
+        role: net.role,
+        inviteCode: project.inviteCode,
+        projectId: project.id,
+        mode: "shop",
+      });
+      setTimeout(() => {
+        extractStreetState();
+        extractShopState();
+      }, 140);
+    } catch (err) {
+      console.error(err);
+      ui.showToast("تعذر فتح غرفة المشروع — تأكد من تشغيل السيرفر!", "error");
+    }
+  },
 });
 
 // Touch layer: created once, invisible until the player enters the world.
@@ -699,16 +868,29 @@ world.attachTouchInput(touch);
 // expands it and the touch action buttons step aside while it is open.
 if (touch.enabled) ui.setPanelCollapsed(true);
 
-// Auto-restore saved session on page reload so players don't restart from the Main Menu!
-const hasInviteUrl = Boolean(new URLSearchParams(window.location.search).get("code"));
-const savedSession = !hasInviteUrl ? loadSession() : null;
-if (savedSession?.joined) {
-  net.playerName = savedSession.playerName || "يوسف";
-  net.role = savedSession.role || "manager";
-  void (async () => {
+// Auto-restore Auth session + saved game session on reload, or route ?join=INVITE_CODE!
+const urlSearch = new URLSearchParams(window.location.search);
+const urlInviteParam = (urlSearch.get("join") || urlSearch.get("code") || "").trim().toUpperCase();
+const savedSession = !urlInviteParam ? loadSession() : null;
+
+void (async () => {
+  const restoredAuth = await net.restoreAuthSession();
+  if (restoredAuth) {
+    world.setPlayerSkin(restoredAuth.profile.selectedSkin);
+  }
+  if (urlInviteParam) {
+    ui.openAuthOrHub(true, urlInviteParam);
+    return;
+  }
+  if (savedSession?.joined) {
+    net.playerName = restoredAuth?.profile.displayName || savedSession.playerName || "يوسف";
+    net.role = savedSession.role || "manager";
+    if (savedSession.projectId && restoredAuth) {
+      net.activeProject = restoredAuth.projects.find((p) => p.id === savedSession.projectId) || null;
+    }
     try {
       await connectStreetRoom({
-        playerName: savedSession.playerName || "يوسف",
+        playerName: net.playerName,
         role: savedSession.role || "manager",
         inviteCode: savedSession.inviteCode || "MASH33",
       });
@@ -722,7 +904,7 @@ if (savedSession?.joined) {
         (savedSession.plotId && cachedPlots[savedSession.plotId]) ||
         Object.values(cachedPlots).find((p) => p.groupId === net.group?.id) ||
         cachedPlots["p_006"];
-      await ensureShopRoomConnected(myPlot?.id);
+      await ensureShopRoomConnected(myPlot?.id, savedSession.projectId);
 
       if (savedSession.mode === "shop") {
         world.setMode("shop");
@@ -735,5 +917,5 @@ if (savedSession?.joined) {
     } catch {
       clearSession();
     }
-  })();
-}
+  }
+})();

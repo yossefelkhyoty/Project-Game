@@ -6,19 +6,27 @@ import {
   MARKETING_POST_PARTS,
   ROLES,
   SABER_QUOTES,
+  SHOP_LEVEL_UNLOCKS,
   SUPPLIERS,
   applyCouponTotal,
   calcNeighborModifier,
   calcSafePurchaseCost,
   getChapterForXp,
+  getShopLevelInfo,
+  normalizeInviteCode,
+  type CharacterSkinId,
+  type ProjectSummary,
 } from "@mashro3/shared";
 import districtJson from "@mashro3/shared/district";
 import type {
   BusinessType,
   CustomerOrder,
   CustomerSimSnapshot,
+  DepartmentId,
   DistrictDefinition,
   FurnitureKind,
+  LedgerEntry,
+  LiveTaskRecord,
   PlacedFurnitureRecord,
   PlotSnapshot,
   RoleId,
@@ -38,9 +46,11 @@ import {
   type ProductStateView,
   type SidewalkBoxView,
 } from "./MarketModals";
+import { characterSpriteUrl, renderCurrencyThumb, spriteUrl } from "../assets/supermarketSprites";
 import { renderMarketOS } from "./MarketOS";
 import { renderCashierUI } from "./CashierUI";
-import { characterSpriteUrl } from "../assets/supermarketSprites";
+import { renderAuthScreen, renderProfileSetupModal } from "./AuthUI";
+import { renderProjectHub } from "./ProjectHubUI";
 
 const district = districtJson as DistrictDefinition;
 
@@ -76,12 +86,17 @@ export interface UiHandlers {
   onMenuViewChange?: (view: "cafe" | "diorama" | "rent" | "none") => void;
   onSpawnDeliveryBox?: () => void;
   onStartPlacement?: (kind: FurnitureKind) => void;
+  onStartDecorPlacement?: (propId: string) => void;
+  onToggleDecorGridSnap?: () => void;
   onFocusCheckout?: (active: boolean) => void;
   onCashierScanEffect?: (scannedMask?: number[]) => void;
   onToggleBuildMode?: () => void;
   onRotatePlacement?: (deltaStep: number) => void;
   onCancelPlacement?: () => void;
+  onSellHeldFurniture?: () => void;
   onLogoutToMenu?: () => void;
+  onLaunchProject?: (project: ProjectSummary) => Promise<void>;
+  onSkinChange?: (skin: CharacterSkinId) => void;
 }
 
 export class GameUiController {
@@ -92,7 +107,19 @@ export class GameUiController {
 
   private joined = false;
   private mode: "street" | "shop" = "street";
-  private lobbyScreen: "main" | "join_friends" | "choose_project" | "choose_roles" | "rent_place" = "main";
+  private lobbyScreen: "main" | "auth" | "hub" | "join_friends" | "choose_project" | "choose_roles" | "rent_place" = "main";
+  private authSkin: CharacterSkinId = net.selectedSkin || "manager";
+  private authEmailMode: "login" | "register" = "login";
+  private authLoading = false;
+  private authError = "";
+  private hubError = "";
+  private hubCreatingSlotIdx: number | null = null;
+  private hubNewShopName = "";
+  private hubConfirmDeleteId: string | null = null;
+  private profileModalOpen = false;
+  private profileDraftName = "";
+  private profileDraftSkin: CharacterSkinId = "manager";
+  private profileModalError = "";
   private lobbyDrawer: "none" | "profile" | "coop" | "settings" = "none";
   private lobbyDioramaPreview = false;
   private lobbyInviteCode = "MASH33";
@@ -100,7 +127,9 @@ export class GameUiController {
   private streetPlayers: StreetPlayerSummary[] = [];
   private selfSessionId = "";
   private selectedRentPlotId = "";
-  private panelCollapsed = false;
+  private panelCollapsed = true;
+  private tasksCollapsed = false;
+  private hudSettingsOpen = false;
   private helpOpen = false;
   private activeTab: RoleId = "manager";
   private selectedPlot: PlotSnapshot | null = null;
@@ -121,7 +150,10 @@ export class GameUiController {
 
   // Supermarket Simulator Interactive Modals
   private marketOsOpen = false;
-  private marketOsTab: "orders" | "pricing" | "furniture" | "decor" = "orders";
+  private levelUnlocksOpen = false;
+  private levelUpBannerLevel: number | null = null;
+  private marketOsTab: "orders" | "pricing" | "furniture" | "decor" | "finance" = "orders";
+  private marketOsDeptFilter: DepartmentId = "essentials";
   private pcCart: Record<string, number> = {};
   private cashierCustomerId: string | null = null;
   private cashierScannedIndices: number[] = [];
@@ -135,14 +167,34 @@ export class GameUiController {
   private cashierCardStr = "";
   private cashierShake = false;
   private buildModeActive = false;
-  private buildPlacementInfo: { active: boolean; kind: FurnitureKind | null; rotDeg: number; valid: boolean } = {
+  private buildPlacementInfo: {
+    active: boolean;
+    kind: FurnitureKind | null;
+    decorPropId?: string | null;
+    gridSnap?: boolean;
+    rotDeg: number;
+    valid: boolean;
+    moving?: boolean;
+  } = {
     active: false,
     kind: null,
+    decorPropId: null,
+    gridSnap: true,
     rotDeg: 0,
     valid: true,
+    moving: false,
   };
   private activeFurnitureId: string | null = null;
   private draftPrices: Record<string, number> = {};
+  private onboardingSkipped = localStorage.getItem("mashro3_onboard_skip") === "1";
+  private onboardingCollapsed = false;
+  private onboardingSteps: Record<string, boolean> = (() => {
+    try {
+      return JSON.parse(localStorage.getItem("mashro3_onboard_steps") || "{}");
+    } catch {
+      return {};
+    }
+  })();
 
   // Render stability guards so live 250ms server ticks never break button clicks or inputs
   private isPointerDown = false;
@@ -180,11 +232,11 @@ export class GameUiController {
     this.hoverEl.className = "hover-prompt";
     this.hoverEl.style.display = "none";
     document.body.appendChild(this.hoverEl);
-    const urlCode = new URLSearchParams(window.location.search).get("code")?.trim().toUpperCase();
-    if (urlCode && urlCode.length >= 4) {
-      this.lobbyInviteCode = urlCode.slice(0, 6);
-      this.lobbyScreen = "join_friends";
-      void this.ensureLobbyConnected();
+    const params = new URLSearchParams(window.location.search);
+    const joinCode = normalizeInviteCode(params.get("join") || params.get("code") || "");
+    if (joinCode && joinCode.length >= 4) {
+      this.lobbyInviteCode = joinCode;
+      this.lobbyScreen = net.profile ? "hub" : "auth";
     }
     window.addEventListener("keydown", (e) => {
       if (document.activeElement?.tagName === "INPUT" || document.activeElement?.tagName === "SELECT") return;
@@ -192,11 +244,13 @@ export class GameUiController {
         const cust = this.simCustomers.find((c) => c.id === this.cashierCustomerId);
         if (e.code === "Space") {
           e.preventDefault();
-          document.getElementById("btn-scan-next")?.click();
+          const scanBtn = document.getElementById("btn-scan-next");
+          if (scanBtn) scanBtn.click();
+          else (document.getElementById("btn-confirm-cash") || document.getElementById("btn-confirm-card"))?.click();
           return;
         }
         if (cust?.paymentMethod === "cash") {
-          if (/^Digit[1-5]$/.test(e.code)) {
+          if (/^Digit[1-6]$/.test(e.code)) {
             e.preventDefault();
             const bill = EGYPTIAN_BILLS[Number(e.code.replace("Digit", "")) - 1];
             if (bill) {
@@ -206,7 +260,7 @@ export class GameUiController {
             }
             return;
           }
-          if (e.code === "Digit6") {
+          if (e.code === "Digit7") {
             e.preventDefault();
             sfx.playCoinClink();
             this.cashierCashStack.push(1);
@@ -413,7 +467,12 @@ export class GameUiController {
 
   public setSelectedPlot(plot: PlotSnapshot | null) {
     this.selectedPlot = plot;
-    if (plot) sfx.playPop();
+    if (plot) {
+      sfx.playPop();
+      if (this.joined && this.mode === "street") {
+        this.panelCollapsed = false;
+      }
+    }
     if (!this.joined && this.lobbyScreen === "rent_place" && plot && plot.businessType === "empty") {
       this.selectedRentPlotId = plot.id;
       this.handlers.onRentFocusPlot?.(plot.id);
@@ -460,23 +519,70 @@ export class GameUiController {
         this.handlers.onFocusCheckout?.(false);
       }
     }
+    this.updateOnboardingProgress();
     this.scheduleStateRender();
+  }
+
+  private updateOnboardingProgress() {
+    let changed = false;
+    const mark = (k: string, cond: boolean) => {
+      if (cond && !this.onboardingSteps[k]) {
+        this.onboardingSteps[k] = true;
+        changed = true;
+      }
+    };
+    const totalShelfUnits = this.furniture.reduce((sum, f) => {
+      if (f.slots && f.slots.length > 0) {
+        return sum + f.slots.reduce((s, slot) => s + slot.count, 0);
+      }
+      return sum + f.countA + f.countB;
+    }, 0);
+    mark("order", this.deliveries.length > 0 || this.sidewalkBoxes.length > 0 || Boolean(this.heldBox) || Number(this.shopState.shiftCosts || 0) > 0);
+    mark("pickup", Boolean(this.heldBox));
+    mark("stock", totalShelfUnits > 22);
+    mark("open", Boolean(this.shopState.shopOpen));
+    mark("checkout", Number(this.shopState.customersServed || 0) > 0);
+    if (changed) {
+      try {
+        localStorage.setItem("mashro3_onboard_steps", JSON.stringify(this.onboardingSteps));
+      } catch {
+        // ignore storage quota errors
+      }
+    }
   }
 
   public setBuildMode(active: boolean) {
     this.buildModeActive = active;
     if (!active) {
-      this.buildPlacementInfo = { active: false, kind: null, rotDeg: 0, valid: true };
+      this.buildPlacementInfo = { active: false, kind: null, rotDeg: 0, valid: true, moving: false };
     }
     this.render();
   }
 
-  public setBuildPlacementInfo(info: { active: boolean; kind: FurnitureKind | null; rotDeg: number; valid: boolean }) {
+  public showLevelUpBanner(level: number) {
+    this.levelUpBannerLevel = level;
+    this.render();
+    window.setTimeout(() => {
+      if (this.levelUpBannerLevel === level) {
+        this.levelUpBannerLevel = null;
+        this.render();
+      }
+    }, 4500);
+  }
+
+  public setBuildPlacementInfo(info: {
+    active: boolean;
+    kind: FurnitureKind | null;
+    rotDeg: number;
+    valid: boolean;
+    moving?: boolean;
+  }) {
     const changed =
       this.buildPlacementInfo.active !== info.active ||
       this.buildPlacementInfo.kind !== info.kind ||
       this.buildPlacementInfo.rotDeg !== info.rotDeg ||
-      this.buildPlacementInfo.valid !== info.valid;
+      this.buildPlacementInfo.valid !== info.valid ||
+      Boolean(this.buildPlacementInfo.moving) !== Boolean(info.moving);
     this.buildPlacementInfo = info;
     if (changed) this.scheduleStateRender();
   }
@@ -491,9 +597,16 @@ export class GameUiController {
     }, 420);
   }
 
-  public openMarketOs(tab?: "orders" | "pricing" | "furniture" | "decor") {
+  public openMarketOs(tab?: "orders" | "pricing" | "furniture" | "decor" | "finance") {
     if (tab) this.marketOsTab = tab;
     this.marketOsOpen = true;
+    this.render();
+  }
+
+  public resetOnboardingLocal() {
+    this.onboardingSkipped = false;
+    this.onboardingSteps = {};
+    this.shiftSummary = null;
     this.render();
   }
 
@@ -558,72 +671,88 @@ export class GameUiController {
     // is expanded, so the two never draw on top of each other on tablets.
     document.body.classList.toggle("hud-panel-open", !this.panelCollapsed);
 
-    const cash = Number(this.mode === "shop" ? this.shopState.cash ?? this.group?.cash ?? 5000 : this.group?.cash ?? 5000);
-    const rep = Number(this.mode === "shop" ? this.shopState.reputation ?? this.group?.reputation ?? 25 : this.group?.reputation ?? 25);
-    const hype = Number(this.mode === "shop" ? this.shopState.hype ?? this.group?.hype ?? 15 : this.group?.hype ?? 15);
-    const xp = Number(this.mode === "shop" ? this.shopState.xp ?? this.group?.xp ?? 0 : this.group?.xp ?? 0);
+    const cash = Number(this.mode === "shop" ? this.shopState.cash ?? this.group?.cash ?? 5000 : this.group?.cash ?? this.shopState.cash ?? 5000);
+    const rep = Number(this.mode === "shop" ? this.shopState.reputation ?? this.group?.reputation ?? 25 : this.group?.reputation ?? this.shopState.reputation ?? 25);
+    const hype = Number(this.mode === "shop" ? this.shopState.hype ?? this.group?.hype ?? 15 : this.group?.hype ?? this.shopState.hype ?? 15);
+    const xp = Number(this.mode === "shop" ? this.shopState.xp ?? this.group?.xp ?? 0 : this.group?.xp ?? this.shopState.xp ?? 0);
     const chapter = getChapterForXp(xp);
+    const lvlInfo = getShopLevelInfo(xp);
+    const shopLevel = this.mode === "shop" ? Math.max(Number(this.shopState.level || 1), lvlInfo.level) : lvlInfo.level;
 
     const myOwnedPlot = Object.values(this.plots).find((p) => p.groupId === this.group?.id);
 
-    const xpPct = Math.min(100, Math.round((xp / Math.max(1, chapter.nextXp)) * 100));
+    const activeRole = ROLES[net.role] || ROLES.manager;
+    const inviteCode = net.activeProject?.inviteCode || this.group?.inviteCode || "MASH33";
+
     const html = `
       <div class="top-hud">
-        <div class="clay-card interactive hud-brand">
-          <img src="/assets/logo-icon.svg" alt="المشروع" />
-          <div style="min-width:0;">
-            <div style="display:flex; align-items:center; gap:6px; flex-wrap:nowrap;">
-              <span style="font-weight:900; font-size:14px; color:var(--teal); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:165px;">
-                ${this.group?.name || "المشروع"}
-              </span>
-              <span class="badge" title="كود دعوة الصحاب (اضغط للنسخ)" id="btn-copy-code" style="cursor:pointer; font-size:10.5px; padding:2px 7px;">
-                🔑 ${this.group?.inviteCode || "MASH33"}
-              </span>
-            </div>
-            <div style="display:flex; align-items:center; gap:8px; margin-top:2px;">
-              <span style="font-size:10.5px; color:var(--muted); font-weight:800; white-space:nowrap;">
-                ${ROLES[net.role].emoji} ${ROLES[net.role].titleAr} · ${xp}/${chapter.nextXp} XP
-              </span>
-              <div style="flex:1; max-width:74px; height:5px; background:rgba(31,75,79,0.12); border-radius:99px; overflow:hidden;">
-                <div style="width:${xpPct}%; height:100%; background:linear-gradient(90deg,var(--mint),var(--teal)); border-radius:99px;"></div>
+        <!-- TOP-LEFT ISLAND: Crown Level & XP bar directly above 188px Minimap -->
+        <div class="hud-island-left">
+          <button class="hud-clay-pill" id="btn-level-unlocks" title="${chapter.titleAr} — عرض مميزات ومكافآت المستويات" style="width:210px; justify-content:space-between; padding:5px 10px; cursor:pointer; border-color:#E8B04B;">
+            <img src="${spriteUrl("emote_crown")}" alt="Level" style="width:24px; height:24px; object-fit:contain;" />
+            <div style="flex:1; text-align:right; line-height:1.15;">
+              <div style="display:flex; justify-content:space-between; font-weight:900; font-size:11.5px; color:#1F4B4F;">
+                <span>مستوى ${shopLevel}</span>
+                <small style="font-size:9.5px; color:#C4623F;">${lvlInfo.isMax ? "MAX" : `${xp}/${lvlInfo.nextLevelXp}`}</small>
+              </div>
+              <div style="width:100%; height:6px; background:rgba(31,75,79,0.14); border-radius:99px; overflow:hidden; margin-top:2px;">
+                <div style="width:${lvlInfo.progressPct}%; height:100%; background:linear-gradient(90deg, #7FBFB0, #E8B04B); border-radius:99px; transition:width .35s ease;"></div>
               </div>
             </div>
-          </div>
+          </button>
         </div>
 
-        <div class="hud-stats interactive">
-          <div class="hud-wallet-capsule" title="الخزنة · السمعة · الهايب">
-            <div class="stat-pill cash">🪙 ${cash.toLocaleString("en-US")} ج.م</div>
-            <div class="stat-pill rep">⭐ ${rep}</div>
-            <div class="stat-pill hype">⚡ ${hype}</div>
+        <!-- TOP-CENTER ISLAND: Separate Cozy Clay Pills (Cash, Rep, Hype, Open/Close Switch) -->
+        <div class="hud-island-center">
+          <div class="hud-clay-pill" title="الخزنة" style="background:#FFF8E3; border-color:rgba(232,176,75,0.45);">
+            ${renderCurrencyThumb(1, 17)}
+            <b style="color:#6a3d10;">${cash.toLocaleString("en-US")} ج.م</b>
           </div>
-          ${
-            this.mode === "street"
-              ? `<button class="clay-btn btn-primary" id="btn-quick-enter">🛒 ادخل المحل</button>
-                 <button class="clay-btn btn-mustard" id="btn-toggle-iso" title="نظرة عامة للحي (I)">🏙️ الخريطة</button>`
-              : ""
-          }
+          <div class="hud-clay-pill" title="السمعة">
+            <span>⭐</span>
+            <b>${rep}</b>
+          </div>
+          <div class="hud-clay-pill" title="الهايب والحماس">
+            <span>⚡</span>
+            <b style="color:#b53d2a;">${hype}</b>
+          </div>
           ${
             this.mode === "shop"
-              ? `<button class="clay-btn ${this.shopState.shopOpen ? "btn-mint" : "btn-coral"}" id="btn-toggle-open" title="قلب لوحة مفتوح / مغلق">
-                   ${this.shopState.shopOpen ? `🟢 ${formatDayClock(Number(this.shopState.dayClockMinutes || 540))}` : "🔴 مغلق"}
-                 </button>
-                 <button class="clay-btn btn-teal" id="btn-open-pc" title="جهاز الكمبيوتر وطلب البضاعة والديكور">🖥️ MarketOS</button>
-                 <button class="clay-btn btn-mustard" id="btn-open-cashier" title="شاشة الكاشير">🧾 الكاشير</button>
-                 <button class="clay-btn ${this.buildModeActive ? "btn-coral" : "btn-ghost"}" id="btn-toggle-build" title="تحريك وتدوير الأثاث (B)">${this.buildModeActive ? "🏗️ إنهاء التعديل" : "🏗️ تعديل"}</button>
-                 <button class="clay-btn btn-ghost" id="btn-back-street" title="العودة لشارع النصر">🗺️ الشارع</button>`
+              ? `<button class="hud-open-switch ${this.shopState.shopOpen ? "is-open" : "is-closed"}" id="btn-toggle-open" title="تبديل مفتوح / مغلق">
+                   <span class="hud-open-knob">${this.shopState.shopOpen ? "✓" : "✕"}</span>
+                   <span>${this.shopState.shopOpen ? `مفتوح · ${formatDayClock(Number(this.shopState.dayClockMinutes || 540))}` : "مغلق"}</span>
+                 </button>`
               : ""
           }
-          <div class="hud-util-group">
-            <button class="hud-icon-btn" id="btn-toggle-cam" title="تبديل المنظور (V)">📷</button>
-            <button class="hud-icon-btn" id="btn-fps-lock" title="تحكم حر بالماوس (L)">🖱️</button>
-            <button class="hud-icon-btn" id="btn-toggle-panel" title="إخفاء/إظهار القائمة (H)">${this.panelCollapsed ? "📋" : "👁️"}</button>
-            <button class="hud-icon-btn" id="btn-mute" title="الصوت">${sfx.muted ? "🔇" : "🔊"}</button>
-            <button class="hud-icon-btn" id="btn-help" title="مساعدة (F1)">❔</button>
-            <button class="hud-icon-btn" id="btn-logout-menu" title="العودة لقائمة البداية">🚪</button>
-          </div>
+        </div>
+
+        <!-- TOP-RIGHT ISLAND: Shop Name & Invite Capsule + 3 Circular Utility Buttons -->
+        <div class="hud-island-right">
+          <button class="hud-brand interactive" id="btn-copy-invite-url" title="انسخ رابط دعوة صحابك (كود: ${inviteCode})" style="cursor:pointer;">
+            <img src="/assets/logo-icon.svg" alt="المشروع" />
+            <span style="font-weight:900; font-size:12.5px; color:var(--teal); max-width:130px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
+              ${this.group?.name || "المشروع"}
+            </span>
+            <span class="badge" style="font-size:10px; padding:1px 6px;">🔑 ${inviteCode}</span>
+          </button>
+
+          <button class="hud-circle-btn" id="btn-open-hub" title="مشاريعي (تبديل المشروع)">📂</button>
+          <button class="hud-circle-btn" id="btn-hud-settings" title="الإعدادات والكاميرا والصوت">⚙️</button>
+          <button class="hud-circle-btn" id="btn-help" title="المساعدة (F1)">❔</button>
         </div>
       </div>
+
+      ${
+        this.hudSettingsOpen
+          ? `<div class="hud-settings-popover interactive" id="hud-settings-popover">
+               <button class="clay-btn btn-ghost" id="btn-toggle-cam" style="justify-content:flex-start; font-size:12px; padding:6px 10px;">📷 تبديل الكاميرا [V]</button>
+               <button class="clay-btn btn-ghost" id="btn-fps-lock" style="justify-content:flex-start; font-size:12px; padding:6px 10px;">🖱️ تحكم حر بالماوس [L]</button>
+               <button class="clay-btn btn-ghost" id="btn-mute" style="justify-content:flex-start; font-size:12px; padding:6px 10px;">${sfx.muted ? "🔇 الصوت مكتوم (تشغيل)" : "🔊 الصوت شغال (كتم)"}</button>
+               <button class="clay-btn btn-ghost" id="btn-copy-code" style="justify-content:flex-start; font-size:12px; padding:6px 10px;">🔑 نسخ كود (${inviteCode})</button>
+               <button class="clay-btn btn-ghost" id="btn-logout-menu" style="justify-content:flex-start; font-size:12px; padding:6px 10px; color:#b53d2a;">🚪 قائمة البداية</button>
+             </div>`
+          : ""
+      }
 
       ${
         this.buildModeActive && this.mode === "shop"
@@ -639,6 +768,12 @@ export class GameUiController {
                  this.buildPlacementInfo.active
                    ? `<button class="clay-btn btn-mustard" id="btn-build-rot-left" style="padding:5px 10px; font-size:11.5px;">⟲ لف -45° [Q]</button>
                       <button class="clay-btn btn-mustard" id="btn-build-rot-right" style="padding:5px 10px; font-size:11.5px;">⟳ لف +45° [R]</button>
+                      ${
+                        this.buildPlacementInfo.decorPropId
+                          ? `<button class="clay-btn ${this.buildPlacementInfo.gridSnap ? "btn-mint" : "btn-ghost"}" id="btn-build-grid-snap" style="padding:5px 10px; font-size:11.5px;">🧲 شبكة [G]: ${this.buildPlacementInfo.gridSnap ? "مفعل" : "حر"}</button>`
+                          : ""
+                      }
+                      ${this.buildPlacementInfo.moving ? `<button class="clay-btn btn-coral" id="btn-build-sell" style="padding:5px 10px; font-size:11.5px;">${this.buildPlacementInfo.decorPropId ? "🗑️ شيل الديكور" : "🗑️ بيع (+50%)"}</button>` : ""}
                       <button class="clay-btn btn-ghost" id="btn-build-cancel-piece" style="padding:5px 10px; font-size:11.5px;">إلغاء القطعة</button>`
                    : ""
                }
@@ -663,26 +798,81 @@ export class GameUiController {
 
       ${this.mode === "shop" ? this.renderShopBanners() : ""}
 
-      <div class="hud-body" style="${this.panelCollapsed ? "display:none;" : ""}">
-        <div class="clay-card side-panel" id="side-panel">
-          ${this.mode === "street" ? this.renderStreetPanel(myOwnedPlot) : this.renderShopPanel()}
-        </div>
-
-        <div class="right-stack">
-          ${this.mode === "street" ? this.renderStreetRightWidgets() : this.renderShopLogWidget()}
-        </div>
+      <!-- LEFT DOCK: Directly beneath the 188px Minimap -->
+      <div class="left-tasks-dock">
+        ${this.mode === "street" ? this.renderStreetRightWidgets() : this.renderShopLogWidget()}
       </div>
+
+      <!-- RIGHT EDGE COLLAPSIBLE DRAWER (Manager / Role / Plot Controls) -->
+      <div class="right-drawer-wrap">
+        <button class="right-drawer-tab" id="btn-toggle-panel" title="إظهار / إخفاء لوحة الدور (H)">
+          <span>${this.panelCollapsed ? "◀" : "▶"}</span>
+          <span style="font-size:18px;">${activeRole.emoji}</span>
+          <span style="font-size:9.5px; writing-mode:vertical-rl; transform:rotate(180deg);">${activeRole.titleAr}</span>
+        </button>
+        ${
+          this.panelCollapsed
+            ? ""
+            : `<div class="clay-card side-panel" id="side-panel">
+                 ${this.mode === "street" ? this.renderStreetPanel(myOwnedPlot) : this.renderShopPanel()}
+               </div>`
+        }
+      </div>
+
+      <!-- BOTTOM-CENTER FLOATING CLAY ACTION DOCK -->
+      ${
+        this.mode === "shop"
+          ? `<div class="bottom-action-dock">
+               <button class="dock-tile-btn" id="btn-open-pc" title="MarketOS والطلبات والديكور">
+                 <img src="${spriteUrl("util_pc_desk")}" alt="MarketOS" style="width:28px; height:28px; object-fit:contain;" />
+                 <span>MarketOS</span>
+               </button>
+               <button class="dock-tile-btn highlight" id="btn-open-cashier" title="الكاشير">
+                 <img src="${spriteUrl("checkout_front")}" alt="الكاشير" style="width:28px; height:28px; object-fit:contain;" />
+                 <span>الكاشير</span>
+               </button>
+               <button class="dock-tile-btn ${this.buildModeActive ? "active" : ""}" id="btn-toggle-build" title="تحريك وتدوير الأثاث [B]">
+                 <span style="font-size:21px; line-height:1;">🛠️</span>
+                 <span>${this.buildModeActive ? "إنهاء" : "تعديل"}</span>
+               </button>
+               <button class="dock-tile-btn" id="btn-back-street" title="العودة للشارع">
+                 <span style="font-size:21px; line-height:1;">🗺️</span>
+                 <span>الشارع</span>
+               </button>
+             </div>`
+          : `<div class="bottom-action-dock">
+               <button class="dock-tile-btn highlight" id="btn-quick-enter" title="ادخل السوبر ماركت">
+                 <span style="font-size:21px; line-height:1;">🛒</span>
+                 <span>ادخل المحل</span>
+               </button>
+               <button class="dock-tile-btn" id="btn-toggle-iso" title="نظرة عامة للحي [I]">
+                 <span style="font-size:21px; line-height:1;">🏙️</span>
+                 <span>الخريطة</span>
+               </button>
+               <button class="dock-tile-btn" id="btn-open-hub-dock" title="مشاريعي">
+                 <span style="font-size:21px; line-height:1;">📂</span>
+                 <span>مشاريعي</span>
+               </button>
+             </div>`
+      }
 
       ${
         this.marketOsOpen
           ? renderMarketOS({
               tab: this.marketOsTab,
               cash,
+              shopName: String(this.shopState.shopName || "سوبر ماركت الصحاب"),
+              shopLevel: Number(this.shopState.level || 1),
               shopOpen: Boolean(this.shopState.shopOpen),
               gridTier: Number(this.shopState.gridTier || 1),
               gridSize: Number(this.shopState.gridSize || 10),
               cameraInstalled: Boolean(this.shopState.cameraInstalled),
+              antiTheftGatesInstalled: Boolean(this.shopState.antiTheftGatesInstalled),
+              acUnitInstalled: Boolean(this.shopState.acUnitInstalled),
               aiCashierHired: Boolean(this.shopState.aiCashierHired),
+              warehousePorterHired: Boolean(this.shopState.warehousePorterHired),
+              departments: (this.shopState.departments as Record<string, number> | undefined) || { essentials: 1 },
+              activeDeptFilter: this.marketOsDeptFilter,
               floorTheme: String(this.shopState.floorTheme || "terracotta_cream"),
               wallTheme: String(this.shopState.wallTheme || "pastel_cream"),
               decorProps: Array.isArray(this.shopState.decorProps) ? (this.shopState.decorProps as string[]) : [],
@@ -693,6 +883,8 @@ export class GameUiController {
               cart: this.pcCart,
               deliveries: this.deliveries,
               sidewalkBoxes: this.sidewalkBoxes,
+              ledger: (this.shopState.ledger as LedgerEntry[] | undefined) || [],
+              shiftHistory: (this.shopState.shiftHistory as ShiftSummary[] | undefined) || [],
             })
           : ""
       }
@@ -715,9 +907,24 @@ export class GameUiController {
           : ""
       }
       ${
-        this.activeFurnitureId && this.furniture.find((f) => f.id === this.activeFurnitureId)
+        this.activeFurnitureId &&
+        (this.activeFurnitureId === "__backroom__" ||
+          this.furniture.find((f) => f.id === this.activeFurnitureId))
           ? renderShelfInspectModal({
-              furniture: this.furniture.find((f) => f.id === this.activeFurnitureId)!,
+              furniture:
+                this.activeFurnitureId === "__backroom__"
+                  ? {
+                      id: "__backroom__",
+                      kind: "storage_rack",
+                      gx: 0,
+                      gz: 0,
+                      rot: 0,
+                      productA: "",
+                      countA: 0,
+                      productB: "",
+                      countB: 0,
+                    }
+                  : this.furniture.find((f) => f.id === this.activeFurnitureId)!,
               products: this.products,
               heldBox: this.heldBox,
               sidewalkBoxes: this.sidewalkBoxes,
@@ -725,6 +932,15 @@ export class GameUiController {
           : ""
       }
       ${this.shiftSummary ? this.renderShiftSummaryModal(this.shiftSummary) : ""}
+      ${this.levelUnlocksOpen ? this.renderLevelUnlocksModal(shopLevel, xp) : ""}
+      ${
+        this.levelUpBannerLevel
+          ? `<div style="position:fixed; top:76px; left:50%; transform:translateX(-50%); z-index:96; pointer-events:none; background:linear-gradient(135deg,#E8B04B,#C4623F); color:#FFF9EE; border:3px solid #FFF9EE; border-radius:999px; padding:10px 24px; font-weight:900; font-size:15px; box-shadow:0 14px 32px rgba(0,0,0,0.32); display:flex; align-items:center; gap:10px;">
+               <img src="${spriteUrl("emote_crown")}" alt="Crown" style="width:32px; height:32px;" />
+               <span>🎉 مبروك! السوبر ماركت وصل مستوى ${this.levelUpBannerLevel} — تم فتح أقسام ومميزات جديدة!</span>
+             </div>`
+          : ""
+      }
       ${this.helpOpen ? this.renderHelpModal() : ""}
     `;
 
@@ -733,7 +949,346 @@ export class GameUiController {
     }
   }
 
+  private renderAuthLobby() {
+    const html = renderAuthScreen({
+      displayName: net.playerName || "يوسف",
+      selectedSkin: this.authSkin,
+      emailMode: this.authEmailMode,
+      pendingJoinCode: this.lobbyInviteCode !== "MASH33" ? this.lobbyInviteCode : "",
+      loading: this.authLoading,
+      errorMsg: this.authError,
+    });
+    if (!this.setRootHtml(html)) return;
+
+    const readName = () => {
+      const inp = document.getElementById("auth-display-name") as HTMLInputElement | null;
+      if (inp?.value.trim()) net.playerName = inp.value.trim().slice(0, 24);
+    };
+
+    document.getElementById("auth-display-name")?.addEventListener("input", readName);
+
+    document.getElementById("btn-auth-back-menu")?.addEventListener("click", () => {
+      sfx.playPop();
+      this.lobbyScreen = "main";
+      this.renderLobby();
+    });
+
+    this.root.querySelectorAll<HTMLElement>("[data-auth-skin]").forEach((btn) => {
+      btn.onclick = () => {
+        readName();
+        this.authSkin = (btn.dataset.authSkin as CharacterSkinId) || "manager";
+        net.selectedSkin = this.authSkin;
+        sfx.playPop();
+        this.renderLobby();
+      };
+    });
+
+    this.root.querySelectorAll<HTMLElement>("[data-auth-mode]").forEach((btn) => {
+      btn.onclick = () => {
+        readName();
+        this.authEmailMode = btn.dataset.authMode === "register" ? "register" : "login";
+        sfx.playPop();
+        this.renderLobby();
+      };
+    });
+
+    document.getElementById("btn-auth-guest")?.addEventListener("click", async () => {
+      readName();
+      this.authLoading = true;
+      this.authError = "";
+      this.renderLobby();
+      try {
+        await net.loginGuest(net.playerName, this.authSkin);
+        sfx.playSuccess();
+        this.handlers.onSkinChange?.(this.authSkin);
+        this.authLoading = false;
+        this.lobbyScreen = "hub";
+        this.renderLobby();
+      } catch (err) {
+        this.authLoading = false;
+        this.authError = (err as Error).message || "تعذر الدخول السريع";
+        sfx.playAlert();
+        this.renderLobby();
+      }
+    });
+
+    document.getElementById("btn-auth-email-submit")?.addEventListener("click", async () => {
+      readName();
+      const email = (document.getElementById("auth-email") as HTMLInputElement | null)?.value.trim() || "";
+      const password = (document.getElementById("auth-password") as HTMLInputElement | null)?.value || "";
+      this.authLoading = true;
+      this.authError = "";
+      this.renderLobby();
+      try {
+        await net.loginWithEmail({
+          email,
+          password,
+          mode: this.authEmailMode,
+          displayName: net.playerName,
+          selectedSkin: this.authSkin,
+        });
+        sfx.playSuccess();
+        if (net.profile) this.handlers.onSkinChange?.(net.profile.selectedSkin);
+        this.authLoading = false;
+        this.lobbyScreen = "hub";
+        this.renderLobby();
+      } catch (err) {
+        this.authLoading = false;
+        this.authError = (err as Error).message || "فشل تسجيل الدخول";
+        sfx.playAlert();
+        this.renderLobby();
+      }
+    });
+
+    document.getElementById("btn-auth-google")?.addEventListener("click", async () => {
+      readName();
+      const typed = (document.getElementById("auth-email") as HTMLInputElement | null)?.value.trim() || "";
+      const email = typed.includes("@")
+        ? typed
+        : `${(net.playerName || "player").toLowerCase().replace(/[^a-z0-9]/g, "") || "mashro3"}@gmail.com`;
+      this.authLoading = true;
+      this.authError = "";
+      this.renderLobby();
+      try {
+        await net.loginWithEmail({
+          email,
+          mode: "google",
+          displayName: net.playerName,
+          selectedSkin: this.authSkin,
+        });
+        sfx.playSuccess();
+        if (net.profile) this.handlers.onSkinChange?.(net.profile.selectedSkin);
+        this.authLoading = false;
+        this.lobbyScreen = "hub";
+        this.renderLobby();
+      } catch (err) {
+        this.authLoading = false;
+        this.authError = (err as Error).message || "تعذر الربط مع Google";
+        sfx.playAlert();
+        this.renderLobby();
+      }
+    });
+  }
+
+  private renderProjectHubLobby() {
+    if (!net.profile) {
+      this.lobbyScreen = "auth";
+      this.renderLobby();
+      return;
+    }
+    const profile = net.profile;
+    const hubHtml = renderProjectHub({
+      profile,
+      projects: net.projects,
+      joinCodeDraft: this.lobbyInviteCode === "MASH33" ? "" : this.lobbyInviteCode,
+      selectedRole: net.role,
+      creatingSlotIdx: this.hubCreatingSlotIdx,
+      newShopNameDraft: this.hubNewShopName,
+      confirmDeleteId: this.hubConfirmDeleteId,
+      errorMsg: this.hubError,
+    });
+    const modalHtml = this.profileModalOpen
+      ? renderProfileSetupModal({
+          profile,
+          draftName: this.profileDraftName || profile.displayName,
+          draftSkin: this.profileDraftSkin || profile.selectedSkin,
+          errorMsg: this.profileModalError,
+        })
+      : "";
+    if (!this.setRootHtml(`${hubHtml}${modalHtml}`)) return;
+
+    document.getElementById("hub-join-code")?.addEventListener("input", (e) => {
+      this.lobbyInviteCode = normalizeInviteCode((e.target as HTMLInputElement).value);
+    });
+    document.getElementById("hub-new-shop-name")?.addEventListener("input", (e) => {
+      this.hubNewShopName = (e.target as HTMLInputElement).value;
+    });
+
+    this.root.querySelectorAll<HTMLElement>("[data-hub-role]").forEach((btn) => {
+      btn.onclick = () => {
+        net.role = (btn.dataset.hubRole as RoleId) || "manager";
+        sfx.playPop();
+        this.renderLobby();
+      };
+    });
+
+    document.getElementById("btn-hub-join-code")?.addEventListener("click", async () => {
+      const code = normalizeInviteCode((document.getElementById("hub-join-code") as HTMLInputElement | null)?.value || this.lobbyInviteCode);
+      this.hubError = "";
+      try {
+        const proj = await net.joinProjectByCode(code, net.role);
+        sfx.playSuccess();
+        await this.handlers.onLaunchProject?.(proj);
+      } catch (err) {
+        this.hubError = (err as Error).message || "كود الدعوة غير صحيح";
+        sfx.playAlert();
+        this.renderLobby();
+      }
+    });
+
+    this.root.querySelectorAll<HTMLElement>("[data-continue-project]").forEach((btn) => {
+      btn.onclick = async () => {
+        const pid = btn.dataset.continueProject;
+        const proj = net.projects.find((p) => p.id === pid);
+        if (!proj) return;
+        sfx.playSuccess();
+        await this.handlers.onLaunchProject?.(proj);
+      };
+    });
+
+    this.root.querySelectorAll<HTMLElement>("[data-copy-invite]").forEach((btn) => {
+      btn.onclick = () => {
+        const code = btn.dataset.copyInvite || "";
+        const url = `${window.location.origin}${window.location.pathname}?join=${encodeURIComponent(code)}`;
+        navigator.clipboard?.writeText(url).catch(() => {});
+        sfx.playSuccess();
+        this.showToast(`📋 تم نسخ كود ورابط الدعوة: ${code}`, "success");
+      };
+    });
+
+    this.root.querySelectorAll<HTMLElement>("[data-open-create-slot]").forEach((btn) => {
+      btn.onclick = () => {
+        this.hubCreatingSlotIdx = Number(btn.dataset.openCreateSlot || 0);
+        this.hubNewShopName = "";
+        this.hubError = "";
+        sfx.playPop();
+        this.renderLobby();
+      };
+    });
+
+    document.getElementById("btn-hub-create-cancel")?.addEventListener("click", () => {
+      this.hubCreatingSlotIdx = null;
+      sfx.playPop();
+      this.renderLobby();
+    });
+
+    document.getElementById("btn-hub-create-confirm")?.addEventListener("click", async () => {
+      const raw = (document.getElementById("hub-new-shop-name") as HTMLInputElement | null)?.value.trim() || this.hubNewShopName.trim();
+      const name = raw || `سوبر ماركت ${profile.displayName}`;
+      this.hubError = "";
+      try {
+        const proj = await net.createProject(name, net.role, "supermarket");
+        this.hubCreatingSlotIdx = null;
+        this.hubNewShopName = "";
+        sfx.playSuccess();
+        await this.handlers.onLaunchProject?.(proj);
+      } catch (err) {
+        this.hubError = (err as Error).message || "تعذر إنشاء المشروع";
+        sfx.playAlert();
+        this.renderLobby();
+      }
+    });
+
+    this.root.querySelectorAll<HTMLElement>("[data-ask-delete]").forEach((btn) => {
+      btn.onclick = () => {
+        this.hubConfirmDeleteId = btn.dataset.askDelete || null;
+        sfx.playPop();
+        this.renderLobby();
+      };
+    });
+    document.getElementById("btn-cancel-delete")?.addEventListener("click", () => {
+      this.hubConfirmDeleteId = null;
+      this.renderLobby();
+    });
+    this.root.querySelectorAll<HTMLElement>("[data-confirm-delete]").forEach((btn) => {
+      btn.onclick = async () => {
+        const pid = btn.dataset.confirmDelete;
+        if (!pid) return;
+        try {
+          await net.deleteProject(pid);
+          this.hubConfirmDeleteId = null;
+          sfx.playPop();
+          this.showToast("🗑️ تم حذف المشروع وتفريغ الخانة!", "info");
+          this.renderLobby();
+        } catch (err) {
+          this.hubError = (err as Error).message;
+          this.renderLobby();
+        }
+      };
+    });
+
+    document.getElementById("btn-hub-logout")?.addEventListener("click", () => {
+      sfx.playPop();
+      net.logoutAuth();
+      this.lobbyScreen = "auth";
+      this.renderLobby();
+    });
+
+    document.getElementById("btn-hub-edit-profile")?.addEventListener("click", () => {
+      this.profileModalOpen = true;
+      this.profileDraftName = profile.displayName;
+      this.profileDraftSkin = profile.selectedSkin;
+      this.profileModalError = "";
+      sfx.playPop();
+      this.renderLobby();
+    });
+
+    document.getElementById("btn-profile-modal-close")?.addEventListener("click", () => {
+      this.profileModalOpen = false;
+      this.renderLobby();
+    });
+    document.getElementById("profile-edit-name")?.addEventListener("input", (e) => {
+      this.profileDraftName = (e.target as HTMLInputElement).value;
+    });
+    this.root.querySelectorAll<HTMLElement>("[data-profile-skin]").forEach((btn) => {
+      btn.onclick = () => {
+        this.profileDraftSkin = (btn.dataset.profileSkin as CharacterSkinId) || "manager";
+        sfx.playPop();
+        this.renderLobby();
+      };
+    });
+    document.getElementById("btn-profile-save")?.addEventListener("click", async () => {
+      const nameVal = (document.getElementById("profile-edit-name") as HTMLInputElement | null)?.value.trim() || this.profileDraftName;
+      try {
+        const updated = await net.updateProfile(nameVal || profile.displayName, this.profileDraftSkin);
+        this.handlers.onSkinChange?.(updated.selectedSkin);
+        this.profileModalOpen = false;
+        sfx.playSuccess();
+        this.showToast("✅ تم حفظ الاسم والسكين!", "success");
+        this.renderLobby();
+      } catch (err) {
+        this.profileModalError = (err as Error).message;
+        this.renderLobby();
+      }
+    });
+    document.getElementById("btn-link-guest-submit")?.addEventListener("click", async () => {
+      const email = (document.getElementById("link-guest-email") as HTMLInputElement | null)?.value.trim() || "";
+      const pass = (document.getElementById("link-guest-pass") as HTMLInputElement | null)?.value || "";
+      try {
+        await net.linkGuestAccount(email, pass);
+        sfx.playSuccess();
+        this.showToast("🔒 تم ربط الحساب بنجاح!", "success");
+        this.renderLobby();
+      } catch (err) {
+        this.profileModalError = (err as Error).message;
+        sfx.playAlert();
+        this.renderLobby();
+      }
+    });
+  }
+
+  public openAuthOrHub(preferHub = true, joinCode?: string) {
+    if (joinCode) {
+      const clean = normalizeInviteCode(joinCode);
+      if (clean.length >= 4) this.lobbyInviteCode = clean;
+    }
+    this.joined = false;
+    this.lobbyDioramaPreview = false;
+    this.lobbyScreen = preferHub && net.profile ? "hub" : "auth";
+    this.authError = "";
+    this.hubError = "";
+    this.renderLobby();
+  }
+
   private renderLobby() {
+    if (this.lobbyScreen === "auth") {
+      this.renderAuthLobby();
+      return;
+    }
+    if (this.lobbyScreen === "hub") {
+      this.renderProjectHubLobby();
+      return;
+    }
     if (this.lobbyScreen === "join_friends") {
       this.renderJoinFriendsScreen();
       return;
@@ -899,20 +1454,14 @@ export class GameUiController {
     });
 
     // Main 3 tactile clay buttons
-    document.getElementById("btn-menu-play")?.addEventListener("click", async () => {
+    document.getElementById("btn-menu-play")?.addEventListener("click", () => {
       sfx.playPop();
-      this.lobbyDioramaPreview = false;
-      this.lobbyScreen = "join_friends";
-      this.renderLobby();
-      if (!net.streetRoom) await this.ensureLobbyConnected();
+      this.openAuthOrHub(true);
     });
 
-    document.getElementById("btn-menu-coop")?.addEventListener("click", async () => {
+    document.getElementById("btn-menu-coop")?.addEventListener("click", () => {
       sfx.playPop();
-      this.lobbyDioramaPreview = false;
-      this.lobbyScreen = "join_friends";
-      this.renderLobby();
-      if (!net.streetRoom) await this.ensureLobbyConnected();
+      this.openAuthOrHub(true);
     });
 
     document.getElementById("btn-menu-explore")?.addEventListener("click", () => {
@@ -923,12 +1472,9 @@ export class GameUiController {
     });
 
     // Diorama preview bar actions
-    document.getElementById("btn-diorama-play")?.addEventListener("click", async () => {
+    document.getElementById("btn-diorama-play")?.addEventListener("click", () => {
       sfx.playPop();
-      this.lobbyDioramaPreview = false;
-      this.lobbyScreen = "join_friends";
-      this.renderLobby();
-      if (!net.streetRoom) await this.ensureLobbyConnected();
+      this.openAuthOrHub(true);
     });
     document.getElementById("btn-diorama-back")?.addEventListener("click", () => {
       sfx.playPop();
@@ -1617,18 +2163,18 @@ export class GameUiController {
         </div>
         <div style="display:flex; flex-direction:column; gap:4px;">
           ${activeShops
-            .slice(0, 4)
+            .slice(0, 3)
             .map(
               (s, idx) => `
-              <button class="clay-btn btn-ghost" style="justify-content:space-between; width:100%; padding:5px 8px; font-size:11px; border-radius:11px;" data-focus-plot="${s.id}">
-                <span style="max-width:148px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">#${idx + 1} ${s.isRival ? "😈" : "🏪"} ${s.shopName}</span>
-                <span style="white-space:nowrap;">⭐${s.reputation} ⚡${s.hype}</span>
+              <button class="clay-btn btn-ghost" style="justify-content:space-between; width:100%; padding:4px 6px; font-size:10px; border-radius:10px;" data-focus-plot="${s.id}">
+                <span style="max-width:94px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">#${idx + 1} ${s.isRival ? "😈" : "🏪"} ${s.shopName}</span>
+                <span style="white-space:nowrap; font-size:9.5px;">⭐${s.reputation}</span>
               </button>
             `,
             )
             .join("")}
         </div>
-        <div class="saber-tip" id="saber-box" style="cursor:pointer; margin-top:7px; padding:7px 9px; font-size:11px; border-radius:11px;">
+        <div class="saber-tip" id="saber-box" style="cursor:pointer; margin-top:5px; padding:5px 7px; font-size:10px; border-radius:10px; line-height:1.35;">
           ${SABER_QUOTES[this.saberIdx % SABER_QUOTES.length]}
         </div>
       </div>
@@ -1688,19 +2234,19 @@ export class GameUiController {
     const lost = Number(this.shopState.customersLost || 0);
 
     return `
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; gap:6px;">
         <div>
-          <div style="font-weight:900; font-size:15px; color:var(--teal);">
-            ${this.shopState.shopName || "المحل"} (مستوى ${this.shopState.level || 1})
+          <div style="font-weight:900; font-size:14.5px; color:var(--teal);">
+            ${this.shopState.shopName || "المحل"}
           </div>
-          <div style="font-size:11.5px; color:var(--muted);">
-            📦 مخزون: <b style="color:${stock < 8 ? "#b53d2a" : "inherit"}">${stock}</b> · ✨ جودة: ${quality}% · 🧹 نظافة: ${clean}%
+          <div style="font-size:11px; color:var(--muted); font-weight:800;">
+            📦 <b style="color:${stock < 8 ? "#b53d2a" : "inherit"}">${stock}</b> · ✨ ${quality}% · 🧹 ${clean}%
           </div>
         </div>
         ${
           shiftActive
-            ? `<span class="badge" style="background:var(--coral); color:#fff; font-size:13px;">⏱️ ${timeLeft}ث</span>`
-            : `<button class="clay-btn btn-primary" id="btn-start-shift">▶️ ابدأ الشيفت #${this.shopState.shiftNumber || 1}</button>`
+            ? `<span class="badge" style="background:var(--coral); color:#fff; font-size:12.5px; white-space:nowrap;">⏱️ ${timeLeft}ث</span>`
+            : `<button class="clay-btn btn-primary" style="padding:7px 11px; font-size:12px; white-space:nowrap; flex-shrink:0;" id="btn-start-shift">▶️ ابدأ</button>`
         }
       </div>
 
@@ -1852,22 +2398,21 @@ export class GameUiController {
     const activeDispute = MANAGER_DISPUTES.find((d) => d.id === this.shopState.activeDisputeId);
 
     return `
-      <div style="font-weight:800; font-size:13px; margin-bottom:6px;">🎚️ تسعير المنتجات (×${mult}):</div>
+      <div style="font-weight:800; font-size:12.5px; margin-bottom:4px;">🏷️ الأسعار العامة (×${mult})</div>
       <input type="range" min="0.6" max="1.8" step="0.1" value="${mult}" id="mgr-price-slider" style="width:100%; accent-color:var(--terracotta); margin-bottom:4px;" />
-      <div style="font-size:11.5px; color:${mult > 1.35 ? "#b53d2a" : "var(--muted)"}; margin-bottom:10px;">
-        ${mult > 1.35 ? "⚠️ السعر غالي جدًا! الزباين هتتضايق والسمعة ممكن تنزل." : mult < 0.85 ? "💸 سعر رخيص بيزود الزحمة بس الربح أقل." : "✅ سعر متوازن ومناسب للحي."}
+      <div style="font-size:11px; font-weight:800; color:${mult > 1.35 ? "#b53d2a" : "var(--muted)"}; margin-bottom:10px;">
+        ${mult > 1.35 ? "🔴 غالي" : mult < 0.85 ? "💚 رخيص" : "✅ متوازن"}
       </div>
 
       ${
         activeDispute
-          ? `<div style="background:#fff0eb; border:2px solid var(--coral); border-radius:12px; padding:10px; margin-bottom:10px;">
-               <div style="font-weight:900; font-size:13px; color:#b53d2a;">⚡ ${activeDispute.titleAr}</div>
-               <div style="font-size:12px; margin:4px 0 8px;">${activeDispute.descAr}</div>
-               <div style="display:flex; flex-direction:column; gap:5px;">
+          ? `<div style="background:#fff0eb; border:2px solid var(--coral); border-radius:12px; padding:9px; margin-bottom:9px;">
+               <div style="font-weight:900; font-size:12.5px; color:#b53d2a;">⚡ ${activeDispute.titleAr}</div>
+               <div style="display:flex; flex-direction:column; gap:5px; margin-top:6px;">
                  ${activeDispute.choices
                    .map(
                      (ch, idx) =>
-                       `<button class="clay-btn btn-ghost" style="font-size:11.5px; justify-content:flex-start;" data-dispute-choice="${idx}">${ch.labelAr}</button>`,
+                       `<button class="clay-btn btn-ghost" style="font-size:11px; justify-content:flex-start;" data-dispute-choice="${idx}">${ch.labelAr}</button>`,
                    )
                    .join("")}
                </div>
@@ -1875,23 +2420,151 @@ export class GameUiController {
           : ""
       }
 
-      <div style="font-weight:800; font-size:13px; margin-bottom:6px;">🗳️ اطرح قرار للتصويت مع الصحاب (15ث):</div>
-      <div style="display:flex; flex-direction:column; gap:6px;">
-        <button class="clay-btn btn-teal" data-start-vote="upgrade_shop" data-vote-title="ترقية المحل لمستوى أعلى (900 ج.م)">🏗️ تصويت: ترقية المحل (900 ج.م)</button>
-        <button class="clay-btn btn-coral" data-start-vote="marketing_blitz" data-vote-title="حملة تسويق ضخمة (+40 هايب بـ 350 ج.م)">📣 تصويت: حملة تسويق (350 ج.م)</button>
-        <button class="clay-btn btn-mint" data-start-vote="hire_staff" data-vote-title="تعيين موظف جديد (500 ج.م)">👥 تصويت: تعيين موظف (500 ج.م)</button>
+      <div style="font-weight:800; font-size:12px; margin-bottom:6px;">🗳️ تصويت سريع:</div>
+      <div style="display:flex; flex-direction:column; gap:5px;">
+        <button class="clay-btn btn-teal" style="font-size:12px;" data-start-vote="upgrade_shop" data-vote-title="ترقية المحل (900 ج.م)">🏗️ ترقية المحل (900 ج)</button>
+        <button class="clay-btn btn-coral" style="font-size:12px;" data-start-vote="marketing_blitz" data-vote-title="حملة تسويق (350 ج.م)">📣 حملة تسويق (350 ج)</button>
+        <button class="clay-btn btn-mint" style="font-size:12px;" data-start-vote="hire_staff" data-vote-title="تعيين موظف (500 ج.م)">👥 موظف جديد (500 ج)</button>
+        <button class="clay-btn btn-ghost" style="font-size:11.5px; margin-top:4px; color:#b53d2a; border-color:rgba(181,61,42,0.28);" id="btn-reset-project">🔄 تصفير وبدء مشروع جديد</button>
+      </div>
+    `;
+  }
+
+  private renderOnboardingCard(): string {
+    if (this.onboardingSkipped || Boolean(this.shopState.onboardingClaimed)) return "";
+    const steps = [
+      { key: "order", label: "📦 اطلب بضاعة" },
+      { key: "pickup", label: "🚚 خُد كرتونة" },
+      { key: "stock", label: "🏷️ رُص الرف" },
+      { key: "open", label: "🟢 افتح المحل" },
+      { key: "checkout", label: "🧾 حاسب زبون" },
+    ];
+    const doneCount = steps.filter((s) => this.onboardingSteps[s.key]).length;
+    const allDone = doneCount === steps.length;
+    return `
+      <div class="clay-card" style="padding:6px 8px; background:rgba(251,244,229,0.96); border:2px solid #7FBFB0; border-radius:14px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:4px;">
+          <div style="font-weight:900; font-size:10.5px; color:var(--teal);">🧭 البداية (${doneCount}/${steps.length})</div>
+          <div style="display:flex; gap:3px;">
+            <button class="clay-btn btn-ghost" id="btn-onboard-toggle" style="padding:1px 5px; font-size:9.5px;">${this.onboardingCollapsed ? "+" : "−"}</button>
+            <button class="clay-btn btn-ghost" id="btn-onboard-skip" style="padding:1px 5px; font-size:9.5px;">تخطي</button>
+          </div>
+        </div>
+        ${
+          this.onboardingCollapsed
+            ? ""
+            : `<div style="display:grid; gap:2px; margin-top:4px; font-size:10px; font-weight:800;">
+                 ${steps
+                   .map((s) => {
+                     const ok = Boolean(this.onboardingSteps[s.key]);
+                     return `<div style="display:flex; align-items:center; gap:5px; color:${ok ? "#1F6E5C" : "#4E3A2C"}; text-decoration:${ok ? "line-through" : "none"}; opacity:${ok ? "0.7" : "1"};">
+                               <span>${ok ? "✅" : "⬜"}</span>
+                               <span>${s.label}</span>
+                             </div>`;
+                   })
+                   .join("")}
+               </div>
+               ${
+                 allDone
+                   ? `<button class="clay-btn btn-mint" id="btn-onboard-claim" style="width:100%; margin-top:6px; padding:5px; font-size:11.5px;">🎁 مكافأة +200 ج</button>`
+                   : ""
+               }`
+        }
+      </div>
+    `;
+  }
+
+  private renderLiveTasksCard(): string {
+    const liveTasks = (this.shopState.liveTasks as LiveTaskRecord[] | undefined) || [];
+    if (liveTasks.length === 0) return "";
+    return `
+      <div class="clay-card" style="padding:8px 9px; background:rgba(251,244,229,0.96); border:2.5px solid rgba(178,134,92,0.28); border-radius:18px; width:100%; box-sizing:border-box; overflow:hidden;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+          <span style="font-weight:900; font-size:11.5px; color:#1F4B4F;">🎯 مهام الفريق</span>
+          <button class="clay-btn btn-ghost" id="btn-tasks-toggle" style="width:22px; height:22px; padding:0; border-radius:50%; font-size:12px; flex-shrink:0;">${this.tasksCollapsed ? "+" : "−"}</button>
+        </div>
+        ${
+          this.tasksCollapsed
+            ? ""
+            : `<div style="display:grid; grid-template-columns:minmax(0, 1fr); gap:6px; margin-top:7px;">
+                 ${liveTasks
+                   .map((t) => {
+                     const pct = Math.min(100, Math.round((t.progress / Math.max(1, t.target)) * 100));
+                     return `
+                       <div style="min-width:0; overflow:hidden; background:#FFFDF8; border-radius:12px; padding:6px 7px; border:1.5px solid ${t.completed ? "#2f8a74" : "rgba(178,134,92,0.22)"};">
+                         <div style="display:flex; align-items:flex-start; gap:5px; min-width:0;">
+                           <span style="font-size:13px; line-height:1.2; flex-shrink:0;">${t.emoji}</span>
+                           <span style="flex:1; min-width:0; font-size:10px; font-weight:800; color:#1F4B4F; line-height:1.35; white-space:normal; word-break:break-word;">${t.titleAr}</span>
+                           <b style="color:#C4623F; font-size:9.5px; flex-shrink:0; white-space:nowrap;">${t.progress}/${t.target}</b>
+                         </div>
+                         <div style="display:flex; align-items:center; gap:5px; margin-top:5px; min-width:0;">
+                           <div style="flex:1; min-width:0; height:5px; background:rgba(31,75,79,0.12); border-radius:99px; overflow:hidden;">
+                             <div style="width:${pct}%; height:100%; background:${t.completed ? "#2f8a74" : "linear-gradient(90deg,#7FBFB0,#E8B04B)"}; border-radius:99px;"></div>
+                           </div>
+                           ${
+                             t.completed
+                               ? `<button class="clay-btn btn-coral" style="padding:2px 7px; font-size:9.5px; flex-shrink:0;" data-claim-live-task="${t.id}">🎁 +${t.rewardCash}ج</button>`
+                               : `<span style="font-size:9px; font-weight:900; color:#9c660c; flex-shrink:0; white-space:nowrap;">+${t.rewardCash}ج</span>`
+                           }
+                         </div>
+                       </div>
+                     `;
+                   })
+                   .join("")}
+               </div>`
+        }
+      </div>
+    `;
+  }
+
+  private renderLevelUnlocksModal(shopLevel: number, xp: number): string {
+    const info = getShopLevelInfo(xp);
+    return `
+      <div class="modal-backdrop" id="level-backdrop">
+        <div class="clay-card" style="width:min(940px, 96vw); overflow:visible; background:#F2E4CB; border:3px solid #E8B04B; padding:14px 18px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+            <div style="display:flex; align-items:center; gap:10px;">
+              <img src="${spriteUrl("emote_crown")}" alt="Level Crown" style="width:44px; height:44px;" />
+              <div>
+                <h2 style="margin:0; font-size:18px; font-weight:900; color:#1F4B4F;">👑 مستوى السوبر ماركت: ${shopLevel}</h2>
+                <div style="font-size:12px; color:#5a7577; font-weight:800;">
+                  الخبرة الحالية: <b>${xp} XP</b> ${info.isMax ? "· وصلت لأعلى مستوى 🏆" : `· متبقي <b>${info.nextLevelXp - xp} XP</b> للمستوى التالي`}
+                </div>
+              </div>
+            </div>
+            <button class="clay-btn btn-ghost" id="btn-level-close">إغلاق ✕</button>
+          </div>
+          <div style="display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:9px;">
+            ${SHOP_LEVEL_UNLOCKS.map((lv) => {
+              const unlocked = shopLevel >= lv.level;
+              return `
+                <div class="mos-card" style="padding:10px 12px; background:${unlocked ? "#eefaf6" : "#FFF9EE"}; border:2px solid ${unlocked ? "#7FBFB0" : "rgba(31,75,79,0.14)"}; opacity:${unlocked ? 1 : 0.78};">
+                  <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:5px;">
+                    <b style="font-size:14px; color:#1F4B4F;">${lv.emoji} مستوى ${lv.level}: ${lv.titleAr}</b>
+                    <span class="badge" style="background:${unlocked ? "#dff7eb" : "#f1e4cb"}; color:${unlocked ? "#1d7a4a" : "#7c4324"};">${unlocked ? "✅ مفتوح" : `${lv.xpRequired} XP`}</span>
+                  </div>
+                  <div style="font-size:11.5px; color:#5a7577; font-weight:700; line-height:1.45;">${lv.unlockTextAr}</div>
+                </div>
+              `;
+            }).join("")}
+          </div>
+        </div>
       </div>
     `;
   }
 
   private renderShopLogWidget(): string {
+    const latest = this.logs[0];
     return `
-      <div class="clay-card">
-        <div style="font-weight:900; font-size:13.5px; color:var(--teal); margin-bottom:6px;">📜 أخبار الشيفت المباشرة</div>
-        <div class="log-feed">
-          ${this.logs.length ? this.logs.map((l) => `<div class="log-line">${l}</div>`).join("") : `<div class="log-line">ابدأ الشيفت عشان تشوف حركة الزباين!</div>`}
-        </div>
-      </div>
+      ${this.renderOnboardingCard()}
+      ${this.renderLiveTasksCard()}
+      ${
+        latest
+          ? `<div class="clay-card" style="padding:5px 8px; border-radius:12px; font-size:10px; font-weight:800; color:#1F4B4F; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="${latest}">
+               📜 ${latest}
+             </div>`
+          : ""
+      }
     `;
   }
 
@@ -1945,31 +2618,46 @@ export class GameUiController {
   }
 
   private renderShiftSummaryModal(s: ShiftSummary): string {
-    const netColor = s.netProfit >= 0 ? "#2f7a68" : "#b53d2a";
+    const netColor = s.netProfit >= 0 ? "#1F6E5C" : "#b53d2a";
+    const cogs = s.cogsCost ?? s.stockCost;
+    const totalOps = cogs + s.rentCost + s.wagesCost + (s.electricityBill ?? 0);
     return `
       <div class="modal-backdrop">
-        <div class="clay-card" style="max-width:460px; width:100%;">
-          <h2 style="font-weight:900; color:var(--teal); margin-bottom:8px;">📊 نتيجة الشيفت #${s.shiftNumber}</h2>
-          <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; font-size:13px; margin-bottom:10px;">
-            <div class="log-line">✅ زباين اتخدموا: <b>${s.customersServed}</b></div>
-            <div class="log-line">😠 زباين مشيوا: <b>${s.customersLost}</b></div>
-            <div class="log-line">💵 الإيرادات: <b>${s.revenue} ج.م</b></div>
-            <div class="log-line">🪙 البقشيش: <b>+${s.tipsEarned ?? 0} ج.م</b></div>
-            <div class="log-line">⏱️ متوسط الكاشير: <b>${s.averageCheckoutSeconds ?? 0} ث</b></div>
-            <div class="log-line">✨ الديكور: <b>${s.ambienceScore ?? 40}%</b> (أخطاء: ${s.mistakeCount ?? 0})</div>
-            <div class="log-line">🏠 إيجار + مرتبات: <b>-${s.rentCost + s.wagesCost} ج.م</b></div>
-            <div class="log-line">⭐ السمعة: <b>${s.reputationBefore} ← ${s.reputationAfter}</b></div>
-            <div class="log-line">⚡ الهايب: <b>${s.hypeBefore} ← ${s.hypeAfter}</b></div>
+        <div class="clay-card" style="width:min(620px, 95vw); overflow:visible;">
+          <h2 style="font-weight:900; color:var(--teal); margin-bottom:10px;">📊 تقرير شيفت #${s.shiftNumber}</h2>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; font-size:12.5px; margin-bottom:10px;">
+            <div style="background:#e9f8f2; border:1.5px solid #7FBFB0; border-radius:12px; padding:9px;">
+              <div style="font-weight:900; color:#1F6E5C; margin-bottom:5px;">💚 الإيرادات</div>
+              <div style="display:flex; justify-content:space-between;"><span>المبيعات (${s.customersServed} زبون):</span><b>+${Math.max(0, s.revenue - (s.tipsEarned ?? 0))} ج</b></div>
+              <div style="display:flex; justify-content:space-between;"><span>البقشيش:</span><b>+${s.tipsEarned ?? 0} ج</b></div>
+              <div style="border-top:1px dashed #7FBFB0; margin-top:4px; padding-top:4px; display:flex; justify-content:space-between; font-weight:900;"><span>إجمالي الدخل:</span><span>+${s.revenue} ج</span></div>
+            </div>
+            <div style="background:#fff0eb; border:1.5px solid #F07A5B; border-radius:12px; padding:9px;">
+              <div style="font-weight:900; color:#b53d2a; margin-bottom:5px;">❤️ المصروفات</div>
+              <div style="display:flex; justify-content:space-between;"><span>تكلفة البضاعة:</span><b>-${cogs} ج</b></div>
+              <div style="display:flex; justify-content:space-between;"><span>إيجار وكهرباء:</span><b>-${s.rentCost + (s.electricityBill ?? 0)} ج</b></div>
+              <div style="display:flex; justify-content:space-between;"><span>مرتبات:</span><b>-${s.wagesCost} ج</b></div>
+              <div style="border-top:1px dashed #F07A5B; margin-top:4px; padding-top:4px; display:flex; justify-content:space-between; font-weight:900;"><span>إجمالي الخصم:</span><span>-${totalOps} ج</span></div>
+            </div>
+          </div>
+          ${
+            (s.wholesaleSpent ?? 0) > 0
+              ? `<div class="log-line" style="margin-bottom:8px;">📦 مشتريات بضائع للمخزن هذا الشيفت: <b>${s.wholesaleSpent} ج.م</b></div>`
+              : ""
+          }
+          <div style="display:flex; justify-content:space-between; font-size:12px; margin-bottom:8px; padding:6px 10px; background:#fff; border-radius:10px;">
+            <span>⭐ سمعة: <b>${s.reputationBefore} ← ${s.reputationAfter}</b></span>
+            <span>⚡ هايب: <b>${s.hypeBefore} ← ${s.hypeAfter}</b></span>
+            <span>⏱️ كاشير: <b>${s.averageCheckoutSeconds ?? 0}ث</b></span>
           </div>
           <div style="text-align:center; padding:10px; border-radius:12px; background:#fff; border:2px solid ${netColor}; margin-bottom:10px;">
-            <div style="font-size:12px; color:var(--muted);">صافي الشيفت</div>
-            <div style="font-size:22px; font-weight:900; color:${netColor};">${s.netProfit >= 0 ? "+" : ""}${s.netProfit} ج.م</div>
+            <div style="font-size:12px; color:var(--muted);">صافي ربح الشيفت</div>
+            <div style="font-size:23px; font-weight:900; color:${netColor};">${s.netProfit >= 0 ? "+" : ""}${s.netProfit} ج.م</div>
             <div style="font-size:12px; font-weight:800; color:var(--terracotta);">+${s.xpEarned} XP</div>
           </div>
-          <div class="saber-tip" style="margin-bottom:12px;">${s.sabersNoteAr}</div>
           <div style="display:flex; gap:8px;">
             <button class="clay-btn btn-primary" style="flex:1;" id="btn-summary-close">كمل لعب 🚀</button>
-            <button class="clay-btn btn-teal" style="flex:1;" id="btn-summary-street">اخرج الشارع 🗺️</button>
+            <button class="clay-btn btn-teal" style="flex:1;" id="btn-summary-analytics">📊 كل التحليلات</button>
           </div>
         </div>
       </div>
@@ -1982,6 +2670,27 @@ export class GameUiController {
       sfx.playPop();
       this.render();
     });
+    document.getElementById("btn-level-unlocks")?.addEventListener("click", () => {
+      this.levelUnlocksOpen = !this.levelUnlocksOpen;
+      sfx.playPop();
+      this.render();
+    });
+    document.getElementById("btn-level-close")?.addEventListener("click", () => {
+      this.levelUnlocksOpen = false;
+      this.render();
+    });
+    document.getElementById("level-backdrop")?.addEventListener("click", (ev) => {
+      if (ev.target === ev.currentTarget) {
+        this.levelUnlocksOpen = false;
+        this.render();
+      }
+    });
+    this.root.querySelectorAll<HTMLElement>("[data-claim-live-task]").forEach((btn) => {
+      btn.onclick = () => {
+        sfx.playCash();
+        this.handlers.onSendShopMsg("claim_live_task", { taskId: btn.dataset.claimLiveTask });
+      };
+    });
     document.getElementById("btn-help-close")?.addEventListener("click", () => {
       this.helpOpen = false;
       this.render();
@@ -1993,9 +2702,35 @@ export class GameUiController {
       }
     });
     document.getElementById("btn-copy-code")?.addEventListener("click", () => {
-      const code = this.group?.inviteCode || "MASH33";
+      const code = net.activeProject?.inviteCode || this.group?.inviteCode || "MASH33";
       navigator.clipboard?.writeText(code).catch(() => {});
       this.showToast(`تم نسخ كود الدعوة: ${code}`, "success");
+    });
+    document.getElementById("btn-copy-invite-url")?.addEventListener("click", () => {
+      const code = net.activeProject?.inviteCode || this.group?.inviteCode || "MASH33";
+      const url = `${window.location.origin}${window.location.pathname}?join=${encodeURIComponent(code)}`;
+      navigator.clipboard?.writeText(url).catch(() => {});
+      sfx.playSuccess();
+      this.showToast(`🔗 تم نسخ رابط دعوة صحابك! الكود: ${code}`, "success");
+    });
+    const openHub = async () => {
+      sfx.playPop();
+      await net.leaveShop();
+      await net.fetchProjects().catch(() => []);
+      this.handlers.onMenuViewChange?.("cafe");
+      this.openAuthOrHub(true);
+    };
+    document.getElementById("btn-open-hub")?.addEventListener("click", () => void openHub());
+    document.getElementById("btn-open-hub-dock")?.addEventListener("click", () => void openHub());
+    document.getElementById("btn-hud-settings")?.addEventListener("click", () => {
+      sfx.playPop();
+      this.hudSettingsOpen = !this.hudSettingsOpen;
+      this.render();
+    });
+    document.getElementById("btn-tasks-toggle")?.addEventListener("click", () => {
+      sfx.playPop();
+      this.tasksCollapsed = !this.tasksCollapsed;
+      this.render();
     });
 
     document.getElementById("btn-toggle-cam")?.addEventListener("click", () => {
@@ -2294,10 +3029,37 @@ export class GameUiController {
     });
     this.root.querySelectorAll<HTMLElement>("[data-pc-tab]").forEach((btn) => {
       btn.onclick = () => {
-        this.marketOsTab = btn.dataset.pcTab as "orders" | "pricing" | "furniture" | "decor";
+        this.marketOsTab = btn.dataset.pcTab as "orders" | "pricing" | "furniture" | "decor" | "finance";
         sfx.playPop();
         this.render();
       };
+    });
+    this.root.querySelectorAll<HTMLElement>("[data-dept-filter]").forEach((btn) => {
+      btn.onclick = () => {
+        this.marketOsDeptFilter = btn.dataset.deptFilter as DepartmentId;
+        sfx.playPop();
+        this.render();
+      };
+    });
+    this.root.querySelectorAll<HTMLElement>("[data-unlock-dept]").forEach((btn) => {
+      btn.onclick = () => {
+        sfx.playSuccess();
+        this.handlers.onSendShopMsg("unlock_department", { departmentId: btn.dataset.unlockDept });
+      };
+    });
+    this.root.querySelectorAll<HTMLElement>("[data-upgrade-dept]").forEach((btn) => {
+      btn.onclick = () => {
+        sfx.playSuccess();
+        this.handlers.onSendShopMsg("upgrade_department", { departmentId: btn.dataset.upgradeDept });
+      };
+    });
+    document.getElementById("btn-reset-project")?.addEventListener("click", () => {
+      sfx.playPop();
+      this.handlers.onSendShopMsg("reset_project");
+    });
+    document.getElementById("btn-summary-analytics")?.addEventListener("click", () => {
+      this.shiftSummary = null;
+      this.openMarketOs("finance");
     });
     this.root.querySelectorAll<HTMLElement>("[data-buy-floor]").forEach((btn) => {
       btn.onclick = () => {
@@ -2316,6 +3078,23 @@ export class GameUiController {
         sfx.playSuccess();
         this.handlers.onSendShopMsg("buy_decor_prop", { propId: btn.dataset.buyDecor });
       };
+    });
+    this.root.querySelectorAll<HTMLElement>("[data-buy-place-decor]").forEach((btn) => {
+      btn.onclick = () => {
+        const pid = btn.dataset.buyPlaceDecor;
+        if (!pid) return;
+        sfx.playPop();
+        this.marketOsOpen = false;
+        this.handlers.onStartDecorPlacement?.(pid);
+        this.render();
+      };
+    });
+    document.getElementById("btn-save-shop-name")?.addEventListener("click", () => {
+      const inp = document.getElementById("input-shop-sign-name") as HTMLInputElement | null;
+      const val = (inp?.value || "").trim();
+      if (!val) return;
+      sfx.playSuccess();
+      this.handlers.onSendShopMsg("rename_shop", { shopName: val });
     });
     this.root.querySelectorAll<HTMLElement>("[data-cart-delta]").forEach((btn) => {
       btn.onclick = () => {
@@ -2647,6 +3426,13 @@ export class GameUiController {
     document.getElementById("btn-build-rot-right")?.addEventListener("click", () => {
       this.handlers.onRotatePlacement?.(0.5);
     });
+    document.getElementById("btn-build-grid-snap")?.addEventListener("click", () => {
+      this.handlers.onToggleDecorGridSnap?.();
+    });
+    document.getElementById("btn-build-sell")?.addEventListener("click", () => {
+      sfx.playPop();
+      this.handlers.onSellHeldFurniture?.();
+    });
     document.getElementById("btn-build-cancel-piece")?.addEventListener("click", () => {
       sfx.playPop();
       this.handlers.onCancelPlacement?.();
@@ -2654,6 +3440,25 @@ export class GameUiController {
     document.getElementById("btn-build-exit")?.addEventListener("click", () => {
       sfx.playPop();
       this.handlers.onToggleBuildMode?.();
+    });
+    document.getElementById("btn-onboard-toggle")?.addEventListener("click", () => {
+      sfx.playPop();
+      this.onboardingCollapsed = !this.onboardingCollapsed;
+      this.render();
+    });
+    document.getElementById("btn-onboard-skip")?.addEventListener("click", () => {
+      sfx.playPop();
+      this.onboardingSkipped = true;
+      try {
+        localStorage.setItem("mashro3_onboard_skip", "1");
+      } catch {
+        // ignore storage quota errors
+      }
+      this.render();
+    });
+    document.getElementById("btn-onboard-claim")?.addEventListener("click", () => {
+      sfx.playSuccess();
+      this.handlers.onSendShopMsg("claim_onboarding_bonus");
     });
 
     this.root.querySelectorAll<HTMLElement>("[data-quick-pickup]").forEach((btn) => {

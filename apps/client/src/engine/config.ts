@@ -41,11 +41,11 @@ export interface MovementTuning {
 }
 
 const SHARED_MOVEMENT: Omit<MovementTuning, "walkSpeed" | "jogSpeed" | "sprintSpeed"> = {
-  acceleration: 30,
-  braking: 34,
-  turnRate: 13,
-  backpedalFactor: 0.72,
-  radius: 0.36,
+  acceleration: 40,
+  braking: 46,
+  turnRate: 18,
+  backpedalFactor: 0.78,
+  radius: 0.34,
   height: 1.74,
   stepOffset: 0.34,
   slopeLimitDeg: 46,
@@ -56,23 +56,23 @@ const SHARED_MOVEMENT: Omit<MovementTuning, "walkSpeed" | "jogSpeed" | "sprintSp
   slideIterations: 2,
 };
 
-/** Outdoor: roomy streets, a bit faster than indoors. */
+/** Outdoor: roomy streets, responsive and fluid. */
 export const STREET_MOVEMENT: MovementTuning = {
   ...SHARED_MOVEMENT,
-  walkSpeed: 4.2,
-  jogSpeed: 7.2,
-  sprintSpeed: 11.2,
+  walkSpeed: 4.5,
+  jogSpeed: 7.8,
+  sprintSpeed: 12.2,
 };
 
-/** Indoors: tighter aisles, slower and more precise. */
+/** Indoors: crisp, agile maneuvering along shop aisles without sluggishness. */
 export const SHOP_MOVEMENT: MovementTuning = {
   ...SHARED_MOVEMENT,
-  walkSpeed: 3.0,
-  jogSpeed: 4.6,
-  sprintSpeed: 7.1,
-  acceleration: 26,
-  braking: 30,
-  turnRate: 14,
+  walkSpeed: 3.4,
+  jogSpeed: 5.3,
+  sprintSpeed: 8.4,
+  acceleration: 38,
+  braking: 44,
+  turnRate: 19,
 };
 
 export const CAMERA = {
@@ -140,14 +140,13 @@ export const GROUND_Y = {
  * Visual footprint of shop furniture, reused by both the camera spring arm and
  * the player collision boxes so the two can never disagree.
  */
+import { FURNITURE_PHYSICAL_DIMS } from "@mashro3/shared";
+
 export const FURNITURE_BOUNDS: Record<string, { w: number; d: number; h: number }> = {
-  shelf_mint: { w: 1.4, d: 0.8, h: 1.5 },
-  fridge_double: { w: 1.3, d: 0.8, h: 2.0 },
-  counter_coral: { w: 1.5, d: 0.85, h: 1.05 },
-  storage_rack: { w: 1.4, d: 0.8, h: 1.6 },
+  ...FURNITURE_PHYSICAL_DIMS,
 };
 
-export const DEFAULT_FURNITURE_BOUNDS = { w: 1.2, d: 0.8, h: 1.5 };
+export const DEFAULT_FURNITURE_BOUNDS = { w: 1.4, d: 0.85, h: 1.5 };
 
 export function furnitureBounds(kind: FurnitureKind | string): { w: number; d: number; h: number } {
   return FURNITURE_BOUNDS[kind] ?? DEFAULT_FURNITURE_BOUNDS;

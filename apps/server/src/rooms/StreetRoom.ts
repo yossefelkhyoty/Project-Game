@@ -231,11 +231,16 @@ export class StreetRoom extends Room<StreetState> {
       });
     });
 
-    this.onMessage("sync_plots", () => {
+    this.onMessage("sync_plots", (client) => {
       const savedPlots = gameStore.getPlots();
       for (const [id, p] of Object.entries(savedPlots)) {
         const ps = this.state.plots.get(id);
         if (ps) Object.assign(ps, p);
+      }
+      const player = this.state.players.get(client.sessionId);
+      const group = player ? gameStore.getGroup(player.groupId) : undefined;
+      if (group) {
+        client.send("group_sync", group);
       }
     });
 
@@ -277,9 +282,9 @@ export class StreetRoom extends Room<StreetState> {
   }
 
   onJoin(client: Client, options: JoinOptions = {}) {
-    let group = options.inviteCode ? gameStore.getGroupByInvite(options.inviteCode) : undefined;
-    if (!group && options.groupId) {
-      group = gameStore.getGroup(options.groupId);
+    let group = options.groupId ? gameStore.getGroup(options.groupId) : undefined;
+    if (!group && options.inviteCode) {
+      group = gameStore.getGroupByInvite(options.inviteCode);
     }
     if (!group && options.createGroupName) {
       group = gameStore.createGroup(options.createGroupName);

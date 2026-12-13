@@ -1,18 +1,21 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  SHOP_FLOOR_BOUNDS,
   calcWholesaleBoxCost,
   createStarterFurniture,
   evaluatePriceSentiment,
   findGridPath,
   isValidGridPlacement,
   pickCashTendered,
+  snapShopWorldPosition,
   validateCardAmount,
   validateCashChange,
   calcAmbienceScore,
 } from "./supermarket";
+import { pickNonRepetitiveTasks, requiredXP } from "./progression";
 import { calcBagCount, calcCashierTip, calcComboMultiplier, validateExactChange, validatePosCardAmount } from "./cashier";
-import { validateFurniturePlacement } from "./gridValidation";
+import { buildBlockedTilesSet, getFurnitureInteractionAnchor, getWalkableGrid, validateFurniturePlacement } from "./gridValidation";
 
 describe("supermarket simulator shared formulas", () => {
   it("computes wholesale box cost safely and clamps invalid box counts", () => {
@@ -83,5 +86,60 @@ describe("supermarket simulator shared formulas", () => {
     const sealing = validateFurniturePlacement(cramped, 10, 6, 6);
     assert.equal(sealing.valid, false);
     assert.ok(calcAmbienceScore("luxury_marble", "deep_teal", ["potted_plant", "neon_open_sign"], 90) > 65);
+  });
+
+  it("snaps shelves flush against back and side walls with 0 gap and rejects rotated OBB collisions", () => {
+    const starter = createStarterFurniture();
+    // Snap horizontal shelf to back wall near left side
+    const backWallSnap = snapShopWorldPosition(-5.8, -17.7, "shelf_mint", 0, 10);
+    assert.equal(backWallSnap.wallFlush.back, true);
+    assert.ok(Math.abs(backWallSnap.cz - backWallSnap.halfZ - SHOP_FLOOR_BOUNDS.minZ) < 0.01);
+    const backRes = validateFurniturePlacement(starter, 10, backWallSnap.gx, backWallSnap.gz, undefined, "shelf_mint", 0);
+    assert.equal(backRes.valid, true);
+
+    // Snap 90-deg rotated shelf flush against right wall
+    const rightWallSnap = snapShopWorldPosition(6.8, -10.5, "shelf_mint", 1, 10);
+    assert.equal(rightWallSnap.wallFlush.right, true);
+    assert.ok(Math.abs(rightWallSnap.cx + rightWallSnap.halfX - SHOP_FLOOR_BOUNDS.maxX) < 0.01);
+    const rightRes = validateFurniturePlacement(starter, 10, rightWallSnap.gx, rightWallSnap.gz, undefined, "shelf_mint", 1);
+    assert.equal(rightRes.valid, true);
+
+    // Overlapping existing shelf must fail even at slightly offset coordinates
+    const overlapCheck = validateFurniturePlacement(
+      starter,
+      10,
+      starter[1].gx + 0.3,
+      starter[1].gz,
+      undefined,
+      "shelf_mint",
+      0,
+    );
+    assert.equal(overlapCheck.valid, false);
+
+    // Placing inside backroom doorway must fail
+    const doorwaySnap = snapShopWorldPosition(4.1, -17.5, "shelf_mint", 0, 10);
+    const doorwayCheck = validateFurniturePlacement(starter, 10, doorwaySnap.gx, doorwaySnap.gz, undefined, "shelf_mint", 0);
+    assert.equal(doorwayCheck.valid, false);
+  });
+
+  it("enforces exponential XP curve, non-repetitive quests, walkable grid & front anchor tiles", () => {
+    assert.equal(requiredXP(1), 500);
+    assert.equal(requiredXP(2), Math.floor(500 * Math.pow(2, 1.85)));
+    assert.ok(requiredXP(5) > 9000);
+
+    const completed = ["m_buy_shelf", "m_unlock_license"];
+    const nextBatch = pickNonRepetitiveTasks(3, completed, []);
+    assert.equal(nextBatch.length, 3);
+    assert.ok(!nextBatch.some((q) => completed.includes(q.milestoneId || "")));
+
+    const starter = createStarterFurniture();
+    const walkable = getWalkableGrid(starter, 10);
+    assert.equal(walkable.length, 10);
+    // Entrance doorway tile remains walkable
+    assert.equal(walkable[9][5], true);
+    // Interaction anchor for shelf_mint must be unblocked in front
+    const blocked = buildBlockedTilesSet(starter, 10);
+    const anchor = getFurnitureInteractionAnchor(starter[1], 10, blocked);
+    assert.equal(blocked.has(`${anchor.gx},${anchor.gz}`), false);
   });
 });

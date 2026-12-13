@@ -9,13 +9,14 @@ import type {
   CustomerSimSnapshot,
   PlacedFurnitureRecord,
 } from "@mashro3/shared/types";
-import { renderSpriteThumb, shelfSpriteForRatio, spriteUrl } from "../assets/supermarketSprites";
+import { FURNITURE_TO_SPRITE_KEY, renderSpriteThumb, shelfSpriteForRatio, spriteUrl } from "../assets/supermarketSprites";
 
 export interface ProductStateView {
   id: string;
   labelAr: string;
   emoji: string;
   category: string;
+  department?: string;
   wholesaleCost: number;
   marketPrice: number;
   retailPrice: number;
@@ -380,10 +381,10 @@ export function renderShelfInspectModal(opts: {
     const stored = opts.products.filter((p) => p.storageBoxes > 0);
     return `
       <div class="modal-backdrop" id="shelf-backdrop">
-        <div class="clay-card" style="max-width:440px; width:100%;">
+        <div class="clay-card" style="width:min(760px, 96vw); overflow:visible;">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
-            <h3 style="font-weight:900; color:var(--teal);">📦 ستاند المخزن الخلفي</h3>
-            <button class="clay-btn btn-ghost" id="btn-shelf-close">إغلاق ✕</button>
+            <h3 style="font-weight:900; color:var(--teal); margin:0;">📦 غرفة المخزن الخلفي (${stored.length} أصناف)</h3>
+            <button class="clay-btn btn-ghost" id="btn-shelf-close" style="padding:5px 12px;">إغلاق ✕</button>
           </div>
           ${
             opts.heldBox && opts.heldBox.units > 0
@@ -392,16 +393,16 @@ export function renderShelfInspectModal(opts: {
                  </button>`
               : `<div style="font-size:12px; color:var(--muted); margin-bottom:8px;">اسحب كرتونة جاهزة من المخزن عشان ترصّها على الرفوف:</div>`
           }
-          <div style="display:flex; flex-direction:column; gap:6px;">
+          <div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(220px, 1fr)); gap:7px;">
             ${
               stored.length === 0
-                ? `<div class="log-line">المخزن فاضي حاليًا — اطلب بضاعة من MarketOS!</div>`
+                ? `<div class="log-line" style="grid-column:1/-1;">المخزن فاضي حاليًا — اطلب بضاعة من MarketOS!</div>`
                 : stored
                     .map(
                       (p) => `
-                      <div style="display:flex; justify-content:space-between; align-items:center; background:#fff; padding:8px 10px; border-radius:12px;">
-                        <b>${p.emoji} ${p.labelAr} (${p.storageBoxes} كرتونة)</b>
-                        <button class="clay-btn btn-mint" style="padding:5px 10px; font-size:12px;" data-take-rack="${p.id}" ${opts.heldBox ? "disabled" : ""}>حمل كرتونة 📦</button>
+                      <div style="display:flex; justify-content:space-between; align-items:center; background:#fff; padding:6px 10px; border-radius:12px; border:1.5px solid rgba(31,75,79,0.12); gap:6px;">
+                        <b style="font-size:12px;">${p.emoji} ${p.labelAr} (${p.storageBoxes})</b>
+                        <button class="clay-btn btn-mint" style="padding:4px 9px; font-size:11px;" data-take-rack="${p.id}" ${opts.heldBox ? "disabled" : ""}>حمل 📦</button>
                       </div>
                     `,
                     )
@@ -427,7 +428,12 @@ export function renderShelfInspectModal(opts: {
           { productId: "", count: 0, maxCount: 12 },
         ];
   const canStock = Boolean(opts.heldBox && opts.heldBox.units > 0);
-  const compatibleCategory = f.kind === "fridge_double" ? "fridge" : "shelf";
+  const compatibleCategory =
+    f.kind === "fridge_double" || f.kind === "dept_deli_cheese"
+      ? "fridge"
+      : f.kind === "stand_produce" || f.kind === "dept_produce_scale"
+        ? "produce"
+        : "shelf";
   const heldProdDef = opts.heldBox ? opts.products.find((p) => p.id === opts.heldBox!.productId) : undefined;
   const heldCompatible = !heldProdDef || heldProdDef.category === compatibleCategory;
   const storageReady = opts.products.filter((p) => p.category === compatibleCategory && p.storageBoxes > 0);
@@ -442,44 +448,56 @@ export function renderShelfInspectModal(opts: {
   const headerSpriteUrl =
     f.kind === "fridge_double"
       ? spriteUrl(fillRatio <= 0.01 ? "fridge_single_empty" : fillRatio < 0.6 ? "fridge_single_full" : "fridge_double_full")
-      : spriteUrl(shelfSpriteForRatio(fillRatio));
+      : f.kind === "shelf_mint"
+        ? spriteUrl(shelfSpriteForRatio(fillRatio))
+        : spriteUrl(FURNITURE_TO_SPRITE_KEY[f.kind] || "stand_produce");
+  const titleMap: Record<string, string> = {
+    fridge_double: "🧊 الثلاجة",
+    stand_produce: "🥬 ستاند الخضار",
+    shelf_mint: "🗄️ الرف",
+    dept_produce_scale: "⚖️ قسم الفاكهة والميزان",
+    dept_bakery_oven: "🥖 قسم المخبز والفرن البلدي",
+    dept_deli_cheese: "🧀 ركن الأجبان والزيتون (ديلي)",
+    dept_coffee_slushie: "🥤 ركن القهوة والسلاش",
+  };
+  const modalTitle = titleMap[f.kind] || "🗄️ الرف";
 
   return `
     <div class="modal-backdrop" id="shelf-backdrop">
-      <div class="clay-card" style="max-width:650px; width:100%; max-height:90vh; overflow-y:auto; background:#F2E4CB; border:3px solid #7FBFB0;">
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:10px; background:#FFF9EE; padding:10px 14px; border-radius:16px; border:2px solid #C4623F;">
+      <div class="clay-card" style="width:min(1020px, 97vw); overflow:visible; background:#F2E4CB; border:3px solid #7FBFB0; padding:12px 16px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:8px; background:#FFF9EE; padding:8px 12px; border-radius:14px; border:2px solid #C4623F;">
           <div style="display:flex; align-items:center; gap:10px;">
-            <img src="${headerSpriteUrl}" alt="Shelf" style="width:58px; height:58px; object-fit:contain; filter:drop-shadow(0 3px 5px rgba(0,0,0,0.2));" />
+            <img src="${headerSpriteUrl}" alt="Shelf" style="width:44px; height:44px; object-fit:contain; filter:drop-shadow(0 3px 5px rgba(0,0,0,0.2));" />
             <div>
-              <h3 style="font-weight:900; color:#1F4B4F; margin:0;">${f.kind === "fridge_double" ? "🧊 ثلاجة المشروبات المبردة (8 خانات)" : "🗄️ جندولا الرفوف (4 مستويات × خانتين)"}</h3>
-              <div style="font-size:11.5px; color:#5a7577; font-weight:800;">
-                الامتلاء: <b style="color:#C4623F;">${totalCount}/${totalCap}</b> · مسموح هنا: <b>${f.kind === "fridge_double" ? "🥛 الألبان والمشروبات الباردة فقط" : "🍞 السناكس والبقالة والمنظفات فقط"}</b>
+              <h3 style="font-weight:900; color:#1F4B4F; margin:0; font-size:16px;">${modalTitle}</h3>
+              <div style="font-size:11px; color:#5a7577; font-weight:800;">
+                ${totalCount}/${totalCap} · ${f.kind === "fridge_double" ? "ألبان ومشروبات" : f.kind === "stand_produce" ? "خضار وفواكه" : "بقالة وسناكس"}
               </div>
             </div>
           </div>
-          <button class="clay-btn btn-ghost" id="btn-shelf-close">إغلاق ✕</button>
+          <button class="clay-btn btn-ghost" id="btn-shelf-close" style="padding:5px 12px;">✕ إغلاق</button>
         </div>
 
         ${
           canStock
-            ? `<div class="saber-tip" style="margin-bottom:10px; display:flex; align-items:center; gap:8px; ${!heldCompatible ? "border-color:#d63c2f; background:#ffe7e4;" : ""}">
-                 ${renderSpriteThumb(opts.heldBox!.productId, opts.heldBox!.emoji, 34, "product")}
-                 <span>
+            ? `<div class="saber-tip" style="margin-bottom:8px; padding:7px 10px; display:flex; align-items:center; gap:8px; ${!heldCompatible ? "border-color:#d63c2f; background:#ffe7e4;" : ""}">
+                 ${renderSpriteThumb(opts.heldBox!.productId, opts.heldBox!.emoji, 30, "product")}
+                 <span style="font-size:12px;">
                    ${
                      heldCompatible
-                       ? `📦 في إيدك كرتونة <b>${opts.heldBox!.labelAr}</b> (${opts.heldBox!.units} قطعة) — اضغط <b>+1 واحدة</b> لرصها واحدة واحدة!`
+                       ? `📦 في إيدك كرتونة <b>${opts.heldBox!.labelAr}</b> (${opts.heldBox!.units} قطعة) — اضغط <b>+1</b> أو <b>املأ الكل</b> على أي خانة!`
                        : `⚠️ كرتونة <b>${opts.heldBox!.labelAr}</b> ${heldProdDef?.category === "fridge" ? "تحتاج 🧊 ثلاجة مشروبات!" : "تتحط على 🗄️ الرف الجاف!"}`
                    }
                  </span>
                </div>`
             : sidewalkReady.length > 0
-              ? `<div class="saber-tip" style="margin-bottom:10px;">
-                   <div style="font-weight:900; margin-bottom:6px;">📦 كراتين وصلت على الرصيف — التقط واحدة للرص:</div>
-                   <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              ? `<div class="saber-tip" style="margin-bottom:8px; padding:7px 10px;">
+                   <div style="font-weight:900; font-size:11.5px; margin-bottom:4px;">📦 كراتين وصلت على الرصيف — التقط واحدة للرص:</div>
+                   <div style="display:flex; gap:5px; flex-wrap:wrap;">
                      ${sidewalkReady
                        .map(
                          (sb) =>
-                           `<button class="clay-btn btn-mint" style="padding:4px 10px; font-size:11.5px;" data-quick-pickup="${sb.id}">
+                           `<button class="clay-btn btn-mint" style="padding:3px 9px; font-size:11px;" data-quick-pickup="${sb.id}">
                               ${sb.emoji} ${sb.labelAr} (${sb.units}) ✋
                             </button>`,
                        )
@@ -487,16 +505,16 @@ export function renderShelfInspectModal(opts: {
                    </div>
                  </div>`
               : storageReady.length === 0
-                ? `<div class="saber-tip" style="margin-bottom:10px; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
-                     <span>💡 لرص منتجات على الرفوف، اطلب كراتين الأول من MarketOS أو احمل كرتونة!</span>
-                     <button class="clay-btn btn-teal" style="padding:5px 12px; font-size:11.5px;" id="btn-shelf-open-pc">🖥️ اطلب من MarketOS</button>
+                ? `<div class="saber-tip" style="margin-bottom:8px; padding:6px 10px; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+                     <span style="font-size:12px;">💡 لرص منتجات على الرفوف، اطلب كراتين الأول من MarketOS أو احمل كرتونة!</span>
+                     <button class="clay-btn btn-teal" style="padding:4px 11px; font-size:11px;" id="btn-shelf-open-pc">🖥️ اطلب من MarketOS</button>
                    </div>`
-                : `<div class="saber-tip" style="margin-bottom:10px;">
-                     📦 المخزن فيه <b>${storageReady.reduce((s, p) => s + p.storageBoxes, 0)} كرتونة</b> متوافقة — اسحب من المخزن أو رص مباشرة بالأسفل!
+                : `<div class="saber-tip" style="margin-bottom:8px; padding:6px 10px; font-size:12px;">
+                     📦 المخزن فيه <b>${storageReady.reduce((s, p) => s + p.storageBoxes, 0)} كرتونة</b> متوافقة — اضغط للرص الفوري بالأسفل!
                    </div>`
         }
 
-        <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; background:linear-gradient(180deg, #9ad4c6 0%, #7bbcb0 88%, #C4623F 88%); padding:10px; border-radius:18px; border:2px solid #1F4B4F;">
+        <div style="display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:8px; background:linear-gradient(180deg, #9ad4c6 0%, #7bbcb0 88%, #C4623F 88%); padding:9px; border-radius:16px; border:2px solid #1F4B4F;">
           ${slots
             .map((sl, idx) => {
               const prod = sl.productId ? opts.products.find((p) => p.id === sl.productId) : undefined;
@@ -509,49 +527,46 @@ export function renderShelfInspectModal(opts: {
                   ? storageReady.find((sp) => !sl.productId || sl.productId === sp.id || sl.count === 0)
                   : undefined;
 
-              // Visual 12 unit mini-cells showing each stacked product item 1-by-1
-              const unitDots = Array.from({ length: cap }, (_, uIdx) => {
+              const unitBars = Array.from({ length: cap }, (_, uIdx) => {
                 const filled = uIdx < sl.count;
-                return `<span style="width:12px; height:12px; border-radius:4px; background:${filled ? "#1F4B4F" : "rgba(31,75,79,0.12)"}; border:1px solid ${filled ? "#7FBFB0" : "rgba(31,75,79,0.18)"}; display:inline-block;"></span>`;
+                return `<span style="flex:1; height:7px; border-radius:2px; background:${filled ? "#1F4B4F" : "rgba(31,75,79,0.14)"};"></span>`;
               }).join("");
 
               return `
-              <div style="background:#FFF9EE; border-radius:13px; padding:8px 10px; border:2px solid ${canPlaceHere ? "#2f8a74" : "rgba(31,75,79,0.16)"}; display:flex; flex-direction:column; gap:5px;" data-slot-card="${idx}">
-                <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
-                  <div style="display:flex; align-items:center; gap:6px; font-weight:900; font-size:12.5px; color:var(--teal);">
-                    ${prod ? `${renderSpriteThumb(prod.id, prod.emoji, 28, "product")} <span>${prod.labelAr}</span>` : `⬜ دور ${tier} - خانة ${(idx % 2) + 1}`}
+              <div style="background:#FFF9EE; border-radius:12px; padding:7px 8px; border:2px solid ${canPlaceHere ? "#2f8a74" : "rgba(31,75,79,0.16)"}; display:flex; flex-direction:column; gap:5px;" data-slot-card="${idx}">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:4px;">
+                  <div style="display:flex; align-items:center; gap:5px; font-weight:900; font-size:11.5px; color:var(--teal); min-width:0;">
+                    ${prod ? `${renderSpriteThumb(prod.id, prod.emoji, 24, "product")} <span style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${prod.labelAr}</span>` : `⬜ دور ${tier}-${(idx % 2) + 1}`}
                   </div>
-                  <div style="display:flex; align-items:center; gap:4px;">
-                    ${prod ? `<span class="badge">${prod.retailPrice}ج</span>` : ""}
-                    <span class="badge" style="background:#f1e4cb; color:#7c4324;">${sl.count}/${cap}</span>
-                  </div>
+                  <span class="badge" style="background:#f1e4cb; color:#7c4324; font-size:10px; padding:1px 6px;">${sl.count}/${cap}</span>
                 </div>
-                <div style="display:flex; gap:3px; flex-wrap:wrap; background:#f8f1e4; padding:4px 6px; border-radius:8px;">
-                  ${unitDots}
+                <div style="display:flex; gap:2px; align-items:center; background:#f8f1e4; padding:3px 4px; border-radius:6px;">
+                  ${unitBars}
                 </div>
                 ${
                   canStock
                     ? canPlaceHere
-                      ? `<div style="display:flex; gap:4px;">
-                           <button class="clay-btn btn-primary" style="flex:1; font-size:11px; padding:4px 5px;" data-stock-slot="${idx}:1">+1 واحدة</button>
-                           <button class="clay-btn btn-mustard" style="font-size:11px; padding:4px 7px;" data-stock-slot="${idx}:3">+3</button>
-                           <button class="clay-btn btn-mint" style="flex:1; font-size:11px; padding:4px 5px;" data-stock-slot="${idx}:${cap}">املأ الكل</button>
+                      ? `<div style="display:flex; gap:3px;">
+                           <button class="clay-btn btn-primary" style="flex:1; font-size:10.5px; padding:3px 4px;" data-stock-slot="${idx}:1">+1</button>
+                           <button class="clay-btn btn-mustard" style="font-size:10.5px; padding:3px 6px;" data-stock-slot="${idx}:3">+3</button>
+                           <button class="clay-btn btn-mint" style="flex:1; font-size:10.5px; padding:3px 4px;" data-stock-slot="${idx}:${cap}">الكل</button>
                          </div>`
-                      : `<div style="font-size:10.5px; color:#9c3a2a; font-weight:800; text-align:center;">
-                           ${!heldCompatible ? "⛔ نوع الصنف غير مناسب هنا" : sl.count >= cap ? "✅ الخانة ممتلئة" : "⚠️ خانة مخصصة لصنف آخر"}
+                      : `<div style="font-size:10px; color:#9c3a2a; font-weight:800; text-align:center;">
+                           ${!heldCompatible ? "⛔ غير مناسب" : sl.count >= cap ? "✅ ممتلئة" : "⚠️ صنف آخر"}
                          </div>`
                     : quickStorageMatch && sl.count < cap
-                      ? `<div style="display:flex; gap:4px;">
-                           <button class="clay-btn btn-mint" style="flex:1; font-size:11px; padding:4px 6px;" data-quick-stock="${idx}:${quickStorageMatch.id}">📥 +${Math.min(cap - sl.count, quickStorageMatch.boxCapacity)} ${quickStorageMatch.labelAr}</button>
-                           ${prod ? `<button class="clay-btn btn-coral" style="padding:4px 8px; font-size:11px;" data-take-slot="${idx}">-1 ↩️</button>` : ""}
+                      ? `<div style="display:flex; gap:3px;">
+                           <button class="clay-btn btn-mint" style="flex:1; font-size:10.5px; padding:3px 5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" data-quick-stock="${idx}:${quickStorageMatch.id}">📥 +${Math.min(cap - sl.count, quickStorageMatch.boxCapacity)} ${quickStorageMatch.labelAr}</button>
+                           ${prod ? `<button class="clay-btn btn-coral" style="padding:3px 6px; font-size:10.5px;" data-take-slot="${idx}">-1</button>` : ""}
                          </div>`
                       : prod
-                        ? `<div style="display:flex; gap:4px; align-items:center; justify-content:space-between;">
-                             <button class="clay-btn btn-ghost" style="padding:3px 7px; font-size:11px;" data-price-step="${prod.id}:-1">-1ج</button>
-                             <button class="clay-btn btn-coral" style="padding:3px 8px; font-size:11px;" data-take-slot="${idx}">سحب -1 ↩️</button>
-                             <button class="clay-btn btn-mint" style="padding:3px 7px; font-size:11px;" data-price-step="${prod.id}:1">+1ج</button>
+                        ? `<div style="display:flex; gap:3px; align-items:center; justify-content:space-between;">
+                             <button class="clay-btn btn-ghost" style="padding:2px 6px; font-size:10.5px;" data-price-step="${prod.id}:-1">-1ج</button>
+                             <b style="font-size:10.5px; color:#1F4B4F;">${prod.retailPrice}ج</b>
+                             <button class="clay-btn btn-coral" style="padding:2px 6px; font-size:10.5px;" data-take-slot="${idx}">-1 ↩️</button>
+                             <button class="clay-btn btn-mint" style="padding:2px 6px; font-size:10.5px;" data-price-step="${prod.id}:1">+1ج</button>
                            </div>`
-                        : ""
+                        : `<div style="font-size:10px; color:#8ba1a3; text-align:center;">خانة فاضية</div>`
                 }
               </div>
             `;

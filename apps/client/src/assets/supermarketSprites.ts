@@ -47,6 +47,53 @@ export type SupermarketSpriteKey =
   | "item_detergent"
   | "item_tissues"
   | "item_beans"
+  | "item_tomato"
+  | "item_fruits"
+  | "item_galaxy_choc"
+  | "item_dairymilk_choc"
+  | "item_moro_bar"
+  | "item_todo_brownie"
+  | "item_bimbo_biscuit"
+  | "item_chipsy_cheese"
+  | "item_chipsy_chili"
+  | "item_tiger_chips"
+  | "item_lays_classic"
+  | "item_big_chips"
+  | "item_pepsi_can"
+  | "item_cocacola_can"
+  | "item_sevenup_can"
+  | "item_mirinda_orange"
+  | "item_spiro_grape"
+  | "item_ariel_gel"
+  | "item_downy_softener"
+  | "item_clorox_colors"
+  | "item_dettol_liquid"
+  | "item_fairy_dish"
+  | "item_rhodes_cheese"
+  | "item_president_triangles"
+  | "item_kiri_squares"
+  | "item_labnita_tub"
+  | "item_dina_farms_milk"
+  | "item_abu_auf_coffee"
+  | "item_al_ameed_coffee"
+  | "item_nescafe_jar"
+  | "item_ahmad_tea"
+  | "item_corona_cocoa"
+  | "item_heinz_mayo"
+  | "item_gardino_ketchup"
+  | "item_maggi_cubes"
+  | "item_white_vinegar"
+  | "item_el_rashidi_tahini"
+  | "item_lotus_biscuit"
+  | "item_oreo_pack"
+  | "item_biskrem_pack"
+  | "item_flake_choc"
+  | "item_chupa_chups"
+  | "item_lamar_juice"
+  | "item_rani_float"
+  | "item_redbull_can"
+  | "item_sting_energy"
+  | "item_aquafina_water"
   | "tile_terracotta"
   | "tile_wood"
   | "tile_mint"
@@ -81,13 +128,34 @@ export type SupermarketSpriteKey =
   | "char_drink"
   | "char_boss"
   | "char_hero"
-  | "char_director";
+  | "char_director"
+  | "dept_deli_cheese"
+  | "dept_bakery_oven"
+  | "dept_coffee_slushie"
+  | "dept_produce_scale"
+  | "util_pc_desk"
+  | "util_security_cam"
+  | "util_anti_theft_gates"
+  | "util_trash_dumpster"
+  | "util_caution_cone"
+  | "util_ac_unit"
+  | "emote_heart"
+  | "emote_angry"
+  | "emote_coin"
+  | "emote_alert"
+  | "emote_check"
+  | "emote_empty_box"
+  | "emote_crown"
+  | "emote_sleep";
 
 export const ROLE_TO_CHAR_KEY: Record<string, SupermarketSpriteKey> = {
   manager: "char_manager",
   marketing: "char_hero",
   ops: "char_gamer",
   finance: "char_boss",
+  cake_cap: "char_cake",
+  drink_cap: "char_drink",
+  director: "char_director",
 };
 
 export const PRODUCT_TO_SPRITE_KEY: Record<string, SupermarketSpriteKey> = {
@@ -109,15 +177,70 @@ export const PRODUCT_TO_SPRITE_KEY: Record<string, SupermarketSpriteKey> = {
   detergent: "item_detergent",
   tissues: "item_tissues",
   yogurt: "item_yogurt",
+  tomato: "item_tomato",
+  fruits: "item_fruits",
+  galaxy_choc: "item_galaxy_choc",
+  dairymilk_choc: "item_dairymilk_choc",
+  moro_bar: "item_moro_bar",
+  todo_brownie: "item_todo_brownie",
+  bimbo_biscuit: "item_bimbo_biscuit",
+  chipsy_cheese: "item_chipsy_cheese",
+  chipsy_chili: "item_chipsy_chili",
+  tiger_chips: "item_tiger_chips",
+  lays_classic: "item_lays_classic",
+  big_chips: "item_big_chips",
+  pepsi_can: "item_pepsi_can",
+  cocacola_can: "item_cocacola_can",
+  sevenup_can: "item_sevenup_can",
+  mirinda_orange: "item_mirinda_orange",
+  spiro_grape: "item_spiro_grape",
+  ariel_gel: "item_ariel_gel",
+  downy_softener: "item_downy_softener",
+  clorox_colors: "item_clorox_colors",
+  dettol_liquid: "item_dettol_liquid",
+  fairy_dish: "item_fairy_dish",
+  rhodes_cheese: "item_rhodes_cheese",
+  president_triangles: "item_president_triangles",
+  kiri_squares: "item_kiri_squares",
+  labnita_tub: "item_labnita_tub",
+  dina_farms_milk: "item_dina_farms_milk",
+  abu_auf_coffee: "item_abu_auf_coffee",
+  al_ameed_coffee: "item_al_ameed_coffee",
+  nescafe_jar: "item_nescafe_jar",
+  ahmad_tea: "item_ahmad_tea",
+  corona_cocoa: "item_corona_cocoa",
+  heinz_mayo: "item_heinz_mayo",
+  gardino_ketchup: "item_gardino_ketchup",
+  maggi_cubes: "item_maggi_cubes",
+  white_vinegar: "item_white_vinegar",
+  el_rashidi_tahini: "item_el_rashidi_tahini",
+  lotus_biscuit: "item_lotus_biscuit",
+  oreo_pack: "item_oreo_pack",
+  biskrem_pack: "item_biskrem_pack",
+  flake_choc: "item_flake_choc",
+  chupa_chups: "item_chupa_chups",
+  lamar_juice: "item_lamar_juice",
+  rani_float: "item_rani_float",
+  redbull_can: "item_redbull_can",
+  sting_energy: "item_sting_energy",
+  aquafina_water: "item_aquafina_water",
 };
 
 export const FURNITURE_TO_SPRITE_KEY: Record<string, SupermarketSpriteKey> = {
   shelf_mint: "shelf_100",
   fridge_double: "fridge_double_full",
+  stand_produce: "stand_produce",
   counter_coral: "checkout_front",
   storage_rack: "storage_rack",
-  security_camera: "security_cam",
+  security_camera: "util_security_cam",
+  anti_theft_gates: "util_anti_theft_gates",
+  ac_unit: "util_ac_unit",
   ai_cashier: "pos_terminal",
+  warehouse_porter: "char_gamer",
+  dept_produce_scale: "dept_produce_scale",
+  dept_bakery_oven: "dept_bakery_oven",
+  dept_deli_cheese: "dept_deli_cheese",
+  dept_coffee_slushie: "dept_coffee_slushie",
 };
 
 export const DECOR_TO_SPRITE_KEY: Record<string, SupermarketSpriteKey> = {
@@ -174,5 +297,43 @@ export function renderSpriteThumb(
     return `<span style="font-size:${Math.round(size * 0.72)}px; line-height:1;">${fallbackEmoji}</span>`;
   }
   return `<img src="${spriteUrl(key)}" alt="${fallbackEmoji}" style="width:${size}px; height:${size}px; object-fit:contain; filter:drop-shadow(0 3px 4px rgba(31,75,79,0.18)); flex-shrink:0;" onerror="this.replaceWith(document.createTextNode('${fallbackEmoji}'))" />`;
+}
+
+export const EGYPTIAN_CURRENCY_URLS: Record<number, string> = {
+  200: "/assets/currency/200pound.jpg",
+  100: "/assets/currency/100pound.jpg",
+  50: "/assets/currency/50pound.jpg",
+  20: "/assets/currency/20pound.jpg",
+  10: "/assets/currency/10pound.jpg",
+  5: "/assets/currency/5pound.jpg",
+  1: "/assets/currency/coin.png",
+};
+
+export function currencyImgUrl(amount: number): string {
+  const denom = [200, 100, 50, 20, 10, 5, 1].find((d) => amount >= d) ?? 1;
+  return EGYPTIAN_CURRENCY_URLS[denom];
+}
+
+export function breakdownEgyptianCurrency(amount: number): number[] {
+  let rem = Math.max(0, Math.round(amount));
+  const out: number[] = [];
+  for (const d of [200, 100, 50, 20, 10, 5, 1]) {
+    while (rem >= d && out.length < 5) {
+      out.push(d);
+      rem -= d;
+    }
+  }
+  if (out.length === 0) out.push(1);
+  return out;
+}
+
+export function renderCurrencyThumb(denom: number, heightPx = 22): string {
+  const safeDenom = denom <= 1 ? 1 : [200, 100, 50, 20, 10, 5].find((d) => denom >= d) ?? 1;
+  const src = EGYPTIAN_CURRENCY_URLS[safeDenom];
+  if (safeDenom === 1) {
+    return `<img src="${src}" alt="1 ج.م" style="width:${heightPx}px; height:${heightPx}px; object-fit:contain; border-radius:50%; vertical-align:middle; filter:drop-shadow(0 1px 2px rgba(0,0,0,0.25)); flex-shrink:0;" />`;
+  }
+  const widthPx = Math.round(heightPx * 2.05);
+  return `<img src="${src}" alt="${safeDenom} ج.م" style="width:${widthPx}px; height:${heightPx}px; object-fit:cover; border-radius:4px; border:1px solid rgba(31,75,79,0.28); vertical-align:middle; box-shadow:0 1px 3px rgba(0,0,0,0.18); flex-shrink:0;" />`;
 }
 

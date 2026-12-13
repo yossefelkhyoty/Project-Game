@@ -5,13 +5,17 @@ import { createRequire } from "node:module";
 import type {
   BusinessType,
   DistrictDefinition,
+  LedgerEntry,
+  LiveTaskRecord,
+  PlacedDecorRecord,
   PlacedFurnitureRecord,
   PlotSnapshot,
+  ShiftSummary,
   SidewalkBoxRecord,
   VoteRecord,
 } from "@mashro3/shared/types";
 import { calcRentPerDay, getChapterForXp } from "@mashro3/shared/economy";
-import { MARKET_PRODUCTS, createStarterFurniture } from "@mashro3/shared";
+import { MARKET_PRODUCTS, createStarterFurniture, pickNonRepetitiveTasks } from "@mashro3/shared";
 
 const require = createRequire(import.meta.url);
 const districtData = require("../../../packages/shared/src/world/district.json") as DistrictDefinition;
@@ -28,9 +32,18 @@ export interface PersistedSupermarketData {
   sidewalkBoxes: SidewalkBoxRecord[];
   emptyBoxesOnFloor: number;
   aiCashierHired: boolean;
+  warehousePorterHired?: boolean;
+  antiTheftGatesInstalled?: boolean;
+  acUnitInstalled?: boolean;
+  departmentLevels?: Record<string, number>;
   floorTheme?: string;
   wallTheme?: string;
   decorProps?: string[];
+  placedDecor?: PlacedDecorRecord[];
+  ledger?: LedgerEntry[];
+  shiftHistory?: ShiftSummary[];
+  liveTasks?: LiveTaskRecord[];
+  completedTaskIds?: string[];
 }
 
 export interface GroupRecord {
@@ -59,7 +72,7 @@ export function createDefaultSupermarketData(): PersistedSupermarketData {
   const storageBoxes: Record<string, number> = {};
   for (const p of MARKET_PRODUCTS) {
     retailPrices[p.id] = p.recommendedPrice;
-    storageBoxes[p.id] = 1;
+    storageBoxes[p.id] = p.department === "essentials" ? 1 : 0;
   }
   return {
     gridTier: 1,
@@ -69,9 +82,18 @@ export function createDefaultSupermarketData(): PersistedSupermarketData {
     sidewalkBoxes: [],
     emptyBoxesOnFloor: 0,
     aiCashierHired: false,
+    warehousePorterHired: false,
+    antiTheftGatesInstalled: false,
+    acUnitInstalled: false,
+    departmentLevels: { essentials: 1 },
     floorTheme: "terracotta_cream",
     wallTheme: "pastel_cream",
     decorProps: [],
+    placedDecor: [],
+    ledger: [],
+    shiftHistory: [],
+    liveTasks: pickNonRepetitiveTasks(3),
+    completedTaskIds: [],
   };
 }
 
@@ -82,6 +104,20 @@ export function ensureSupermarketData(group: GroupRecord): PersistedSupermarketD
   if (!group.supermarket.floorTheme) group.supermarket.floorTheme = "terracotta_cream";
   if (!group.supermarket.wallTheme) group.supermarket.wallTheme = "pastel_cream";
   if (!Array.isArray(group.supermarket.decorProps)) group.supermarket.decorProps = [];
+  if (!Array.isArray(group.supermarket.placedDecor)) group.supermarket.placedDecor = [];
+  if (!Array.isArray(group.supermarket.completedTaskIds)) group.supermarket.completedTaskIds = [];
+  if (typeof group.supermarket.warehousePorterHired !== "boolean") group.supermarket.warehousePorterHired = false;
+  if (typeof group.supermarket.antiTheftGatesInstalled !== "boolean") group.supermarket.antiTheftGatesInstalled = false;
+  if (typeof group.supermarket.acUnitInstalled !== "boolean") group.supermarket.acUnitInstalled = false;
+  if (!Array.isArray(group.supermarket.liveTasks) || group.supermarket.liveTasks.length < 3) {
+    group.supermarket.liveTasks = pickNonRepetitiveTasks(3, group.supermarket.completedTaskIds);
+  }
+  if (!group.supermarket.departmentLevels || typeof group.supermarket.departmentLevels !== "object") {
+    group.supermarket.departmentLevels = { essentials: 1 };
+  }
+  if (!group.supermarket.departmentLevels.essentials) group.supermarket.departmentLevels.essentials = 1;
+  if (!Array.isArray(group.supermarket.ledger)) group.supermarket.ledger = [];
+  if (!Array.isArray(group.supermarket.shiftHistory)) group.supermarket.shiftHistory = [];
   return group.supermarket;
 }
 
@@ -239,7 +275,22 @@ class GameStore {
   public getGroupByInvite(code: string): GroupRecord | undefined {
     const normalized = code.trim().toUpperCase();
     const id = this.state.inviteToGroupId[normalized];
-    return id ? this.state.groups[id] : undefined;
+    if (id && this.state.groups[id]) return this.state.groups[id];
+    const direct = Object.values(this.state.groups).find(
+      (g) => g.inviteCode.trim().toUpperCase() === normalized,
+    );
+    if (direct) {
+      this.state.inviteToGroupId[normalized] = direct.id;
+      return direct;
+    }
+    return undefined;
+  }
+
+  public registerGroupInviteCode(groupId: string, inviteCode: string) {
+    const normalized = inviteCode.trim().toUpperCase();
+    if (!normalized) return;
+    this.state.inviteToGroupId[normalized] = groupId;
+    this.save();
   }
 
   public createGroup(name: string): GroupRecord {
@@ -278,6 +329,17 @@ class GameStore {
   public updateGroupProgress(group: GroupRecord) {
     group.chapter = getChapterForXp(group.xp).level;
     this.save();
+  }
+
+  public resetAllData(): PersistedState {
+    try {
+      if (fs.existsSync(STATE_FILE)) fs.unlinkSync(STATE_FILE);
+    } catch {
+      // ignore unlink issues
+    }
+    this.state = this.createInitialState();
+    this.save();
+    return this.state;
   }
 }
 

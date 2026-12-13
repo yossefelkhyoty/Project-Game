@@ -9,12 +9,15 @@ import {
   MARKETING_POST_PARTS,
   MARKET_PRODUCTS,
   MARKET_PRODUCT_MAP,
+  PRODUCT_DEPARTMENT_MAP,
   SABER_QUOTES,
   SHOP_EXPANSIONS,
+  SHOP_FLOOR_BOUNDS,
   SHOP_FURNITURE_CATALOG,
   SUPPLIERS,
   WALL_THEMES,
   calcAmbienceScore,
+  calcDepartmentUpgradeCost,
   calcHypeAfterShift,
   calcNeighborModifier,
   calcOrderSale,
@@ -27,22 +30,33 @@ import {
   evaluatePriceSentiment,
   findGridPath,
   getChapterForXp,
+  getCheckoutQueueAnchors,
+  getFurnitureInteractionAnchor,
   getGridSizeForTier,
+  getShopLevelInfo,
+  getWalkableGrid,
   isValidGridPlacement,
   pickCashTendered,
+  pickNonRepetitiveTasks,
+  buildBlockedTilesSet,
   validateFurniturePlacement,
   type CashierCheckoutPayload,
 } from "@mashro3/shared";
 import type {
   BusinessType,
   CustomerCartItem,
+  DepartmentId,
   FurnitureKind,
+  LedgerEntry,
+  LiveTaskRecord,
+  PlacedDecorRecord,
   PlacedFurnitureRecord,
   RoleId,
   ShelfSlotRecord,
   ShiftSummary,
 } from "@mashro3/shared/types";
 import { ensureSupermarketData, gameStore, type GroupRecord } from "../store";
+import { projectService } from "../services/ProjectService";
 import { handleCompleteCheckout, handleScanCustomerCoupon, type CashierRoomContext } from "./CashierHandler";
 
 export class OrderState extends Schema {
@@ -69,6 +83,7 @@ export class ProductState extends Schema {
   @type("string") labelAr = "";
   @type("string") emoji = "";
   @type("string") category = "shelf";
+  @type("string") department = "essentials";
   @type("number") wholesaleCost = 16;
   @type("number") marketPrice = 26;
   @type("number") retailPrice = 26;
@@ -145,13 +160,40 @@ export class CustomerSimState extends Schema {
 
 export class ShopPlayerState extends Schema {
   @type("string") sessionId = "";
+  @type("string") userId = "";
   @type("string") name = "لاعب";
+  @type("string") selectedSkin = "manager";
   @type("string") role: RoleId = "ops";
   @type("number") x = 0;
   @type("number") z = 3.2;
 }
 
+export class ShopMetaState extends Schema {
+  @type("number") emptyBoxesOnFloor = 0;
+  @type("boolean") aiCashierHired = false;
+  @type("boolean") warehousePorterHired = false;
+  @type("boolean") antiTheftGatesInstalled = false;
+  @type("boolean") acUnitInstalled = false;
+  @type("string") porterStatus: "idle" | "carrying" | "returning" = "idle";
+  @type("string") porterProductId = "";
+  @type("string") departmentsJson = '{"essentials":1}';
+  @type("string") trendingProductId = "";
+  @type("string") floorTheme = "terracotta_cream";
+  @type("string") wallTheme = "pastel_cream";
+  @type("number") ambienceScore = 38;
+  @type("number") tipsEarned = 0;
+  @type("number") mistakeCount = 0;
+  @type("boolean") onboardingClaimed = false;
+  @type("string") ledgerJson = "[]";
+  @type("string") shiftHistoryJson = "[]";
+  @type("string") liveTasksJson = "[]";
+  @type("string") placedDecorJson = "[]";
+  @type("string") walkableGridJson = "[]";
+  @type(["string"]) decorProps = new ArraySchema<string>();
+}
+
 export class ShopRoomState extends Schema {
+  @type("string") projectId = "";
   @type("string") groupId = "";
   @type("string") groupName = "";
   @type("string") inviteCode = "";
@@ -172,24 +214,16 @@ export class ShopRoomState extends Schema {
   @type("number") staffCount = 1;
   @type("boolean") cameraInstalled = false;
 
-  // Supermarket Simulator Extended State
+  // Supermarket Simulator Extended State (grouped in meta to stay well under Colyseus 64-field Schema limit)
   @type("boolean") shopOpen = false;
   @type("number") gridTier = 1;
   @type("number") gridSize = 10;
   @type("number") dayClockMinutes = 540; // 9:00 AM (540) to 9:00 PM (1260)
-  @type("number") emptyBoxesOnFloor = 0;
-  @type("boolean") aiCashierHired = false;
-  @type("string") trendingProductId = "";
-  @type("string") floorTheme = "terracotta_cream";
-  @type("string") wallTheme = "pastel_cream";
-  @type("number") ambienceScore = 38;
-  @type("number") tipsEarned = 0;
-  @type("number") mistakeCount = 0;
-  @type(["string"]) decorProps = new ArraySchema<string>();
+  @type(ShopMetaState) meta = new ShopMetaState();
 
   @type("number") shiftNumber = 1;
   @type("boolean") shiftActive = false;
-  @type("number") shiftTimeLeft = 90;
+  @type("number") shiftTimeLeft = 180;
   @type("number") customersServed = 0;
   @type("number") customersLost = 0;
   @type("number") shiftRevenue = 0;
@@ -229,6 +263,7 @@ interface InternalCustomerMeta {
   path: Array<{ x: number; z: number }>;
   pauseTicks: number;
   counterId: string;
+  frozenByGate?: boolean;
 }
 
 export class ShopRoom extends Room<ShopRoomState> {
@@ -247,13 +282,21 @@ export class ShopRoom extends Room<ShopRoomState> {
   private custMeta = new Map<string, InternalCustomerMeta>();
   private activeCashierClaims = new Map<string, string>();
   private checkoutDurations: number[] = [];
+  private shiftCogs = 0;
+  private shiftWholesaleSpent = 0;
+  private shiftEventDelta = 0;
+  private porterTimerMs = 0;
+  private deptLevels: Record<string, number> = { essentials: 1 };
+  private liveTasks: LiveTaskRecord[] = [];
+  private completedTaskIds: string[] = [];
+  private placedDecor: PlacedDecorRecord[] = [];
+  private autoSaveAccum = 0;
 
-  onCreate(options: { groupId?: string; plotId?: string }) {
+  async onCreate(options: { projectId?: string; groupId?: string; plotId?: string }) {
     const state = new ShopRoomState();
-    const group =
-      (options.groupId && gameStore.getGroup(options.groupId)) ||
-      gameStore.getGroupByInvite("MASH33") ||
-      gameStore.createGroup("سوبر ماركت الصحاب");
+    const { projectId, group } = projectService.resolveRoomGroup(options.projectId, options.groupId);
+    await projectService.hydrateProjectSnapshot(projectId, group);
+    state.projectId = projectId;
 
     const plots = gameStore.getPlots();
     const ownedPlot =
@@ -299,7 +342,15 @@ export class ShopRoom extends Room<ShopRoomState> {
           const prod = MARKET_PRODUCT_MAP[line.productId];
           const boxes = Math.round(clamp(Number(line.boxes) || 0, 0, 10));
           if (!prod || boxes <= 0) continue;
-          totalCost += calcWholesaleBoxCost(prod.id, boxes);
+          const dLvl = this.deptLevels[prod.department] || 0;
+          if (dLvl <= 0) {
+            client.send("toast", {
+              type: "error",
+              text: `قسم "${PRODUCT_DEPARTMENT_MAP[prod.department]?.titleAr || prod.department}" مقفول! اشترِ الرخصة الأول.`,
+            });
+            return;
+          }
+          totalCost += calcWholesaleBoxCost(prod.id, boxes, dLvl);
           validLines.push({ productId: prod.id, boxes });
         }
 
@@ -314,6 +365,8 @@ export class ShopRoom extends Room<ShopRoomState> {
 
         this.state.cash -= totalCost;
         this.state.shiftCosts += totalCost;
+        this.shiftWholesaleSpent += totalCost;
+        this.recordLedger("expense", "wholesale", `طلب بضاعة (${validLines.length} أصناف)`, totalCost);
 
         for (const line of validLines) {
           const prod = MARKET_PRODUCT_MAP[line.productId];
@@ -332,6 +385,9 @@ export class ShopRoom extends Room<ShopRoomState> {
 
         this.pushLog(`🖥️ طلبية جملة (${validLines.length} أصناف) بـ ${totalCost} ج.م — التوصيل خلال 12ث!`);
         client.send("toast", { type: "success", text: "🚚 تم تأكيد الطلبية! عربية التوصيل في الطريق." });
+        const orderedBoxesCount = validLines.reduce((s, l) => s + l.boxes, 0);
+        this.grantShopXp(5);
+        this.advanceLiveTasks("order_boxes", orderedBoxesCount);
         this.persistGroup();
       },
     );
@@ -370,17 +426,27 @@ export class ShopRoom extends Room<ShopRoomState> {
           });
           return;
         }
-        const furn = this.state.furniture.get(msg.furnitureId);
-        if (!furn) return;
-
         const prod = MARKET_PRODUCT_MAP[held.productId];
         if (!prod) return;
+
+        if (msg.furnitureId === "__backroom__") {
+          const pState = this.state.products.get(prod.id);
+          if (pState) pState.storageBoxes += 1;
+          this.state.heldBoxes.delete(client.sessionId);
+          this.pushLog(`📦 تم تخزين كرتونة ${prod.labelAr} في غرفة المخزن.`);
+          this.recalculateTotalStock();
+          this.persistGroup();
+          return;
+        }
+
+        const furn = this.state.furniture.get(msg.furnitureId);
+        if (!furn) return;
 
         if (furn.kind === "storage_rack") {
           const pState = this.state.products.get(prod.id);
           if (pState) pState.storageBoxes += 1;
           this.state.heldBoxes.delete(client.sessionId);
-          this.pushLog(`📦 تم تخزين كرتونة ${prod.labelAr} في المخزن الخلفي.`);
+          this.pushLog(`📦 تم تخزين كرتونة ${prod.labelAr} في غرفة المخزن.`);
           this.recalculateTotalStock();
           this.persistGroup();
           return;
@@ -390,8 +456,19 @@ export class ShopRoom extends Room<ShopRoomState> {
           client.send("toast", { type: "error", text: "الثلاجة مخصصة للمشروبات والألبان فقط! 🥛🥫" });
           return;
         }
-        if (furn.kind === "shelf_mint" && prod.category === "fridge") {
-          client.send("toast", { type: "error", text: "المنتج ده محتاج ثلاجة عشان ميبوظش! 🧊" });
+        if ((furn.kind === "stand_produce" || furn.kind === "dept_produce_scale") && prod.category !== "produce") {
+          client.send("toast", { type: "error", text: "القسم ده للخضار والفواكه الطازجة فقط! 🥬" });
+          return;
+        }
+        if (furn.kind === "dept_deli_cheese" && prod.department !== "dairy" && prod.category !== "fridge") {
+          client.send("toast", { type: "error", text: "ركن الديلي للأجبان والألبان المبردة فقط! 🧀" });
+          return;
+        }
+        if ((furn.kind === "shelf_mint" || furn.kind === "dept_bakery_oven") && prod.category !== "shelf") {
+          client.send("toast", {
+            type: "error",
+            text: prod.category === "fridge" ? "المنتج ده محتاج ثلاجة! 🧊" : "المنتج ده بيتحط على ستاند الخضار! 🥬",
+          });
           return;
         }
         if (furn.kind === "counter_coral") return;
@@ -420,6 +497,11 @@ export class ShopRoom extends Room<ShopRoomState> {
         held.units -= placed;
 
         this.recalculateTotalStock();
+        this.grantShopXp(5);
+        this.advanceLiveTasks("stock_items", placed);
+        if (curSlot.count >= (curSlot.maxCount || furn.maxPerSlot)) {
+          this.advanceLiveTasks("stock_full_shelf", 1);
+        }
         this.pushLog(`🛒 تم رصّ +${placed} ${prod.labelAr} على الرف`);
         if (held.units <= 0) {
           client.send("toast", { type: "info", text: "📦 الكرتونة فضيت! ارميها في صندوق الزبالة بره 🗑️" });
@@ -505,9 +587,11 @@ export class ShopRoom extends Room<ShopRoomState> {
 
       if (msg?.method === "dumpster") {
         this.state.cleanliness = clamp(this.state.cleanliness + 2, 0, 100);
-        this.pushLog("🗑️ تم التخلص من الكرتونة الفاضية في الصندوق (+نظافة)");
+        this.grantShopXp(5);
+        this.advanceLiveTasks("trash_boxes", 1);
+        this.pushLog("🗑️ تم التخلص من الكرتونة الفاضية في الصندوق (+نظافة +5 XP)");
       } else {
-        this.state.emptyBoxesOnFloor += 1;
+        this.state.meta.emptyBoxesOnFloor += 1;
         this.state.cleanliness = clamp(this.state.cleanliness - 5, 0, 100);
         this.pushLog("⚠️ اترمت كرتونة فاضية على الأرض (-نظافة)!");
       }
@@ -522,6 +606,8 @@ export class ShopRoom extends Room<ShopRoomState> {
       pState.retailPrice = newPrice;
       const sent = evaluatePriceSentiment(newPrice, pState.marketPrice);
       const tag = sent.sentiment === "cheap" ? "عرض مغري 💚" : sent.sentiment === "fair" ? "سعر عادل 🟡" : "غالي 🔴";
+      this.grantShopXp(4);
+      this.advanceLiveTasks("update_prices", 1);
       this.pushLog(`🏷️ تسعير ${pState.labelAr}: ${newPrice} ج.م (${tag})`);
       client.send("toast", { type: "success", text: `تم تحديث سعر ${pState.labelAr} إلى ${newPrice} ج.م` });
       this.persistGroup();
@@ -555,12 +641,197 @@ export class ShopRoom extends Room<ShopRoomState> {
       this.persistGroup();
     });
 
+    this.onMessage("unlock_department", (client, msg: { departmentId: DepartmentId }) => {
+      const dept = PRODUCT_DEPARTMENT_MAP[msg?.departmentId];
+      if (!dept) return;
+      if ((this.deptLevels[dept.id] || 0) >= 1) {
+        client.send("toast", { type: "info", text: `قسم ${dept.titleAr} مفتوح بالفعل ✅` });
+        return;
+      }
+      if (this.state.level < dept.requiredLevel) {
+        client.send("toast", {
+          type: "error",
+          text: `محتاج مستوى محل ${dept.requiredLevel} لفتح قسم ${dept.titleAr}!`,
+        });
+        return;
+      }
+      if (this.state.cash < dept.unlockCost) {
+        client.send("toast", {
+          type: "error",
+          text: `محتاج ${dept.unlockCost} ج.م لشراء رخصة ${dept.titleAr}!`,
+        });
+        return;
+      }
+      this.state.cash -= dept.unlockCost;
+      this.deptLevels[dept.id] = 1;
+      this.state.meta.departmentsJson = JSON.stringify(this.deptLevels);
+      this.state.reputation = clamp(this.state.reputation + 2, 0, 100);
+      this.recordLedger("expense", "furniture", `ترخيص قسم ${dept.titleAr}`, dept.unlockCost);
+      this.grantShopXp(15);
+      this.advanceLiveTasks("unlock_dept", 1);
+      this.pushLog(`${dept.emoji} مبروك! تم فتح قسم ${dept.titleAr} في الماركت (-${dept.unlockCost} ج.م)`);
+      client.send("toast", { type: "success", text: `🔓 تم فتح قسم ${dept.titleAr}! تقدر تطلب منتجاته دلوقتي.` });
+      this.persistGroup();
+    });
+
+    this.onMessage("upgrade_department", (client, msg: { departmentId: DepartmentId }) => {
+      const dept = PRODUCT_DEPARTMENT_MAP[msg?.departmentId];
+      if (!dept) return;
+      const curLvl = this.deptLevels[dept.id] || 0;
+      if (curLvl <= 0) {
+        client.send("toast", { type: "error", text: `افتح رخصة قسم ${dept.titleAr} الأول!` });
+        return;
+      }
+      if (curLvl >= dept.maxUpgradeLevel) {
+        client.send("toast", { type: "info", text: `قسم ${dept.titleAr} واصل لأعلى تطوير (${curLvl}/${dept.maxUpgradeLevel}) 🏆` });
+        return;
+      }
+      const cost = calcDepartmentUpgradeCost(dept, curLvl);
+      if (this.state.cash < cost) {
+        client.send("toast", { type: "error", text: `التطوير بـ ${cost} ج.م!` });
+        return;
+      }
+      this.state.cash -= cost;
+      this.deptLevels[dept.id] = curLvl + 1;
+      this.state.meta.departmentsJson = JSON.stringify(this.deptLevels);
+      this.state.hype = clamp(this.state.hype + 4, 0, 200);
+      this.recordLedger("expense", "furniture", `تطوير قسم ${dept.titleAr} (Lv.${curLvl + 1})`, cost);
+      this.pushLog(`⬆️ تطوير قسم ${dept.titleAr} لمستوى ${curLvl + 1} (خصم جملة إضافي!)`);
+      client.send("toast", { type: "success", text: `⬆️ تم تطوير قسم ${dept.titleAr} للمستوى ${curLvl + 1}!` });
+      this.persistGroup();
+    });
+
+    this.onMessage("claim_live_task", (client, msg: { taskId: string }) => {
+      const idx = this.liveTasks.findIndex((t) => t.id === msg?.taskId);
+      if (idx < 0) return;
+      const task = this.liveTasks[idx];
+      if (!task.completed) {
+        client.send("toast", { type: "info", text: `كمّل المهمة الأول (${task.progress}/${task.target})!` });
+        return;
+      }
+      this.state.cash += task.rewardCash;
+      this.recordLedger("income", "sales", `مكافأة مهمة: ${task.titleAr}`, task.rewardCash);
+      this.grantShopXp(task.rewardXp);
+      if (task.milestoneId && !this.completedTaskIds.includes(task.milestoneId)) {
+        this.completedTaskIds.push(task.milestoneId);
+      }
+      if (task.perkTextAr?.includes("سمعة")) {
+        this.state.reputation = clamp(this.state.reputation + 2, 0, 100);
+      } else if (task.perkTextAr?.includes("هايب")) {
+        this.state.hype = clamp(this.state.hype + 3, 0, 200);
+      }
+      this.pushLog(`🏆 تم استلام مكافأة مهمة "${task.titleAr}": +${task.rewardCash} ج.م و +${task.rewardXp} XP!`);
+      client.send("toast", { type: "success", text: `🎁 +${task.rewardCash} ج.م و +${task.rewardXp} XP!` });
+      this.broadcast("task_claimed", { cash: task.rewardCash, xp: task.rewardXp, titleAr: task.titleAr });
+
+      // Replace finished milestone with an UNSEEN milestone quest (non-repetitive!)
+      const activeMids = this.liveTasks.map((t) => t.milestoneId || t.id);
+      const [replacement] = pickNonRepetitiveTasks(1, this.completedTaskIds, activeMids);
+      this.liveTasks[idx] = replacement;
+      this.state.meta.liveTasksJson = JSON.stringify(this.liveTasks);
+      this.persistGroup();
+    });
+
+    this.onMessage("rename_shop", (client, msg: { name: string }) => {
+      const clean = String(msg?.name || "").trim().slice(0, 28);
+      if (clean.length < 2) {
+        client.send("toast", { type: "error", text: "اسم المحل لازم يكون حرفين على الأقل!" });
+        return;
+      }
+      this.state.shopName = clean;
+      this.state.groupName = clean;
+      const grp = gameStore.getGroup(this.state.groupId);
+      if (grp) grp.name = clean;
+      const plot = gameStore.getPlots()[this.state.plotId];
+      if (plot) plot.shopName = clean;
+      this.pushLog(`🪧 تم تغيير اسم اليافطة إلى «${clean}»`);
+      client.send("toast", { type: "success", text: `🪧 تم تحديث يافطة المحل: ${clean}` });
+      this.persistGroup();
+    });
+
     // 6. Shop Expansion, Furniture Placement & Upgrades
     this.onMessage(
       "buy_furniture",
-      (client, msg: { kind: FurnitureKind | "security_camera" | "ai_cashier"; gx?: number; gz?: number; rot?: number }) => {
+      (
+        client,
+        msg: {
+          kind:
+            | FurnitureKind
+            | "security_camera"
+            | "anti_theft_gates"
+            | "ac_unit"
+            | "ai_cashier"
+            | "warehouse_porter";
+          gx?: number;
+          gz?: number;
+          rot?: number;
+        },
+      ) => {
         const item = SHOP_FURNITURE_CATALOG.find((x) => x.id === msg.kind);
         if (!item) return;
+
+        if (item.requiredLevel && this.state.level < item.requiredLevel) {
+          client.send("toast", {
+            type: "error",
+            text: `🔒 ${item.titleAr} بيفتح عند مستوى محل ${item.requiredLevel}!`,
+          });
+          return;
+        }
+
+        if (msg.kind === "anti_theft_gates") {
+          if (this.state.meta.antiTheftGatesInstalled) return;
+          if (this.state.cash < item.cost) {
+            client.send("toast", { type: "error", text: `محتاج ${item.cost} ج.م لبوابات السكيورتي!` });
+            return;
+          }
+          this.state.cash -= item.cost;
+          this.state.meta.antiTheftGatesInstalled = true;
+          this.grantShopXp(15);
+          this.advanceLiveTasks("hire_helper", 1);
+          this.recordLedger("expense", "furniture", "تركيب بوابات سكيورتي للمدخل", item.cost);
+          this.pushLog("🚨 تم تركيب بوابات السكيورتي عند باب المحل لمنع الحرامية!");
+          client.send("toast", { type: "success", text: "🚨 تم تركيب بوابات الأمان بالمدخل!" });
+          this.persistGroup();
+          return;
+        }
+
+        if (msg.kind === "ac_unit") {
+          if (this.state.meta.acUnitInstalled) return;
+          if (this.state.cash < item.cost) {
+            client.send("toast", { type: "error", text: `محتاج ${item.cost} ج.م للتكييف!` });
+            return;
+          }
+          this.state.cash -= item.cost;
+          this.state.meta.acUnitInstalled = true;
+          this.state.meta.ambienceScore = clamp(this.state.meta.ambienceScore + 10, 0, 100);
+          this.grantShopXp(15);
+          this.advanceLiveTasks("hire_helper", 1);
+          this.advanceLiveTasks("rep_ambience_45", this.state.reputation + this.state.meta.ambienceScore, true);
+          this.recordLedger("expense", "furniture", "تركيب تكييف المحل", item.cost);
+          this.pushLog("❄️ تم تركيب التكييف! صبر الزبائن في الكاشير أبطأ بنسبة 25%!");
+          client.send("toast", { type: "success", text: "❄️ تم تركيب التكييف بنجاح!" });
+          this.persistGroup();
+          return;
+        }
+
+        if (msg.kind === "warehouse_porter") {
+          if (this.state.meta.warehousePorterHired) return;
+          if (this.state.cash < item.cost) {
+            client.send("toast", { type: "error", text: `محتاج ${item.cost} ج.م لتعيين موظف المخزن!` });
+            return;
+          }
+          this.state.cash -= item.cost;
+          this.state.meta.warehousePorterHired = true;
+          this.state.meta.porterStatus = "idle";
+          this.state.meta.porterProductId = "";
+          this.grantShopXp(15);
+          this.advanceLiveTasks("hire_helper", 1);
+          this.recordLedger("expense", "wages", "تعيين موظف المخزن والنقل", item.cost);
+          this.pushLog("👷 تم تعيين موظف المخزن! هينقل أي كراتين من الرصيف للمخزن أوتوماتيك (مرتب أسبوعي 350 ج.م).");
+          client.send("toast", { type: "success", text: "👷 تم تعيين شيّال المخزن بنجاح!" });
+          this.persistGroup();
+          return;
+        }
 
         if (msg.kind === "security_camera") {
           if (this.state.cameraInstalled) return;
@@ -570,20 +841,22 @@ export class ShopRoom extends Room<ShopRoomState> {
           }
           this.state.cash -= item.cost;
           this.state.cameraInstalled = true;
+          this.recordLedger("expense", "furniture", "تركيب كاميرا مراقبة", item.cost);
           this.pushLog("📹 تم تركيب كاميرات المراقبة!");
           this.persistGroup();
           return;
         }
 
         if (msg.kind === "ai_cashier") {
-          if (this.state.aiCashierHired) return;
+          if (this.state.meta.aiCashierHired) return;
           if (this.state.cash < item.cost) {
             client.send("toast", { type: "error", text: `محتاج ${item.cost} ج.م لتعيين الكاشير!` });
             return;
           }
           this.state.cash -= item.cost;
-          this.state.aiCashierHired = true;
+          this.state.meta.aiCashierHired = true;
           this.state.staffCount += 1;
+          this.recordLedger("expense", "wages", "تعيين كاشير آلي", item.cost);
           this.pushLog("🤖 تم تعيين كاشير آلي (NPC) لمساعدة الفريق!");
           this.persistGroup();
           return;
@@ -595,26 +868,43 @@ export class ShopRoom extends Room<ShopRoomState> {
         }
 
         const currentList = this.exportFurnitureList();
-        const gx = typeof msg.gx === "number" ? Math.round(msg.gx) : this.findOpenGridCell(currentList)?.gx ?? 4;
-        const gz = typeof msg.gz === "number" ? Math.round(msg.gz) : this.findOpenGridCell(currentList)?.gz ?? 4;
         const rawRot = Number(msg.rot) || 0;
         const rot = ((Math.round(rawRot * 2) / 2) % 4 + 4) % 4;
+        const fallbackCell = this.findOpenGridCell(currentList, msg.kind, rot);
+        const gx = typeof msg.gx === "number" ? Math.round(msg.gx * 1000) / 1000 : fallbackCell?.gx ?? 4;
+        const gz = typeof msg.gz === "number" ? Math.round(msg.gz * 1000) / 1000 : fallbackCell?.gz ?? 4;
 
-        const placementCheck = validateFurniturePlacement(currentList, this.state.gridSize, gx, gz);
+        const placementCheck = validateFurniturePlacement(currentList, this.state.gridSize, gx, gz, undefined, msg.kind, rot);
         if (!placementCheck.valid) {
           client.send("toast", { type: "error", text: placementCheck.reasonAr || "المكان ده مسدود! اختار بلاطة فاضية." });
           return;
         }
 
         this.state.cash -= item.cost;
+        this.recordLedger("expense", "furniture", `شراء ${item.titleAr}`, item.cost);
         const f = new FurnitureSlotState();
         f.id = `furn_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
-        f.kind = msg.kind;
+        f.kind = msg.kind as FurnitureKind;
         f.gx = gx;
         f.gz = gz;
         f.rot = rot;
         f.maxPerSlot = item.slotCapacity;
+        if (msg.kind.startsWith("dept_")) {
+          const defSlots = this.initDefaultSlots("", 0, "", 0, item.slotCapacity || 12);
+          f.slotsJson = JSON.stringify(defSlots);
+          if (msg.kind === "dept_bakery_oven") this.state.hype = clamp(this.state.hype + 15, 0, 200);
+          if (msg.kind === "dept_deli_cheese" || msg.kind === "dept_produce_scale") {
+            this.state.reputation = clamp(this.state.reputation + 5, 0, 100);
+          }
+          this.grantShopXp(25);
+          this.advanceLiveTasks("buy_specialty", 1);
+        } else {
+          this.grantShopXp(15);
+          if (msg.kind === "shelf_mint") this.advanceLiveTasks("buy_shelf", 1);
+          if (msg.kind === "fridge_double") this.advanceLiveTasks("expand_or_fridge", 1);
+        }
         this.state.furniture.set(f.id, f);
+        this.syncWalkableGrid();
 
         this.pushLog(`🪑 تم شراء وتركيب ${item.titleAr} (-${item.cost} ج.م)`);
         client.send("toast", { type: "success", text: `✅ تم وضع ${item.titleAr} في المحل!` });
@@ -625,12 +915,12 @@ export class ShopRoom extends Room<ShopRoomState> {
     this.onMessage("move_furniture", (client, msg: { furnitureId: string; gx: number; gz: number; rot: number }) => {
       const f = this.state.furniture.get(msg.furnitureId);
       if (!f) return;
-      const gx = Math.round(msg.gx);
-      const gz = Math.round(msg.gz);
+      const gx = Math.round(Number(msg.gx) * 1000) / 1000;
+      const gz = Math.round(Number(msg.gz) * 1000) / 1000;
       const rawRot = Number(msg.rot) || 0;
       const rot = ((Math.round(rawRot * 2) / 2) % 4 + 4) % 4;
       const list = this.exportFurnitureList();
-      const placementCheck = validateFurniturePlacement(list, this.state.gridSize, gx, gz, f.id);
+      const placementCheck = validateFurniturePlacement(list, this.state.gridSize, gx, gz, f.id, f.kind, rot);
       if (!placementCheck.valid) {
         client.send("toast", { type: "error", text: placementCheck.reasonAr || "المكان ده غير متاح لوضع الأثاث!" });
         return;
@@ -638,7 +928,57 @@ export class ShopRoom extends Room<ShopRoomState> {
       f.gx = gx;
       f.gz = gz;
       f.rot = rot;
+      this.syncWalkableGrid();
       this.pushLog("🏗️ تم تحريك وتدوير قطعة أثاث بنجاح.");
+      this.persistGroup();
+    });
+
+    this.onMessage("sell_furniture", (client, msg: { furnitureId: string }) => {
+      const f = this.state.furniture.get(msg.furnitureId);
+      if (!f) return;
+
+      if (f.kind === "counter_coral") {
+        let counterCount = 0;
+        this.state.furniture.forEach((item) => {
+          if (item.kind === "counter_coral") counterCount += 1;
+        });
+        if (counterCount <= 1) {
+          client.send("toast", { type: "error", text: "مينفعش تبيع آخر كاشير في المحل!" });
+          return;
+        }
+      }
+
+      const cat = SHOP_FURNITURE_CATALOG.find((x) => x.id === f.kind);
+      const refund = Math.max(50, Math.round((cat?.cost ?? 200) * 0.5));
+      let stockRefund = 0;
+      const slots = this.getFurnitureSlots(f);
+      for (const s of slots) {
+        if (s.productId && s.count > 0) {
+          const prod = MARKET_PRODUCT_MAP[s.productId];
+          if (prod) {
+            stockRefund += Math.round((prod.wholesaleCost / prod.boxCapacity) * s.count);
+          }
+        }
+      }
+
+      const total = refund + stockRefund;
+      this.state.furniture.delete(f.id);
+      this.state.cash += total;
+      this.syncWalkableGrid();
+      this.recordLedger("income", "furniture", `بيع ${cat?.titleAr || "أثاث"}`, total);
+      this.recalculateTotalStock();
+      this.pushLog(`🗑️ تم بيع ${cat?.titleAr || "قطعة أثاث"} (+${total} ج.م)`);
+      client.send("toast", { type: "success", text: `💰 تم بيع ${cat?.titleAr || "الأثاث"} (+${total} ج.م)` });
+      this.persistGroup();
+    });
+
+    this.onMessage("claim_onboarding_bonus", (client) => {
+      if (this.state.meta.onboardingClaimed) return;
+      this.state.meta.onboardingClaimed = true;
+      this.state.cash += 200;
+      this.state.reputation = clamp(this.state.reputation + 5, 0, 100);
+      this.pushLog("🎓 مكافأة إتمام أول 5 دقائق: +200 ج.م و +5 سمعة!");
+      client.send("toast", { type: "success", text: "🎉 مبروك! تم إضافة +200 ج.م و +5 سمعة" });
       this.persistGroup();
     });
 
@@ -658,8 +998,15 @@ export class ShopRoom extends Room<ShopRoomState> {
           client.send("toast", { type: "error", text: "الثلاجة مخصصة للمشروبات والألبان فقط!" });
           return;
         }
-        if (furn.kind === "shelf_mint" && prod.category === "fridge") {
-          client.send("toast", { type: "error", text: "المنتج ده لازم يتحط في الثلاجة!" });
+        if (furn.kind === "stand_produce" && prod.category !== "produce") {
+          client.send("toast", { type: "error", text: "ستاند الخضار للخضار والفواكه فقط!" });
+          return;
+        }
+        if (furn.kind === "shelf_mint" && prod.category !== "shelf") {
+          client.send("toast", {
+            type: "error",
+            text: prod.category === "fridge" ? "المنتج ده لازم يتحط في الثلاجة!" : "المنتج ده بيتحط على ستاند الخضار!",
+          });
           return;
         }
         const slots = this.getFurnitureSlots(furn);
@@ -689,48 +1036,100 @@ export class ShopRoom extends Room<ShopRoomState> {
     this.onMessage("buy_decor_theme", (client, msg: { kind: "floor" | "wall"; themeId: string }) => {
       if (msg.kind === "floor") {
         const theme = FLOOR_THEMES.find((t) => t.id === msg.themeId);
-        if (!theme || this.state.floorTheme === theme.id) return;
+        if (!theme || this.state.meta.floorTheme === theme.id) return;
         if (this.state.cash < theme.cost) {
           client.send("toast", { type: "error", text: `محتاج ${theme.cost} ج.م لأرضية ${theme.titleAr}!` });
           return;
         }
         this.state.cash -= theme.cost;
-        this.state.floorTheme = theme.id;
+        this.state.meta.floorTheme = theme.id;
+        if (theme.cost > 0) this.recordLedger("expense", "decor", `أرضية ${theme.titleAr}`, theme.cost);
         this.refreshAmbience();
-        this.pushLog(`🎨 تم تغيير الأرضية إلى ${theme.titleAr} (راحة المحل: ${this.state.ambienceScore}%)`);
+        this.pushLog(`🎨 تم تغيير الأرضية إلى ${theme.titleAr} (راحة المحل: ${this.state.meta.ambienceScore}%)`);
         client.send("toast", { type: "success", text: `✨ تم تركيب ${theme.titleAr}!` });
       } else {
         const theme = WALL_THEMES.find((t) => t.id === msg.themeId);
-        if (!theme || this.state.wallTheme === theme.id) return;
+        if (!theme || this.state.meta.wallTheme === theme.id) return;
         if (this.state.cash < theme.cost) {
           client.send("toast", { type: "error", text: `محتاج ${theme.cost} ج.م لطلاء ${theme.titleAr}!` });
           return;
         }
         this.state.cash -= theme.cost;
-        this.state.wallTheme = theme.id;
+        this.state.meta.wallTheme = theme.id;
+        if (theme.cost > 0) this.recordLedger("expense", "decor", `طلاء ${theme.titleAr}`, theme.cost);
         this.refreshAmbience();
-        this.pushLog(`🖌️ تم دهان الحوائط بلون ${theme.titleAr} (راحة المحل: ${this.state.ambienceScore}%)`);
+        this.pushLog(`🖌️ تم دهان الحوائط بلون ${theme.titleAr} (راحة المحل: ${this.state.meta.ambienceScore}%)`);
         client.send("toast", { type: "success", text: `🎨 تم تطبيق لون ${theme.titleAr}!` });
       }
       this.persistGroup();
     });
 
-    this.onMessage("buy_decor_prop", (client, msg: { propId: string }) => {
-      const prop = DECOR_PROPS_CATALOG.find((p) => p.id === msg.propId);
-      if (!prop) return;
-      if (this.state.decorProps.includes(prop.id)) {
-        client.send("toast", { type: "info", text: "الديكور ده موجود بالفعل في المحل ✅" });
-        return;
+    this.onMessage(
+      "buy_decor_prop",
+      (client, msg: { propId: string; x?: number; z?: number; rot?: number }) => {
+        const prop = DECOR_PROPS_CATALOG.find((p) => p.id === msg.propId);
+        if (!prop) return;
+        const isUniqueFixed = prop.id === "fairy_lights" || prop.id === "pendant_lamps";
+        if (isUniqueFixed && this.state.meta.decorProps.includes(prop.id)) {
+          client.send("toast", { type: "info", text: "الديكور ده موجود بالفعل في المحل ✅" });
+          return;
+        }
+        if (this.state.cash < prop.cost) {
+          client.send("toast", { type: "error", text: `محتاج ${prop.cost} ج.م لشراء ${prop.titleAr}!` });
+          return;
+        }
+        this.state.cash -= prop.cost;
+        if (!this.state.meta.decorProps.includes(prop.id)) {
+          this.state.meta.decorProps.push(prop.id);
+        }
+        if (!isUniqueFixed) {
+          const dec: PlacedDecorRecord = {
+            id: `dec_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+            propId: prop.id,
+            x: clamp(typeof msg.x === "number" ? Math.round(msg.x * 100) / 100 : -5.6, SHOP_FLOOR_BOUNDS.minX + 0.35, SHOP_FLOOR_BOUNDS.maxX - 0.35),
+            z: clamp(typeof msg.z === "number" ? Math.round(msg.z * 100) / 100 : -7.6, SHOP_FLOOR_BOUNDS.minZ + 0.35, SHOP_FLOOR_BOUNDS.maxZ - 0.35),
+            rot: ((Math.round((Number(msg.rot) || 0) * 2) / 2) % 4 + 4) % 4,
+          };
+          this.placedDecor.push(dec);
+          this.state.meta.placedDecorJson = JSON.stringify(this.placedDecor);
+        }
+        this.recordLedger("expense", "decor", prop.titleAr, prop.cost);
+        this.refreshAmbience();
+        this.grantShopXp(10);
+        this.advanceLiveTasks("buy_decor", 1);
+        this.pushLog(`${prop.emoji} تم إضافة ${prop.titleAr} (راحة المحل: ${this.state.meta.ambienceScore}%)`);
+        client.send("toast", { type: "success", text: `${prop.emoji} تم تركيب ${prop.titleAr}!` });
+        this.persistGroup();
+      },
+    );
+
+    this.onMessage("move_decor", (client, msg: { decorId: string; x: number; z: number; rot: number }) => {
+      const dec = this.placedDecor.find((d) => d.id === msg?.decorId);
+      if (!dec) return;
+      dec.x = clamp(Math.round(Number(msg.x) * 100) / 100, SHOP_FLOOR_BOUNDS.minX + 0.25, SHOP_FLOOR_BOUNDS.maxX - 0.25);
+      dec.z = clamp(Math.round(Number(msg.z) * 100) / 100, SHOP_FLOOR_BOUNDS.minZ + 0.25, SHOP_FLOOR_BOUNDS.maxZ - 0.25);
+      dec.rot = ((Math.round((Number(msg.rot) || 0) * 2) / 2) % 4 + 4) % 4;
+      this.state.meta.placedDecorJson = JSON.stringify(this.placedDecor);
+      this.pushLog("🪴 تم ضبط مكان الديكور بدقة.");
+      client.send("toast", { type: "success", text: "✅ تم حفظ مكان الديكور!" });
+      this.persistGroup();
+    });
+
+    this.onMessage("remove_decor", (client, msg: { decorId: string }) => {
+      const idx = this.placedDecor.findIndex((d) => d.id === msg?.decorId);
+      if (idx < 0) return;
+      const removed = this.placedDecor.splice(idx, 1)[0];
+      const prop = DECOR_PROPS_CATALOG.find((p) => p.id === removed.propId);
+      const refund = Math.max(40, Math.round((prop?.cost ?? 160) * 0.5));
+      this.state.cash += refund;
+      this.state.meta.placedDecorJson = JSON.stringify(this.placedDecor);
+      if (!this.placedDecor.some((d) => d.propId === removed.propId)) {
+        const dIdx = this.state.meta.decorProps.indexOf(removed.propId);
+        if (dIdx >= 0) this.state.meta.decorProps.splice(dIdx, 1);
       }
-      if (this.state.cash < prop.cost) {
-        client.send("toast", { type: "error", text: `محتاج ${prop.cost} ج.م لشراء ${prop.titleAr}!` });
-        return;
-      }
-      this.state.cash -= prop.cost;
-      this.state.decorProps.push(prop.id);
       this.refreshAmbience();
-      this.pushLog(`${prop.emoji} تم إضافة ${prop.titleAr} (راحة المحل: ${this.state.ambienceScore}%)`);
-      client.send("toast", { type: "success", text: `${prop.emoji} تم تركيب ${prop.titleAr}!` });
+      this.pushLog(`🗑️ تم سحب الديكور (+${refund} ج.م)`);
+      client.send("toast", { type: "info", text: `💰 تم إزالة الديكور (+${refund} ج.م)` });
       this.persistGroup();
     });
 
@@ -750,6 +1149,10 @@ export class ShopRoom extends Room<ShopRoomState> {
       this.state.gridSize = exp.gridSize;
       this.state.level = Math.max(this.state.level, exp.tier);
       this.state.reputation = clamp(this.state.reputation + 8, 0, 100);
+      this.syncWalkableGrid();
+      this.grantShopXp(35);
+      this.advanceLiveTasks("expand_or_fridge", 1);
+      this.recordLedger("expense", "furniture", `توسعة ${exp.labelAr}`, exp.cost);
       this.pushLog(`🏗️ مبروك! تم توسيع المحل إلى ${exp.labelAr}`);
       client.send("toast", { type: "success", text: `🎉 تم التوسعة إلى ${exp.labelAr}!` });
       this.persistGroup();
@@ -792,7 +1195,7 @@ export class ShopRoom extends Room<ShopRoomState> {
 
     this.onMessage("clean_shop", () => {
       this.state.cleanliness = clamp(this.state.cleanliness + 25, 0, 100);
-      this.state.emptyBoxesOnFloor = 0;
+      this.state.meta.emptyBoxesOnFloor = 0;
       this.pushLog("🧹 المحل اتنضف واتشالت الكراتين وبقى يلمع!");
       this.persistGroup();
     });
@@ -873,22 +1276,26 @@ export class ShopRoom extends Room<ShopRoomState> {
         }
         this.state.cash -= cost;
         this.state.shiftCosts += cost;
+        this.shiftWholesaleSpent += cost;
+        this.recordLedger("expense", "wholesale", `توريد ${supplier.nameAr}`, cost);
         this.state.stockQuality = Math.round((this.state.stockQuality + supplier.quality) / 2);
 
-        // Also top up stocked shelves or spawn sidewalk boxes so the two systems stay unified!
-        this.boxSeq += 1;
-        const prod = MARKET_PRODUCTS[this.boxSeq % MARKET_PRODUCTS.length];
-        const box = new SidewalkBoxState();
-        box.id = `box_${this.boxSeq}`;
-        box.productId = prod.id;
-        box.labelAr = prod.labelAr;
-        box.emoji = prod.emoji;
-        box.units = prod.boxCapacity;
-        box.maxUnits = prod.boxCapacity;
-        this.state.sidewalkBoxes.set(box.id, box);
-        this.state.stock += qty;
+        // Spawn physical sidewalk delivery boxes cleanly without double-counting stock
+        const boxCount = Math.max(1, Math.min(3, Math.ceil(qty / 12)));
+        for (let i = 0; i < boxCount; i++) {
+          this.boxSeq += 1;
+          const prod = MARKET_PRODUCTS[this.boxSeq % MARKET_PRODUCTS.length];
+          const box = new SidewalkBoxState();
+          box.id = `box_${this.boxSeq}`;
+          box.productId = prod.id;
+          box.labelAr = prod.labelAr;
+          box.emoji = prod.emoji;
+          box.units = prod.boxCapacity;
+          box.maxUnits = prod.boxCapacity;
+          this.state.sidewalkBoxes.set(box.id, box);
+        }
 
-        this.pushLog(`📦 توريد +${qty} قطعة من ${supplier.nameAr} (-${cost} ج.م) + كرتونة على الرصيف`);
+        this.pushLog(`📦 توريد ${boxCount} كرتونة على الرصيف من ${supplier.nameAr} (-${cost} ج.م)`);
         this.persistGroup();
       },
     );
@@ -902,6 +1309,7 @@ export class ShopRoom extends Room<ShopRoomState> {
         }
         this.state.cash -= 400;
         this.state.cameraInstalled = true;
+        this.recordLedger("expense", "furniture", "تركيب كاميرا مراقبة", 400);
         this.pushLog("📹 تم تركيب كاميرات مراقبة! وداعًا للسرقات.");
       } else if (msg.action === "loan") {
         if (this.state.debt >= 5000) {
@@ -910,6 +1318,7 @@ export class ShopRoom extends Room<ShopRoomState> {
         }
         this.state.cash += 1500;
         this.state.debt += 1800;
+        this.recordLedger("income", "loan", "تمويل أستاذ رأفت", 1500);
         this.pushLog("🏦 أستاذ رأفت موّلكم بـ 1500 ج.م (السداد 1800 ج.م).");
       } else if (msg.action === "repay") {
         if (this.state.debt <= 0) return;
@@ -917,6 +1326,7 @@ export class ShopRoom extends Room<ShopRoomState> {
         if (pay <= 0) return;
         this.state.cash -= pay;
         this.state.debt -= pay;
+        this.recordLedger("expense", "loan", "سداد قرض", pay);
         this.pushLog(`💸 سداد جزء من القرض: -${pay} ج.م`);
       }
       this.persistGroup();
@@ -978,20 +1388,54 @@ export class ShopRoom extends Room<ShopRoomState> {
       p.z = clamp(Number(msg?.z) || 0, -26, 8);
     });
 
+    this.onMessage("reset_project", (client) => {
+      const fresh = gameStore.resetAllData();
+      const freshGroup = fresh.groups["grp_demo01"] || Object.values(fresh.groups)[0];
+      const freshPlot = fresh.plots[this.state.plotId] || fresh.plots["p_006"];
+      if (freshGroup) {
+        this.state.shiftActive = false;
+        this.state.shopOpen = false;
+        this.state.shiftTimeLeft = 180;
+        this.state.dayClockMinutes = 540;
+        this.state.meta.onboardingClaimed = false;
+        this.state.deliveries.clear();
+        this.state.customers.clear();
+        this.state.heldBoxes.clear();
+        this.state.logFeed.clear();
+        this.custMeta.clear();
+        this.syncFromGroupAndPlot(this.state, freshGroup, freshPlot);
+        this.pushLog("🔄 تم بدء المشروع من جديد برأس مال 5,000 ج.م!");
+        this.broadcast("project_reset");
+        client.send("toast", { type: "success", text: "🔄 تم تصفير البيانات وبدء مشروع جديد!" });
+      }
+    });
+
     this.setSimulationInterval((dt) => this.tick(dt), 250);
   }
 
-  onJoin(client: Client, options: { playerName?: string; role?: RoleId }) {
+  onJoin(client: Client, options: { playerName?: string; role?: RoleId; userId?: string; selectedSkin?: string }) {
+    const profile = projectService.getProfile(options?.userId);
     const p = new ShopPlayerState();
     p.sessionId = client.sessionId;
-    p.name = String(options?.playerName || "شريك").slice(0, 20);
+    p.userId = String(options?.userId || profile?.userId || "");
+    p.name = String(options?.playerName || profile?.displayName || "شريك").slice(0, 20);
+    p.selectedSkin = String(options?.selectedSkin || profile?.selectedSkin || options?.role || "manager");
     p.role = (options?.role as RoleId) || "ops";
     p.x = (Math.random() - 0.5) * 1.6;
     p.z = -7.2;
     this.state.players.set(client.sessionId, p);
   }
 
-  onLeave(client: Client) {
+  async onLeave(client: Client, consented?: boolean) {
+    // Allow 25s automatic reconnection on brief mobile/Wi-Fi drops so held box & role stay intact!
+    if (!consented) {
+      try {
+        await this.allowReconnection(client, 25);
+        return;
+      } catch {
+        // Reconnection window expired; fall through to normal cleanup
+      }
+    }
     this.state.players.delete(client.sessionId);
     // Drop any box held by disconnected player onto the sidewalk so stock is never lost!
     const held = this.state.heldBoxes.get(client.sessionId);
@@ -1010,6 +1454,10 @@ export class ShopRoom extends Room<ShopRoomState> {
       this.state.heldBoxes.delete(client.sessionId);
       this.persistGroup();
     }
+  }
+
+  onDispose() {
+    this.persistGroup();
   }
 
   private syncFromGroupAndPlot(
@@ -1037,13 +1485,35 @@ export class ShopRoom extends Room<ShopRoomState> {
 
     state.gridTier = sm.gridTier;
     state.gridSize = getGridSizeForTier(sm.gridTier);
-    state.emptyBoxesOnFloor = sm.emptyBoxesOnFloor;
-    state.aiCashierHired = sm.aiCashierHired;
-    state.floorTheme = sm.floorTheme || "terracotta_cream";
-    state.wallTheme = sm.wallTheme || "pastel_cream";
-    state.decorProps.clear();
-    for (const dp of sm.decorProps || []) state.decorProps.push(dp);
-    state.ambienceScore = calcAmbienceScore(state.floorTheme, state.wallTheme, sm.decorProps || [], state.cleanliness);
+    state.meta.emptyBoxesOnFloor = sm.emptyBoxesOnFloor;
+    state.meta.aiCashierHired = sm.aiCashierHired;
+    state.meta.warehousePorterHired = Boolean(sm.warehousePorterHired);
+    state.meta.antiTheftGatesInstalled = Boolean(sm.antiTheftGatesInstalled);
+    state.meta.acUnitInstalled = Boolean(sm.acUnitInstalled);
+    state.meta.porterStatus = "idle";
+    state.meta.porterProductId = "";
+    this.completedTaskIds = Array.isArray(sm.completedTaskIds) ? [...sm.completedTaskIds] : [];
+    this.placedDecor = Array.isArray(sm.placedDecor) ? sm.placedDecor.map((d) => ({ ...d })) : [];
+    state.meta.placedDecorJson = JSON.stringify(this.placedDecor);
+    this.liveTasks =
+      Array.isArray(sm.liveTasks) && sm.liveTasks.length >= 3
+        ? sm.liveTasks.map((t) => ({ ...t }))
+        : pickNonRepetitiveTasks(3, this.completedTaskIds);
+    state.meta.liveTasksJson = JSON.stringify(this.liveTasks);
+    this.deptLevels = { essentials: 1, ...(sm.departmentLevels || {}) };
+    state.meta.departmentsJson = JSON.stringify(this.deptLevels);
+    state.meta.floorTheme = sm.floorTheme || "terracotta_cream";
+    state.meta.wallTheme = sm.wallTheme || "pastel_cream";
+    state.meta.decorProps.clear();
+    for (const dp of sm.decorProps || []) state.meta.decorProps.push(dp);
+    state.meta.ledgerJson = JSON.stringify(sm.ledger || []);
+    state.meta.shiftHistoryJson = JSON.stringify(sm.shiftHistory || []);
+    state.meta.ambienceScore = calcAmbienceScore(
+      state.meta.floorTheme,
+      state.meta.wallTheme,
+      sm.decorProps || [],
+      state.cleanliness,
+    );
 
     state.products.clear();
     for (const mp of MARKET_PRODUCTS) {
@@ -1052,6 +1522,7 @@ export class ShopRoom extends Room<ShopRoomState> {
       ps.labelAr = mp.labelAr;
       ps.emoji = mp.emoji;
       ps.category = mp.category;
+      ps.department = mp.department;
       ps.wholesaleCost = mp.wholesaleCost;
       ps.marketPrice = mp.recommendedPrice;
       ps.retailPrice = sm.retailPrices[mp.id] ?? mp.recommendedPrice;
@@ -1077,7 +1548,10 @@ export class ShopRoom extends Room<ShopRoomState> {
       const slots: ShelfSlotRecord[] =
         Array.isArray(f.slots) && f.slots.length > 0
           ? f.slots
-          : f.kind === "shelf_mint" || f.kind === "fridge_double"
+          : f.kind === "shelf_mint" ||
+              f.kind === "fridge_double" ||
+              f.kind === "stand_produce" ||
+              f.kind.startsWith("dept_")
             ? this.initDefaultSlots(f.productA, f.countA, f.productB, f.countB, fs.maxPerSlot)
             : [];
       fs.slotsJson = JSON.stringify(slots);
@@ -1103,9 +1577,30 @@ export class ShopRoom extends Room<ShopRoomState> {
       state.plotId = plot.id;
       state.shopName = plot.shopName || group.name;
       state.businessType = plot.businessType === "empty" ? "supermarket" : plot.businessType;
-      state.level = Math.max(1, plot.level);
+      state.level = getShopLevelInfo(state.xp).level;
       state.rentPerDay = plot.rentPerDay;
+    } else {
+      state.level = getShopLevelInfo(state.xp).level;
     }
+    this.syncWalkableGrid(state);
+  }
+
+  private syncWalkableGrid(targetState = this.state) {
+    const out: PlacedFurnitureRecord[] = [];
+    targetState.furniture.forEach((f) => {
+      out.push({
+        id: f.id,
+        kind: f.kind,
+        gx: f.gx,
+        gz: f.gz,
+        rot: f.rot,
+        productA: f.productA,
+        countA: f.countA,
+        productB: f.productB,
+        countB: f.countB,
+      });
+    });
+    targetState.meta.walkableGridJson = JSON.stringify(getWalkableGrid(out, targetState.gridSize));
   }
 
   private recalculateTotalStock(targetState = this.state) {
@@ -1115,7 +1610,12 @@ export class ShopRoom extends Room<ShopRoomState> {
     });
 
     targetState.furniture.forEach((f) => {
-      if (f.kind === "shelf_mint" || f.kind === "fridge_double") {
+      if (
+        f.kind === "shelf_mint" ||
+        f.kind === "fridge_double" ||
+        f.kind === "stand_produce" ||
+        f.kind.startsWith("dept_")
+      ) {
         const slots = this.getFurnitureSlots(f);
         if (slots.length > 0) {
           for (const sl of slots) {
@@ -1187,7 +1687,14 @@ export class ShopRoom extends Room<ShopRoomState> {
   }
 
   private getFurnitureSlots(f: FurnitureSlotState): ShelfSlotRecord[] {
-    if (f.kind !== "shelf_mint" && f.kind !== "fridge_double") return [];
+    if (
+      f.kind !== "shelf_mint" &&
+      f.kind !== "fridge_double" &&
+      f.kind !== "stand_produce" &&
+      !f.kind.startsWith("dept_")
+    ) {
+      return [];
+    }
     try {
       const parsed = JSON.parse(f.slotsJson || "[]") as ShelfSlotRecord[];
       if (Array.isArray(parsed) && parsed.length > 0) return parsed;
@@ -1210,12 +1717,17 @@ export class ShopRoom extends Room<ShopRoomState> {
   }
 
   private refreshAmbience() {
-    const props = Array.from(this.state.decorProps).filter((x): x is string => Boolean(x));
-    this.state.ambienceScore = calcAmbienceScore(
-      this.state.floorTheme,
-      this.state.wallTheme,
+    const props = Array.from(this.state.meta.decorProps).filter((x): x is string => Boolean(x));
+    this.state.meta.ambienceScore = calcAmbienceScore(
+      this.state.meta.floorTheme,
+      this.state.meta.wallTheme,
       props,
       this.state.cleanliness,
+    );
+    this.advanceLiveTasks(
+      "rep_ambience_45",
+      Math.round((this.state.reputation + this.state.meta.ambienceScore) * 0.5),
+      true,
     );
   }
 
@@ -1223,9 +1735,9 @@ export class ShopRoom extends Room<ShopRoomState> {
     return {
       cash: this.state.cash,
       shiftRevenue: this.state.shiftRevenue,
-      tipsEarned: this.state.tipsEarned,
+      tipsEarned: this.state.meta.tipsEarned,
       customersServed: this.state.customersServed,
-      mistakeCount: this.state.mistakeCount,
+      mistakeCount: this.state.meta.mistakeCount,
       xp: this.state.xp,
       reputation: this.state.reputation,
       hype: this.state.hype,
@@ -1233,6 +1745,11 @@ export class ShopRoom extends Room<ShopRoomState> {
       checkoutDurations: this.checkoutDurations,
       getCustomer: (id) => this.state.customers.get(id),
       getCartUnitCount: (id) => this.custMeta.get(id)?.cart?.reduce((s, c) => s + c.qty, 0) || 0,
+      getCartWholesaleCost: (id) =>
+        this.custMeta.get(id)?.cart?.reduce((sum, line) => {
+          const prod = MARKET_PRODUCT_MAP[line.productId];
+          return sum + (prod ? prod.wholesaleCost : 12) * Math.max(1, line.qty);
+        }, 0) || 0,
       removeCustomer: (id) => {
         this.custMeta.delete(id);
         this.state.customers.delete(id);
@@ -1244,16 +1761,22 @@ export class ShopRoom extends Room<ShopRoomState> {
         this.state.shiftRevenue += amt;
       },
       addTipsEarned: (amt) => {
-        this.state.tipsEarned += amt;
+        this.state.meta.tipsEarned += amt;
+      },
+      recordCheckoutFinancials: (salesAmount, tipBonus, cogsCost, customerName) => {
+        this.shiftCogs += cogsCost;
+        if (salesAmount > 0) this.recordLedger("income", "sales", `مبيعات (${customerName})`, salesAmount);
+        if (tipBonus > 0) this.recordLedger("income", "tips", `بقشيش (${customerName})`, tipBonus);
       },
       incrementCustomersServed: () => {
         this.state.customersServed += 1;
+        this.advanceLiveTasks("checkout_customers", 1);
       },
       incrementMistakeCount: () => {
-        this.state.mistakeCount += 1;
+        this.state.meta.mistakeCount += 1;
       },
       addXp: (amt) => {
-        this.state.xp += amt;
+        this.grantShopXp(amt);
       },
       adjustMoodMetrics: (repDelta, hypeDelta, cleanDelta) => {
         if (repDelta !== 0) this.state.reputation = clamp(this.state.reputation + repDelta, 0, 100);
@@ -1265,10 +1788,14 @@ export class ShopRoom extends Room<ShopRoomState> {
     };
   }
 
-  private findOpenGridCell(list: PlacedFurnitureRecord[]): { gx: number; gz: number } | null {
+  private findOpenGridCell(
+    list: PlacedFurnitureRecord[],
+    kind: FurnitureKind | string = "shelf_mint",
+    rot = 0,
+  ): { gx: number; gz: number } | null {
     for (let z = 1; z < this.state.gridSize - 2; z++) {
-      for (let x = 1; x < this.state.gridSize - 1; x++) {
-        if (isValidGridPlacement(list, this.state.gridSize, x, z)) {
+      for (let x = 0; x < this.state.gridSize; x++) {
+        if (isValidGridPlacement(list, this.state.gridSize, x, z, undefined, kind, rot)) {
           return { gx: x, gz: z };
         }
       }
@@ -1276,17 +1803,44 @@ export class ShopRoom extends Room<ShopRoomState> {
     return null;
   }
 
+  private recordLedger(
+    kind: LedgerEntry["kind"],
+    category: LedgerEntry["category"],
+    labelAr: string,
+    amount: number,
+  ) {
+    const safeAmt = Math.round(Math.max(0, amount));
+    if (safeAmt <= 0) return;
+    const group = gameStore.getGroup(this.state.groupId);
+    if (!group) return;
+    const sm = ensureSupermarketData(group);
+    const entry: LedgerEntry = {
+      id: `ldg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+      timestamp: Date.now(),
+      shiftNumber: this.state.shiftNumber,
+      kind,
+      category,
+      labelAr,
+      amount: safeAmt,
+    };
+    sm.ledger = [entry, ...(sm.ledger || [])].slice(0, 120);
+    this.state.meta.ledgerJson = JSON.stringify(sm.ledger);
+  }
+
   private startShift(client: Client) {
     this.state.shopOpen = true;
     this.state.shiftActive = true;
-    this.state.shiftTimeLeft = 90;
+    this.state.shiftTimeLeft = 180;
     this.state.dayClockMinutes = 540; // 9:00 AM
     this.state.customersServed = 0;
     this.state.customersLost = 0;
     this.state.shiftRevenue = 0;
     this.state.shiftCosts = 0;
-    this.state.tipsEarned = 0;
-    this.state.mistakeCount = 0;
+    this.shiftCogs = 0;
+    this.shiftWholesaleSpent = 0;
+    this.shiftEventDelta = 0;
+    this.state.meta.tipsEarned = 0;
+    this.state.meta.mistakeCount = 0;
     this.checkoutDurations = [];
     this.state.orders.clear();
     this.state.customers.clear();
@@ -1301,9 +1855,22 @@ export class ShopRoom extends Room<ShopRoomState> {
     this.shiftEvents = [];
     this.trafficMult = 1.0;
 
-    // Pick a trending product for the day!
-    const trendProd = MARKET_PRODUCTS[Math.floor(Math.random() * MARKET_PRODUCTS.length)];
-    this.state.trendingProductId = trendProd.id;
+    // Weekly salary deduction for hired Warehouse Porter on the first day of every new week
+    if (this.state.meta.warehousePorterHired && this.state.shiftNumber > 1 && this.state.shiftNumber % 7 === 1) {
+      const weeklySalary = 350;
+      const paid = Math.min(this.state.cash, weeklySalary);
+      this.state.cash = Math.max(0, this.state.cash - paid);
+      this.state.shiftCosts += paid;
+      this.recordLedger("expense", "wages", `مرتب أسبوعي لموظف المخزن (أسبوع ${Math.ceil(this.state.shiftNumber / 7)})`, paid);
+      this.pushLog(`👷 مرتب أول الأسبوع لموظف المخزن: -${paid} ج.م`);
+      client.send("toast", { type: "info", text: `👷 خصم المرتب الأسبوعي لموظف المخزن (-${paid} ج.م)` });
+    }
+
+    // Pick a trending product from unlocked departments
+    const unlockedProds = MARKET_PRODUCTS.filter((p) => (this.deptLevels[p.department] || 0) >= 1);
+    const pool = unlockedProds.length > 0 ? unlockedProds : MARKET_PRODUCTS;
+    const trendProd = pool[Math.floor(Math.random() * pool.length)];
+    this.state.meta.trendingProductId = trendProd.id;
     this.state.products.forEach((p) => {
       p.isTrending = p.id === trendProd.id;
     });
@@ -1314,7 +1881,7 @@ export class ShopRoom extends Room<ShopRoomState> {
   }
 
   private spawnCustomerAgent() {
-    const maxCusts = this.state.ambienceScore >= 65 ? 9 : 7;
+    const maxCusts = this.state.meta.ambienceScore >= 65 ? 9 : 7;
     if (!this.state.shopOpen || this.state.customers.size >= maxCusts) return;
     const doorX = Math.floor(this.state.gridSize / 2);
     const doorZ = this.state.gridSize - 1;
@@ -1349,7 +1916,7 @@ export class ShopRoom extends Room<ShopRoomState> {
     c.state = "shopping";
     c.gx = doorX;
     c.gz = doorZ;
-    const ambienceBonus = Math.round(this.state.ambienceScore * 0.12);
+    const ambienceBonus = Math.round(this.state.meta.ambienceScore * 0.12);
     c.maxPatience = (c.mood === "impatient" ? 24 : this.state.hype > 70 ? 30 : 38) + ambienceBonus;
     c.patience = c.maxPatience;
     c.isShoplifter = c.mood === "normal" && Math.random() < 0.09;
@@ -1363,14 +1930,16 @@ export class ShopRoom extends Room<ShopRoomState> {
             ? "📸 بصوّر المحل"
             : "🛒 بيدوّر على طلباته";
 
-    // Build 1-3 item shopping list prioritizing trending product
+    // Build 1-3 item shopping list from unlocked departments (prioritizing trending product)
+    const unlockedPool = MARKET_PRODUCTS.filter((p) => (this.deptLevels[p.department] || 0) >= 1);
+    const activePool = unlockedPool.length > 0 ? unlockedPool : MARKET_PRODUCTS;
     const countWanted = 1 + Math.floor(Math.random() * 3);
     const wantedIds: string[] = [];
     for (let i = 0; i < countWanted; i++) {
-      const useTrend = i === 0 && this.state.trendingProductId && Math.random() < 0.45;
+      const useTrend = i === 0 && this.state.meta.trendingProductId && Math.random() < 0.45;
       const pick = useTrend
-        ? MARKET_PRODUCT_MAP[this.state.trendingProductId]
-        : MARKET_PRODUCTS[Math.floor(Math.random() * MARKET_PRODUCTS.length)];
+        ? MARKET_PRODUCT_MAP[this.state.meta.trendingProductId]
+        : activePool[Math.floor(Math.random() * activePool.length)];
       if (pick) wantedIds.push(pick.id);
     }
 
@@ -1390,51 +1959,71 @@ export class ShopRoom extends Room<ShopRoomState> {
   }
 
   private findShelfTargetForProduct(productId: string): { gx: number; gz: number } | null {
-    let fallback: { gx: number; gz: number } | null = null;
-    const checkedCells = (s: { gx: number; gz: number }) => `${s.gx},${s.gz}`;
-    const first = this.state.furniture.forEach((f) => {
-      if (f.kind !== "shelf_mint" && f.kind !== "fridge_double") return;
-      const slots = this.getFurnitureSlots(f);
-      if (slots.some((sl) => sl.productId === productId && sl.count > 0) || (f.productA === productId && f.countA > 0) || (f.productB === productId && f.countB > 0)) {
-        fallback = { gx: f.gx, gz: f.gz };
-      } else if (!fallback && (slots.some((sl) => sl.productId === productId) || f.productA === productId || f.productB === productId)) {
-        fallback = { gx: f.gx, gz: f.gz };
+    const list = this.exportFurnitureList();
+    const blocked = buildBlockedTilesSet(list, this.state.gridSize);
+    let exactStockMatch: PlacedFurnitureRecord | null = null;
+    let assignedMatch: PlacedFurnitureRecord | null = null;
+    let fallbackDisplay: PlacedFurnitureRecord | null = null;
+
+    for (const f of list) {
+      if (
+        f.kind !== "shelf_mint" &&
+        f.kind !== "fridge_double" &&
+        f.kind !== "stand_produce" &&
+        !f.kind.startsWith("dept_")
+      ) {
+        continue;
       }
-    });
-    void checkedCells;
-    void first;
-    if (!fallback) {
-      this.state.furniture.forEach((f) => {
-        if (!fallback && (f.kind === "shelf_mint" || f.kind === "fridge_double")) {
-          fallback = { gx: f.gx, gz: f.gz };
-        }
-      });
+      if (!fallbackDisplay) fallbackDisplay = f;
+      const slots = f.slots || [];
+      if (
+        slots.some((sl) => sl.productId === productId && sl.count > 0) ||
+        (f.productA === productId && f.countA > 0) ||
+        (f.productB === productId && f.countB > 0)
+      ) {
+        exactStockMatch = f;
+        break;
+      }
+      if (
+        !assignedMatch &&
+        (slots.some((sl) => sl.productId === productId) || f.productA === productId || f.productB === productId)
+      ) {
+        assignedMatch = f;
+      }
     }
-    return fallback;
+
+    const chosen = exactStockMatch || assignedMatch || fallbackDisplay;
+    if (!chosen) return null;
+    // Always stop at a walkable anchor strictly outside & in front of the furniture!
+    return getFurnitureInteractionAnchor(chosen, this.state.gridSize, blocked);
   }
 
   private findCheckoutCounterPos(queueIndex = 0): { id: string; gx: number; gz: number } {
-    let best = { id: "furn_counter_1", gx: 2, gz: Math.min(this.state.gridSize - 1, 8 + queueIndex) };
+    const list = this.exportFurnitureList();
+    const blocked = buildBlockedTilesSet(list, this.state.gridSize);
+    const counters = list.filter((f) => f.kind === "counter_coral");
+    if (counters.length === 0) {
+      return { id: "furn_counter_1", gx: 2, gz: Math.min(this.state.gridSize - 1, 8 + queueIndex) };
+    }
+    let bestCounter = counters[0];
     let bestLoad = 999;
-    this.state.furniture.forEach((f) => {
-      if (f.kind !== "counter_coral") return;
+    for (const f of counters) {
       let load = 0;
       this.custMeta.forEach((m) => {
         if (m.counterId === f.id) load += 1;
       });
       if (load < bestLoad) {
         bestLoad = load;
-        const slotZ = Math.min(this.state.gridSize - 1, f.gz + 1 + Math.min(2, load));
-        const slotX = clamp(f.gx + (load >= 3 ? 1 : 0), 0, this.state.gridSize - 1);
-        best = { id: f.id, gx: slotX, gz: slotZ };
+        bestCounter = f;
       }
-    });
-    return best;
+    }
+    const anchors = getCheckoutQueueAnchors(bestCounter, this.state.gridSize, 6, blocked);
+    const slot = anchors[Math.min(anchors.length - 1, Math.max(0, bestLoad + queueIndex))];
+    return { id: bestCounter.id, gx: slot.gx, gz: slot.gz };
   }
 
   private stepCustomerAI() {
-    const blocked = new Set<string>();
-    this.state.furniture.forEach((f) => blocked.add(`${f.gx},${f.gz}`));
+    const blocked = buildBlockedTilesSet(this.exportFurnitureList(), this.state.gridSize);
 
     const toRemove: string[] = [];
     this.state.customers.forEach((c, id) => {
@@ -1563,6 +2152,21 @@ export class ShopRoom extends Room<ShopRoomState> {
         const dist = Math.abs(c.gx - c.targetGx) + Math.abs(c.gz - c.targetGz);
         if (dist <= 1) {
           if (c.isShoplifter) {
+            if (this.state.meta.antiTheftGatesInstalled && !meta.frozenByGate) {
+              meta.frozenByGate = true;
+              meta.pauseTicks = 12; // freeze thief 3 seconds at security gates
+              c.thoughtBubble = "🚨 بوابات السكيورتي صفرت!";
+              this.broadcast("security_alarm", { customerId: id, caughtAuto: this.state.cameraInstalled });
+              if (this.state.cameraInstalled) {
+                this.state.cash += 50;
+                this.grantShopXp(20);
+                this.pushLog(`🚨📹 السكيورتي والكاميرا قبضوا على ${c.nameAr} عند البوابة (+50 ج.م)!`);
+                toRemove.push(id);
+                return;
+              }
+              this.pushLog(`🚨 إنذار بوابات السكيورتي! اضغط على ${c.nameAr} للقبض عليه!`);
+              return;
+            }
             this.state.cash = Math.max(0, this.state.cash - 40);
             this.pushLog(`🏃 السارق ${c.nameAr} هرب ببضاعة (-40 ج.م)!`);
           }
@@ -1594,6 +2198,11 @@ export class ShopRoom extends Room<ShopRoomState> {
   }
 
   private tick(dt: number) {
+    this.autoSaveAccum += dt;
+    if (this.autoSaveAccum >= 60000) {
+      this.autoSaveAccum = 0;
+      this.persistGroup();
+    }
     if (this.state.voteId && Date.now() >= this.state.voteEndsAt) {
       this.finalizeVote();
     }
@@ -1627,6 +2236,43 @@ export class ShopRoom extends Room<ShopRoomState> {
       if (arrived.length > 0) this.persistGroup();
     }
 
+    // Automated Warehouse Porter NPC: hauls sidewalk delivery boxes 1-by-1 into the Backroom Storage!
+    if (this.state.meta.warehousePorterHired) {
+      if (this.state.meta.porterStatus === "idle") {
+        const firstBoxId = Array.from(this.state.sidewalkBoxes.keys())[0];
+        if (firstBoxId) {
+          const sb = this.state.sidewalkBoxes.get(firstBoxId);
+          if (sb) {
+            this.state.sidewalkBoxes.delete(firstBoxId);
+            this.state.meta.porterStatus = "carrying";
+            this.state.meta.porterProductId = sb.productId;
+            this.porterTimerMs = 4200;
+            this.persistGroup();
+          }
+        }
+      } else if (this.state.meta.porterStatus === "carrying") {
+        this.porterTimerMs -= dt;
+        if (this.porterTimerMs <= 0) {
+          const pState = this.state.products.get(this.state.meta.porterProductId);
+          const prod = MARKET_PRODUCT_MAP[this.state.meta.porterProductId];
+          if (pState) pState.storageBoxes += 1;
+          this.recalculateTotalStock();
+          this.state.meta.porterStatus = "returning";
+          this.state.meta.porterProductId = "";
+          this.porterTimerMs = 2400;
+          if (prod) {
+            this.pushLog(`👷 موظف المخزن نقل كرتونة ${prod.emoji} ${prod.labelAr} للمخزن!`);
+          }
+          this.persistGroup();
+        }
+      } else if (this.state.meta.porterStatus === "returning") {
+        this.porterTimerMs -= dt;
+        if (this.porterTimerMs <= 0) {
+          this.state.meta.porterStatus = "idle";
+        }
+      }
+    }
+
     if (!this.state.shiftActive) return;
 
     this.spawnAccum += dt;
@@ -1635,7 +2281,7 @@ export class ShopRoom extends Room<ShopRoomState> {
     this.stepCustomerAI();
 
     // AI Cashier NPC slowly helps clear checking_out customers if hired (never steals customers claimed by a player!)
-    if (this.state.aiCashierHired) {
+    if (this.state.meta.aiCashierHired) {
       this.aiCashierAccum += dt;
       if (this.aiCashierAccum >= 6500) {
         this.aiCashierAccum = 0;
@@ -1644,19 +2290,27 @@ export class ShopRoom extends Room<ShopRoomState> {
           (c) => c.state === "checking_out" && !claimedIds.has(c.id),
         );
         if (firstReady) {
+          const meta = this.custMeta.get(firstReady.id);
+          const aiCogs = (meta?.cart || []).reduce((sum, line) => {
+            const p = MARKET_PRODUCT_MAP[line.productId];
+            return sum + (p ? p.wholesaleCost : 12) * Math.max(1, line.qty);
+          }, 0);
           this.state.cash += firstReady.totalPrice;
           this.state.shiftRevenue += firstReady.totalPrice;
+          this.shiftCogs += aiCogs;
           this.state.customersServed += 1;
+          this.recordLedger("income", "sales", `مبيعات AI (${firstReady.nameAr})`, firstReady.totalPrice);
           this.custMeta.delete(firstReady.id);
           this.state.customers.delete(firstReady.id);
           this.pushLog(`🤖 الكاشير الآلي خدم ${firstReady.nameAr} (+${firstReady.totalPrice} ج.م)`);
+          this.persistGroup();
         }
       }
     }
 
-    // Advance in-game day clock (9:00 AM -> 9:00 PM over ~90s)
+    // Advance in-game day clock (9:00 AM -> 9:00 PM over ~3 minutes = 180s)
     if (this.state.shopOpen) {
-      this.state.dayClockMinutes = Math.min(1260, this.state.dayClockMinutes + 2);
+      this.state.dayClockMinutes = Math.min(1260, this.state.dayClockMinutes + 1);
       if (this.state.dayClockMinutes >= 1260) {
         this.state.shopOpen = false;
         this.pushLog("🕘 الساعة 9:00 مساءً — المحل أغلق أبوابه، باقي الزبائن عند الكاشير.");
@@ -1686,7 +2340,7 @@ export class ShopRoom extends Room<ShopRoomState> {
       eventMultiplier: this.trafficMult,
     });
 
-    const spawnIntervalMs = clamp(Math.round(520000 / Math.max(40, traffic)), 2400, 6500);
+    const spawnIntervalMs = clamp(Math.round(380000 / Math.max(45, traffic)), 1800, 4800);
     if (this.state.shopOpen && this.spawnAccum >= spawnIntervalMs) {
       this.spawnAccum = 0;
       this.spawnCustomerAgent();
@@ -1699,7 +2353,8 @@ export class ShopRoom extends Room<ShopRoomState> {
       const expiredCusts: string[] = [];
       this.state.customers.forEach((cust, id) => {
         if (cust.state === "queued" || cust.state === "checking_out") {
-          const drain = cust.mood === "impatient" ? 1.5 : this.state.ambienceScore >= 70 ? 0.85 : 1.0;
+          const baseDrain = cust.mood === "impatient" ? 1.5 : this.state.meta.ambienceScore >= 70 ? 0.85 : 1.0;
+          const drain = this.state.meta.acUnitInstalled ? baseDrain * 0.75 : baseDrain;
           cust.patience -= drain;
           if (cust.patience <= 0) expiredCusts.push(id);
         }
@@ -1713,7 +2368,7 @@ export class ShopRoom extends Room<ShopRoomState> {
         this.pushLog(`😠 ${lost?.nameAr || "زبون"} زهق من طابور الكاشير ومشي! (-3 سمعة)`);
       }
 
-      if (!this.eventTriggeredThisShift && this.state.shiftTimeLeft <= 56) {
+      if (!this.eventTriggeredThisShift && this.state.shiftTimeLeft <= 115) {
         this.eventTriggeredThisShift = true;
         this.triggerChaosEvent();
       }
@@ -1726,6 +2381,10 @@ export class ShopRoom extends Room<ShopRoomState> {
             const penaltyCash =
               evt.id === "shoplifter" && this.state.cameraInstalled ? 0 : evt.failPenaltyCash;
             this.state.cash = Math.max(0, this.state.cash + penaltyCash);
+            if (penaltyCash < 0) {
+              this.shiftEventDelta += penaltyCash;
+              this.recordLedger("expense", "event", `خسارة حدث (${evt.titleAr})`, Math.abs(penaltyCash));
+            }
             this.state.reputation = clamp(this.state.reputation + evt.failPenaltyRep, 0, 100);
             this.pushLog(`⚠️ محدش لحق الحدث (${evt.titleAr})!`);
           }
@@ -1733,7 +2392,7 @@ export class ShopRoom extends Room<ShopRoomState> {
         }
       }
 
-      if (!this.disputeTriggeredThisShift && this.state.shiftTimeLeft <= 30) {
+      if (!this.disputeTriggeredThisShift && this.state.shiftTimeLeft <= 55) {
         this.disputeTriggeredThisShift = true;
         const d = MANAGER_DISPUTES[Math.floor(Math.random() * MANAGER_DISPUTES.length)];
         this.state.activeDisputeId = d.id;
@@ -1828,14 +2487,22 @@ export class ShopRoom extends Room<ShopRoomState> {
     this.state.customers.clear();
     this.custMeta.clear();
 
-    const electricityBill = 60 + this.state.gridTier * 35 + (this.state.cameraInstalled ? 20 : 0);
-    const wagesCost = this.state.staffCount * 110;
-    const rentCost = this.state.rentPerDay;
+    const electricityBill = 30 + this.state.gridTier * 15 + (this.state.cameraInstalled ? 10 : 0);
+    const hiredStaff = Math.max(0, this.state.staffCount - 1);
+    const wagesCost = hiredStaff * 45 + (this.state.meta.aiCashierHired ? 50 : 0);
+    const rentCost = Math.min(90, Math.max(45, Math.round(this.state.rentPerDay * 0.45)));
     const totalEndDeduction = wagesCost + rentCost + electricityBill;
     this.state.cash = Math.max(0, this.state.cash - totalEndDeduction);
     this.state.shiftCosts += totalEndDeduction;
 
-    const cleanPenalty = this.state.emptyBoxesOnFloor * 3;
+    this.recordLedger("expense", "rent", `إيجار الشيفت #${this.state.shiftNumber}`, rentCost);
+    this.recordLedger("expense", "electricity", `كهرباء الشيفت #${this.state.shiftNumber}`, electricityBill);
+    if (wagesCost > 0) this.recordLedger("expense", "wages", `مرتبات الشيفت #${this.state.shiftNumber}`, wagesCost);
+
+    const operatingExpenses = this.shiftCogs + totalEndDeduction;
+    const netProfit = Math.round(this.state.shiftRevenue - operatingExpenses + this.shiftEventDelta);
+
+    const cleanPenalty = this.state.meta.emptyBoxesOnFloor * 3;
     const effectiveClean = clamp(this.state.cleanliness - cleanPenalty, 0, 100);
 
     const repDelta = calcReputationDelta({
@@ -1855,6 +2522,10 @@ export class ShopRoom extends Room<ShopRoomState> {
     this.state.xp += xpEarned;
     this.state.chapter = getChapterForXp(this.state.xp).level;
 
+    if (this.state.meta.mistakeCount === 0 && netProfit > 0) {
+      this.advanceLiveTasks("profit_2500", netProfit, true);
+    }
+
     const avgSec =
       this.checkoutDurations.length > 0
         ? Math.round(this.checkoutDurations.reduce((a, b) => a + b, 0) / this.checkoutDurations.length)
@@ -1865,11 +2536,14 @@ export class ShopRoom extends Room<ShopRoomState> {
       customersServed: this.state.customersServed,
       customersLost: this.state.customersLost,
       revenue: this.state.shiftRevenue,
-      stockCost: Math.max(0, this.state.shiftCosts - totalEndDeduction),
-      wagesCost: wagesCost + electricityBill,
+      stockCost: this.shiftCogs,
+      cogsCost: this.shiftCogs,
+      wholesaleSpent: this.shiftWholesaleSpent,
+      wagesCost,
       rentCost,
-      eventDelta: 0,
-      netProfit: this.state.shiftRevenue - this.state.shiftCosts,
+      electricityBill,
+      eventDelta: this.shiftEventDelta,
+      netProfit,
       reputationBefore: this.repBeforeShift,
       reputationAfter: repAfter,
       hypeBefore: this.hypeBeforeShift,
@@ -1879,22 +2553,29 @@ export class ShopRoom extends Room<ShopRoomState> {
       sabersNoteAr: SABER_QUOTES[Math.floor(Math.random() * SABER_QUOTES.length)],
       eventsTriggered: [
         ...this.shiftEvents,
-        `⚡ فاتورة الكهرباء: ${electricityBill} ج.م`,
-        `🪙 البقشيش المكتسب: +${this.state.tipsEarned} ج.م`,
-        `✨ تقييم ديكور المحل: ${this.state.ambienceScore}%`,
-        ...(this.state.emptyBoxesOnFloor > 0 ? [`📦 كراتين على الأرض: ${this.state.emptyBoxesOnFloor}`] : []),
+        `⚡ كهرباء: ${electricityBill} ج.م`,
+        `🪙 بقشيش: +${this.state.meta.tipsEarned} ج.م`,
+        `✨ ديكور: ${this.state.meta.ambienceScore}%`,
+        ...(this.state.meta.emptyBoxesOnFloor > 0 ? [`📦 كراتين عالأرض: ${this.state.meta.emptyBoxesOnFloor}`] : []),
       ],
-      tipsEarned: this.state.tipsEarned,
+      tipsEarned: this.state.meta.tipsEarned,
       averageCheckoutSeconds: avgSec,
-      mistakeCount: this.state.mistakeCount,
-      ambienceScore: this.state.ambienceScore,
+      mistakeCount: this.state.meta.mistakeCount,
+      ambienceScore: this.state.meta.ambienceScore,
     };
 
-    this.state.shiftNumber += 1;
+    this.pushLog(
+      `📊 نهاية شيفت #${summary.shiftNumber}: إيراد +${summary.revenue}ج · مصاريف -${operatingExpenses}ج · صافي ${netProfit >= 0 ? "+" : ""}${netProfit}ج`,
+    );
+
     const group = gameStore.getGroup(this.state.groupId);
     if (group) {
       group.shiftsCompleted += 1;
+      const sm = ensureSupermarketData(group);
+      sm.shiftHistory = [summary, ...(sm.shiftHistory || [])].slice(0, 30);
+      this.state.meta.shiftHistoryJson = JSON.stringify(sm.shiftHistory);
     }
+    this.state.shiftNumber += 1;
     this.persistGroup();
 
     this.broadcast("shift_summary", summary);
@@ -1918,11 +2599,18 @@ export class ShopRoom extends Room<ShopRoomState> {
 
       const sm = ensureSupermarketData(group);
       sm.gridTier = (clamp(this.state.gridTier, 1, 3) as 1 | 2 | 3);
-      sm.emptyBoxesOnFloor = this.state.emptyBoxesOnFloor;
-      sm.aiCashierHired = this.state.aiCashierHired;
-      sm.floorTheme = this.state.floorTheme;
-      sm.wallTheme = this.state.wallTheme;
-      sm.decorProps = Array.from(this.state.decorProps).filter((x): x is string => Boolean(x));
+      sm.emptyBoxesOnFloor = this.state.meta.emptyBoxesOnFloor;
+      sm.aiCashierHired = this.state.meta.aiCashierHired;
+      sm.warehousePorterHired = this.state.meta.warehousePorterHired;
+      sm.antiTheftGatesInstalled = this.state.meta.antiTheftGatesInstalled;
+      sm.acUnitInstalled = this.state.meta.acUnitInstalled;
+      sm.liveTasks = this.liveTasks;
+      sm.completedTaskIds = [...this.completedTaskIds];
+      sm.placedDecor = [...this.placedDecor];
+      sm.departmentLevels = { ...this.deptLevels };
+      sm.floorTheme = this.state.meta.floorTheme;
+      sm.wallTheme = this.state.meta.wallTheme;
+      sm.decorProps = Array.from(this.state.meta.decorProps).filter((x): x is string => Boolean(x));
       sm.furniture = this.exportFurnitureList();
 
       this.state.products.forEach((p) => {
@@ -1943,6 +2631,45 @@ export class ShopRoom extends Room<ShopRoomState> {
         plot.level = this.state.level;
       }
       gameStore.updateGroupProgress(group);
+      if (this.state.projectId) {
+        projectService.syncFromGroup(this.state.projectId, group);
+      }
+    }
+  }
+
+  private grantShopXp(amount: number) {
+    const safeAmt = Math.max(0, Math.round(amount));
+    if (safeAmt <= 0) return;
+    const prevLevel = this.state.level;
+    this.state.xp += safeAmt;
+    this.state.chapter = getChapterForXp(this.state.xp).level;
+    const nextLevel = getShopLevelInfo(this.state.xp).level;
+    if (nextLevel > prevLevel) {
+      this.state.level = nextLevel;
+      this.state.reputation = clamp(this.state.reputation + 5, 0, 100);
+      this.pushLog(`👑 مبروك! السوبر ماركت ارتقى إلى مستوى ${nextLevel}!`);
+      this.broadcast("level_up", { level: nextLevel, xp: this.state.xp });
+    }
+  }
+
+  private advanceLiveTasks(kind: LiveTaskRecord["kind"], delta = 1, isAbsolute = false) {
+    if (this.liveTasks.length === 0) return;
+    let changed = false;
+    for (const t of this.liveTasks) {
+      if (t.kind === kind && !t.completed) {
+        t.progress = isAbsolute
+          ? Math.min(t.target, Math.max(t.progress, Math.round(delta)))
+          : Math.min(t.target, t.progress + delta);
+        if (t.progress >= t.target) {
+          t.completed = true;
+          this.pushLog(`✅ مهمة مكتملة: ${t.titleAr} — اضغط «استلم المكافأة»!`);
+          this.broadcast("toast", { type: "success", text: `🎯 خلصت مهمة! استلم +${t.rewardCash} ج.م` });
+        }
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.state.meta.liveTasksJson = JSON.stringify(this.liveTasks);
     }
   }
 

@@ -14,7 +14,8 @@
     "./district": "./src/world/district.json",
     "./cashier": "./src/cashier.ts",
     "./gridValidation": "./src/gridValidation.ts",
-    "./supermarket": "./src/supermarket.ts"
+    "./supermarket": "./src/supermarket.ts",
+    "./authAndProjects": "./src/authAndProjects.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

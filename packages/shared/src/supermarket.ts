@@ -1,5 +1,109 @@
 import { clamp, safeInt } from "./economy";
-import type { FurnitureKind, MarketProductDef, PlacedFurnitureRecord } from "./types";
+import { pickNonRepetitiveTasks } from "./progression";
+import type {
+  DepartmentDef,
+  DepartmentId,
+  FurnitureKind,
+  LiveTaskRecord,
+  MarketProductDef,
+  PlacedFurnitureRecord,
+} from "./types";
+
+export const PRODUCT_DEPARTMENTS: DepartmentDef[] = [
+  {
+    id: "essentials",
+    titleAr: "الأساسيات والخضار",
+    emoji: "🥫",
+    unlockCost: 0,
+    requiredLevel: 1,
+    maxUpgradeLevel: 3,
+    upgradeBaseCost: 350,
+    descAr: "السلع اليومية الأساسية والخضار والفواكه.",
+  },
+  {
+    id: "snacks",
+    titleAr: "الشوكولاتة والشيبسي",
+    emoji: "🍫",
+    unlockCost: 450,
+    requiredLevel: 1,
+    maxUpgradeLevel: 3,
+    upgradeBaseCost: 400,
+    descAr: "جالاكسي، ديري ميلك، شيبسي، تايجر، أوريو ولوتس.",
+  },
+  {
+    id: "drinks",
+    titleAr: "المشروبات والعصائر",
+    emoji: "🥤",
+    unlockCost: 550,
+    requiredLevel: 1,
+    maxUpgradeLevel: 3,
+    upgradeBaseCost: 450,
+    descAr: "بيبسي، كوكاكولا، سبيرو سباتس، ريد بول، لمار وراني.",
+  },
+  {
+    id: "dairy",
+    titleAr: "الأجبان والألبان",
+    emoji: "🧀",
+    unlockCost: 650,
+    requiredLevel: 2,
+    maxUpgradeLevel: 3,
+    upgradeBaseCost: 500,
+    descAr: "رودس، بريزيدون، كيري، لبنيتا ولبن مزارع دينا.",
+  },
+  {
+    id: "pantry",
+    titleAr: "القهوة والصوصات",
+    emoji: "☕",
+    unlockCost: 750,
+    requiredLevel: 2,
+    maxUpgradeLevel: 3,
+    upgradeBaseCost: 550,
+    descAr: "أبو عوف، العميد، نسكافيه، هاينز، ماجي والرشيدي.",
+  },
+  {
+    id: "cleaning",
+    titleAr: "المنظفات والعناية",
+    emoji: "🧼",
+    unlockCost: 600,
+    requiredLevel: 2,
+    maxUpgradeLevel: 3,
+    upgradeBaseCost: 500,
+    descAr: "أريال جل، داوني، كلوركس، ديتول وفيري ليمون.",
+  },
+];
+
+export const PRODUCT_DEPARTMENT_MAP: Record<DepartmentId, DepartmentDef> = Object.fromEntries(
+  PRODUCT_DEPARTMENTS.map((d) => [d.id, d]),
+) as Record<DepartmentId, DepartmentDef>;
+
+export function calcDepartmentUpgradeCost(dept: DepartmentDef, currentLevel: number): number {
+  return Math.round(dept.upgradeBaseCost * Math.max(1, currentLevel));
+}
+
+function extra(
+  id: string,
+  labelAr: string,
+  emoji: string,
+  category: "shelf" | "fridge",
+  department: DepartmentId,
+  wholesaleBoxCost: number,
+  boxCapacity: number,
+  recommendedPrice: number,
+  colorHex: string,
+): MarketProductDef {
+  return {
+    id,
+    labelAr,
+    emoji,
+    category,
+    department,
+    wholesaleCost: Math.max(1, Math.round(wholesaleBoxCost / boxCapacity)),
+    wholesaleBoxCost,
+    recommendedPrice,
+    boxCapacity,
+    colorHex,
+  };
+}
 
 export const MARKET_PRODUCTS: MarketProductDef[] = [
   {
@@ -7,6 +111,7 @@ export const MARKET_PRODUCTS: MarketProductDef[] = [
     labelAr: "لبن طازج",
     emoji: "🥛",
     category: "fridge",
+    department: "essentials",
     wholesaleCost: 16,
     recommendedPrice: 26,
     boxCapacity: 12,
@@ -17,6 +122,7 @@ export const MARKET_PRODUCTS: MarketProductDef[] = [
     labelAr: "عيش وباتيه",
     emoji: "🥐",
     category: "shelf",
+    department: "essentials",
     wholesaleCost: 12,
     recommendedPrice: 22,
     boxCapacity: 12,
@@ -27,6 +133,7 @@ export const MARKET_PRODUCTS: MarketProductDef[] = [
     labelAr: "شيبسي عائلي",
     emoji: "🍿",
     category: "shelf",
+    department: "essentials",
     wholesaleCost: 14,
     recommendedPrice: 25,
     boxCapacity: 12,
@@ -37,6 +144,7 @@ export const MARKET_PRODUCTS: MarketProductDef[] = [
     labelAr: "مشروب غازي",
     emoji: "🥫",
     category: "fridge",
+    department: "essentials",
     wholesaleCost: 15,
     recommendedPrice: 24,
     boxCapacity: 12,
@@ -47,6 +155,7 @@ export const MARKET_PRODUCTS: MarketProductDef[] = [
     labelAr: "أرز مصري",
     emoji: "🍚",
     category: "shelf",
+    department: "essentials",
     wholesaleCost: 24,
     recommendedPrice: 38,
     boxCapacity: 10,
@@ -57,6 +166,7 @@ export const MARKET_PRODUCTS: MarketProductDef[] = [
     labelAr: "قهوة تركي",
     emoji: "☕",
     category: "shelf",
+    department: "essentials",
     wholesaleCost: 30,
     recommendedPrice: 48,
     boxCapacity: 10,
@@ -67,6 +177,7 @@ export const MARKET_PRODUCTS: MarketProductDef[] = [
     labelAr: "شوكولاتة وبسكوت",
     emoji: "🍫",
     category: "shelf",
+    department: "essentials",
     wholesaleCost: 18,
     recommendedPrice: 30,
     boxCapacity: 12,
@@ -77,11 +188,84 @@ export const MARKET_PRODUCTS: MarketProductDef[] = [
     labelAr: "منظفات بيت",
     emoji: "🧴",
     category: "shelf",
+    department: "essentials",
     wholesaleCost: 28,
     recommendedPrice: 44,
     boxCapacity: 8,
     colorHex: "#4db6ac",
   },
+  {
+    id: "tomato",
+    labelAr: "طماطم وخضار",
+    emoji: "🍅",
+    category: "produce",
+    department: "essentials",
+    wholesaleCost: 10,
+    recommendedPrice: 18,
+    boxCapacity: 12,
+    colorHex: "#e54b38",
+  },
+  {
+    id: "fruits",
+    labelAr: "فواكه طازجة",
+    emoji: "🍎",
+    category: "produce",
+    department: "essentials",
+    wholesaleCost: 14,
+    recommendedPrice: 24,
+    boxCapacity: 12,
+    colorHex: "#f29f33",
+  },
+  // Snacks & Chocolates (15)
+  extra("galaxy_choc", "شوكولاتة جالاكسي سادة", "🍫", "shelf", "snacks", 360, 12, 36, "#704224"),
+  extra("dairymilk_choc", "كادبوري ديري ميلك", "🍫", "shelf", "snacks", 340, 12, 35, "#5b3286"),
+  extra("moro_bar", "شوكولاتة مورو", "🍫", "shelf", "snacks", 180, 12, 18, "#4b2c1a"),
+  extra("todo_brownie", "كيك تودو براونيز", "🍰", "shelf", "snacks", 110, 12, 12, "#c63f2f"),
+  extra("bimbo_biscuit", "بسكويت بيمبو", "🍪", "shelf", "snacks", 95, 12, 10, "#e6ad2f"),
+  extra("chipsy_cheese", "شيبسي جبنة متبلة", "🧀", "shelf", "snacks", 110, 12, 12, "#f0a932"),
+  extra("chipsy_chili", "شيبسي شطة وليمون", "🌶️", "shelf", "snacks", 110, 12, 12, "#73b843"),
+  extra("tiger_chips", "شيبسي تايجر", "🐯", "shelf", "snacks", 105, 12, 11, "#e87826"),
+  extra("lays_classic", "شيبسي لايز ملح", "🥔", "shelf", "snacks", 130, 12, 14, "#f4cf3e"),
+  extra("big_chips", "بيج شيبس عائلي", "🍟", "shelf", "snacks", 140, 10, 17, "#7f4098"),
+  extra("lotus_biscuit", "بسكويت لوتس", "🍪", "shelf", "snacks", 420, 10, 52, "#b8362a"),
+  extra("oreo_pack", "بسكويت أوريو", "🍪", "shelf", "snacks", 150, 12, 16, "#2c7ac9"),
+  extra("biskrem_pack", "بسكويت بسكريم", "🍪", "shelf", "snacks", 110, 12, 12, "#874896"),
+  extra("flake_choc", "شوكولاتة فليك", "🍫", "shelf", "snacks", 260, 12, 28, "#f0c238"),
+  extra("chupa_chups", "مصاصة شوبا شوبس", "🍭", "shelf", "snacks", 120, 24, 7, "#e84a5f"),
+  // Drinks & Juices (10)
+  extra("pepsi_can", "كانز بيبسي", "🥤", "fridge", "drinks", 260, 24, 14, "#1e63b8"),
+  extra("cocacola_can", "كانز كوكاكولا", "🥤", "fridge", "drinks", 260, 24, 14, "#d92b2b"),
+  extra("sevenup_can", "كانز سفن أب", "🍋", "fridge", "drinks", 250, 24, 14, "#4bb349"),
+  extra("mirinda_orange", "كانز ميرندا برتقال", "🍊", "fridge", "drinks", 250, 24, 14, "#f07c26"),
+  extra("spiro_grape", "سبيرو سباتس عنب", "🍇", "fridge", "drinks", 240, 24, 14, "#743b8c"),
+  extra("lamar_juice", "عصير لمار جوافة 1 لتر", "🧃", "fridge", "drinks", 280, 12, 30, "#e67378"),
+  extra("rani_float", "عصير راني حبيبات", "🍊", "fridge", "drinks", 240, 24, 14, "#f08e2d"),
+  extra("redbull_can", "ريد بول مشروب طاقة", "⚡", "fridge", "drinks", 720, 24, 38, "#315fa8"),
+  extra("sting_energy", "ستينج مشروب طاقة", "⚡", "fridge", "drinks", 260, 24, 15, "#c92b39"),
+  extra("aquafina_water", "مياه معدنية أكوافينا", "💧", "fridge", "drinks", 120, 20, 8, "#4ba3db"),
+  // Dairy & Cheese (5)
+  extra("rhodes_cheese", "جبنة رودس 500جم", "🧀", "fridge", "dairy", 350, 12, 37, "#f0c945"),
+  extra("president_triangles", "جبنة بريزيدون مثلثات", "🧀", "fridge", "dairy", 280, 12, 30, "#d13f36"),
+  extra("kiri_squares", "جبنة كيري مربعات", "🧈", "fridge", "dairy", 360, 12, 38, "#70b7db"),
+  extra("labnita_tub", "لبنة لبنيتا", "🥣", "fridge", "dairy", 320, 10, 40, "#68a346"),
+  extra("dina_farms_milk", "لبن مزارع دينا طازج", "🥛", "fridge", "dairy", 450, 10, 54, "#5bb0de"),
+  // Coffee & Pantry (10)
+  extra("abu_auf_coffee", "بن أبو عوف محوج", "☕", "shelf", "pantry", 550, 10, 68, "#8c572b"),
+  extra("al_ameed_coffee", "بن العميد وسط", "☕", "shelf", "pantry", 600, 10, 75, "#236b48"),
+  extra("nescafe_jar", "برطمان نسكافيه كلاسيك", "☕", "shelf", "pantry", 720, 8, 110, "#bd352c"),
+  extra("ahmad_tea", "شاي أحمد إنجليزي", "🫖", "shelf", "pantry", 460, 10, 55, "#20593f"),
+  extra("corona_cocoa", "كاكاو كورونا", "🍫", "shelf", "pantry", 340, 10, 42, "#d9ad3d"),
+  extra("heinz_mayo", "مايونيز هاينز", "🫙", "shelf", "pantry", 320, 12, 34, "#ede2bf"),
+  extra("gardino_ketchup", "كاتشب جاردينو", "🍅", "shelf", "pantry", 240, 12, 26, "#cf342a"),
+  extra("maggi_cubes", "مرقة دجاج ماجي", "🍲", "shelf", "pantry", 180, 20, 12, "#ebbd34"),
+  extra("white_vinegar", "زجاجة خل أبيض", "🧴", "shelf", "pantry", 140, 12, 16, "#58a665"),
+  extra("el_rashidi_tahini", "طحينة الرشيدي الميزان", "🍯", "shelf", "pantry", 480, 10, 58, "#d6ccb8"),
+  // Cleaning & Home Care (5)
+  extra("ariel_gel", "مسحوق أريال أوتوماتيك", "🫧", "shelf", "cleaning", 560, 8, 82, "#3da854"),
+  extra("downy_softener", "معطر ملابس داوني", "🌸", "shelf", "cleaning", 380, 10, 46, "#7ab8e6"),
+  extra("clorox_colors", "كلوركس ألوان", "🧴", "shelf", "cleaning", 300, 12, 32, "#e87ea6"),
+  extra("dettol_liquid", "مطهر ديتول 500مل", "🩺", "shelf", "cleaning", 480, 12, 50, "#995c26"),
+  extra("fairy_dish", "سائل أطباق فيري ليمون", "🍋", "shelf", "cleaning", 320, 12, 34, "#67bd45"),
 ];
 
 export const MARKET_PRODUCT_MAP: Record<string, MarketProductDef> = Object.fromEntries(
@@ -89,12 +273,20 @@ export const MARKET_PRODUCT_MAP: Record<string, MarketProductDef> = Object.fromE
 );
 
 export interface FurnitureCatalogItem {
-  id: FurnitureKind | "security_camera" | "ai_cashier";
+  id:
+    | FurnitureKind
+    | "security_camera"
+    | "anti_theft_gates"
+    | "ac_unit"
+    | "ai_cashier"
+    | "warehouse_porter";
   titleAr: string;
   emoji: string;
   cost: number;
   descAr: string;
   slotCapacity: number;
+  requiredLevel?: number;
+  catalogGroup?: "furniture" | "utility" | "specialty";
 }
 
 export const SHOP_FURNITURE_CATALOG: FurnitureCatalogItem[] = [
@@ -105,14 +297,25 @@ export const SHOP_FURNITURE_CATALOG: FurnitureCatalogItem[] = [
     cost: 450,
     descAr: "رف مزدوج يساع منتجين (12 قطعة لكل خانة).",
     slotCapacity: 12,
+    catalogGroup: "furniture",
   },
   {
     id: "fridge_double",
     titleAr: "ثلاجة مشروبات زجاج",
     emoji: "🧊",
     cost: 750,
-    descAr: "مطلوبة للألبان والمشروبات الساقعة.",
+    descAr: "للألبان والمشروبات الباردة.",
     slotCapacity: 12,
+    catalogGroup: "furniture",
+  },
+  {
+    id: "stand_produce",
+    titleAr: "ستاند خضار وفواكه",
+    emoji: "🥬",
+    cost: 500,
+    descAr: "لعرض الطماطم والخضار والفواكه.",
+    slotCapacity: 12,
+    catalogGroup: "furniture",
   },
   {
     id: "counter_coral",
@@ -121,6 +324,7 @@ export const SHOP_FURNITURE_CATALOG: FurnitureCatalogItem[] = [
     cost: 900,
     descAr: "بيفتح طابور دفع تاني لتقليل زحمة الكاشير.",
     slotCapacity: 0,
+    catalogGroup: "furniture",
   },
   {
     id: "storage_rack",
@@ -129,24 +333,98 @@ export const SHOP_FURNITURE_CATALOG: FurnitureCatalogItem[] = [
     cost: 350,
     descAr: "تخزين كراتين إضافية للرص السريع وقت الذروة.",
     slotCapacity: 24,
+    catalogGroup: "furniture",
   },
   {
     id: "security_camera",
     titleAr: "كاميرا مراقبة",
     emoji: "📹",
     cost: 400,
-    descAr: "تمنع الحرامية تلقائيًا وتحمي أرباحك.",
+    descAr: "تكشف الحرامية وتسترجع البضاعة المسروقة تلقائياً.",
     slotCapacity: 0,
+    catalogGroup: "utility",
+  },
+  {
+    id: "anti_theft_gates",
+    titleAr: "بوابات السكيورتي للمدخل",
+    emoji: "🚨",
+    cost: 550,
+    descAr: "تصفر وتجمّد الحرامي 3 ثواني عند الخروج لحماية الكاش!",
+    slotCapacity: 0,
+    catalogGroup: "utility",
+  },
+  {
+    id: "ac_unit",
+    titleAr: "تكييف المحل (خارجي + داخلي)",
+    emoji: "❄️",
+    cost: 600,
+    descAr: "يلطف جو المحل ويبطّئ نفاد صبر الزباين بنسبة 25%!",
+    slotCapacity: 0,
+    catalogGroup: "utility",
   },
   {
     id: "ai_cashier",
-    titleAr: "تعيين كاشير آلي (NPC)",
+    titleAr: "كاشير آلي (NPC)",
     emoji: "🤖",
     cost: 650,
-    descAr: "يساعد في الكاشير لو الفريق مشغول (أبطأ من اللاعب وبدون بقشيش).",
+    descAr: "يساعد في الكاشير لو الفريق مشغول (بدون بقشيش).",
     slotCapacity: 0,
+    catalogGroup: "utility",
+  },
+  {
+    id: "warehouse_porter",
+    titleAr: "شيّال المخزن التلقائي",
+    emoji: "👷",
+    cost: 550,
+    descAr: "ينقل الصناديق من الرصيف للمخزن تلقائياً (مرتب أسبوعي 350ج).",
+    slotCapacity: 0,
+    catalogGroup: "utility",
+  },
+  {
+    id: "dept_produce_scale",
+    titleAr: "قسم الفاكهة والميزان",
+    emoji: "⚖️",
+    cost: 850,
+    descAr: "وزن تفاح وموز وعنب طازج — بيع إضافي سريع (+سمعة).",
+    slotCapacity: 12,
+    requiredLevel: 2,
+    catalogGroup: "specialty",
+  },
+  {
+    id: "dept_bakery_oven",
+    titleAr: "قسم المخبز والفرن البلدي",
+    emoji: "🥖",
+    cost: 1250,
+    descAr: "عيش وكرواسون طازج يرفع الهايب +15% ويزود زحمة الشارع!",
+    slotCapacity: 12,
+    requiredLevel: 3,
+    catalogGroup: "specialty",
+  },
+  {
+    id: "dept_deli_cheese",
+    titleAr: "ركن الأجبان والزيتون (ديلي)",
+    emoji: "🧀",
+    cost: 1650,
+    descAr: "ثلاجة عرض فاخرة بأرباح عالية للجبن واللانشون والزيتون.",
+    slotCapacity: 12,
+    requiredLevel: 4,
+    catalogGroup: "specialty",
+  },
+  {
+    id: "dept_coffee_slushie",
+    titleAr: "ركن القهوة والسلاش السريع",
+    emoji: "🥤",
+    cost: 2100,
+    descAr: "ركن مشروبات عند الخروج يزود دخل إضافي مع كل زبون!",
+    slotCapacity: 12,
+    requiredLevel: 5,
+    catalogGroup: "specialty",
   },
 ];
+
+export function pickFreshLiveTasks(count = 3, excludeTitles: string[] = []): LiveTaskRecord[] {
+  return pickNonRepetitiveTasks(count, [], excludeTitles);
+}
 
 export const SHOP_EXPANSIONS = [
   { tier: 1, gridSize: 10, labelAr: "مساحة 10×10 (الأساسية)", cost: 0 },
@@ -206,14 +484,14 @@ export function createStarterFurniture(): PlacedFurnitureRecord[] {
       countB: 8,
     },
     {
-      id: "furn_rack_1",
-      kind: "storage_rack",
-      gx: 1,
+      id: "furn_produce_1",
+      kind: "stand_produce",
+      gx: 3,
       gz: 1,
       rot: 0,
-      productA: "rice",
-      countA: 10,
-      productB: "cleaning",
+      productA: "tomato",
+      countA: 6,
+      productB: "fruits",
       countB: 6,
     },
   ];
@@ -238,11 +516,13 @@ export function evaluatePriceSentiment(
   return { ratio, sentiment: "overpriced", conversionFactor: penalty };
 }
 
-export function calcWholesaleBoxCost(productId: string, boxes: number): number {
+export function calcWholesaleBoxCost(productId: string, boxes: number, departmentLevel = 1): number {
   const prod = MARKET_PRODUCT_MAP[productId];
   if (!prod) return 0;
   const safeBoxes = safeInt(boxes, 1, 20);
-  return prod.wholesaleCost * prod.boxCapacity * safeBoxes;
+  const rawBox = prod.wholesaleBoxCost ?? prod.wholesaleCost * prod.boxCapacity;
+  const discount = departmentLevel >= 3 ? 0.85 : departmentLevel === 2 ? 0.92 : 1;
+  return Math.round(rawBox * discount) * safeBoxes;
 }
 
 export function pickCashTendered(totalDue: number): number {
@@ -264,8 +544,273 @@ export function validateCardAmount(totalDue: number, enteredAmount: number): boo
 }
 
 /**
- * Validates whether placing furniture at (gx, gz) fits within the grid,
- * avoids the front entrance doorway, and doesn't overlap existing furniture.
+ * Interior wall-to-wall buildable floor coordinates (in meters, synced with SupermarketBuilder).
+ * Allows placing shelves/fridges flush against Back, Left, Right, and Storefront walls with 0 gap.
+ */
+export const SHOP_FLOOR_BOUNDS = {
+  minX: -6.85,
+  maxX: 6.85,
+  minZ: -17.86,
+  maxZ: -6.38,
+} as const;
+
+export const FURNITURE_PHYSICAL_DIMS: Record<FurnitureKind, { w: number; d: number; h: number }> = {
+  shelf_mint: { w: 1.71, d: 0.96, h: 1.65 },
+  fridge_double: { w: 1.44, d: 0.84, h: 2.02 },
+  stand_produce: { w: 1.42, d: 0.88, h: 1.38 },
+  counter_coral: { w: 2.76, d: 1.14, h: 1.05 },
+  storage_rack: { w: 1.82, d: 0.76, h: 2.15 },
+  dept_produce_scale: { w: 2.05, d: 1.35, h: 1.42 },
+  dept_bakery_oven: { w: 2.15, d: 1.22, h: 2.15 },
+  dept_deli_cheese: { w: 2.25, d: 1.32, h: 1.32 },
+  dept_coffee_slushie: { w: 2.05, d: 1.12, h: 1.52 },
+};
+
+export const SHOP_EXCLUSION_ZONES: Array<{
+  id: string;
+  labelAr: string;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}> = [
+  { id: "front_door", labelAr: "باب المحل الرئيسي", minX: -1.85, maxX: 1.85, minZ: -7.75, maxZ: -6.38 },
+  { id: "backroom_door", labelAr: "باب غرفة المخزن", minX: 3.05, maxX: 5.15, minZ: -17.86, maxZ: -16.85 },
+  { id: "pc_desk", labelAr: "مكتب كمبيوتر MarketOS", minX: -6.5, maxX: -5.45, minZ: -14.85, maxZ: -13.15 },
+];
+
+export function getBlueprintGridCounts(gridSize: number): { cols: number; rows: number; cellW: number; cellD: number } {
+  const gs = Math.max(4, gridSize);
+  const cols = gs <= 10 ? 24 : gs <= 16 ? 32 : 40;
+  const rows = gs <= 10 ? 20 : gs <= 16 ? 26 : 34;
+  const totalW = SHOP_FLOOR_BOUNDS.maxX - SHOP_FLOOR_BOUNDS.minX;
+  const totalD = SHOP_FLOOR_BOUNDS.maxZ - SHOP_FLOOR_BOUNDS.minZ;
+  return { cols, rows, cellW: totalW / cols, cellD: totalD / rows };
+}
+
+export function getFurniturePhysicalDims(kind: FurnitureKind | string, furnitureId?: string): { w: number; d: number; h: number } {
+  if (furnitureId === "furn_counter_1" && kind === "counter_coral") {
+    return { w: 3.85, d: 1.14, h: 1.05 };
+  }
+  return FURNITURE_PHYSICAL_DIMS[kind as FurnitureKind] ?? { w: 1.4, d: 0.85, h: 1.5 };
+}
+
+export function shopGridToWorld(gx: number, gz: number, gridSize: number): { x: number; z: number } {
+  const gs = Math.max(4, gridSize);
+  const totalW = SHOP_FLOOR_BOUNDS.maxX - SHOP_FLOOR_BOUNDS.minX;
+  const totalD = SHOP_FLOOR_BOUNDS.maxZ - SHOP_FLOOR_BOUNDS.minZ;
+  return {
+    x: SHOP_FLOOR_BOUNDS.minX + ((gx + 0.5) / gs) * totalW,
+    z: SHOP_FLOOR_BOUNDS.minZ + ((gz + 0.5) / gs) * totalD,
+  };
+}
+
+export function worldToShopGrid(wx: number, wz: number, gridSize: number): { gx: number; gz: number } {
+  const gs = Math.max(4, gridSize);
+  const totalW = SHOP_FLOOR_BOUNDS.maxX - SHOP_FLOOR_BOUNDS.minX;
+  const totalD = SHOP_FLOOR_BOUNDS.maxZ - SHOP_FLOOR_BOUNDS.minZ;
+  const gx = ((wx - SHOP_FLOOR_BOUNDS.minX) / totalW) * gs - 0.5;
+  const gz = ((wz - SHOP_FLOOR_BOUNDS.minZ) / totalD) * gs - 0.5;
+  return {
+    gx: Math.round(clamp(gx, -0.5, gs - 0.5) * 1000) / 1000,
+    gz: Math.round(clamp(gz, -0.5, gs - 0.5) * 1000) / 1000,
+  };
+}
+
+export function getFurnitureWorldCenter(f: Pick<PlacedFurnitureRecord, "id" | "gx" | "gz">, gridSize: number): { x: number; z: number } {
+  if (f.id === "furn_counter_1" && Math.abs(f.gx - 2) < 0.01 && Math.abs(f.gz - 7) < 0.01) {
+    return { x: -4.2, z: -9.2 };
+  }
+  return shopGridToWorld(f.gx, f.gz, gridSize);
+}
+
+export function getFurnitureRotatedAABB(
+  kind: FurnitureKind | string,
+  rot: number,
+  furnitureId?: string,
+): { w: number; d: number; halfX: number; halfZ: number; theta: number } {
+  const dims = getFurniturePhysicalDims(kind, furnitureId);
+  const theta = (((rot % 4) + 4) % 4) * (Math.PI / 2);
+  const c = Math.abs(Math.cos(theta));
+  const s = Math.abs(Math.sin(theta));
+  return {
+    w: dims.w,
+    d: dims.d,
+    halfX: c * (dims.w / 2) + s * (dims.d / 2),
+    halfZ: s * (dims.w / 2) + c * (dims.d / 2),
+    theta,
+  };
+}
+
+/**
+ * Snaps a raw cursor world point to the blueprint graph squares AND performs
+ * magnetic 0-gap wall-flush alignment against perimeter walls.
+ */
+export function snapShopWorldPosition(
+  wx: number,
+  wz: number,
+  kind: FurnitureKind | string,
+  rot: number,
+  gridSize: number,
+  furnitureId?: string,
+): {
+  cx: number;
+  cz: number;
+  gx: number;
+  gz: number;
+  halfX: number;
+  halfZ: number;
+  wallFlush: { left: boolean; right: boolean; back: boolean; front: boolean };
+  cellSpan: { cols: number; rows: number };
+} {
+  const { halfX, halfZ } = getFurnitureRotatedAABB(kind, rot, furnitureId);
+  const { cellW, cellD } = getBlueprintGridCounts(gridSize);
+  const minCx = SHOP_FLOOR_BOUNDS.minX + halfX;
+  const maxCx = SHOP_FLOOR_BOUNDS.maxX - halfX;
+  const minCz = SHOP_FLOOR_BOUNDS.minZ + halfZ;
+  const maxCz = SHOP_FLOOR_BOUNDS.maxZ - halfZ;
+
+  const snapThreshold = 0.36;
+  let cx = clamp(wx, minCx, maxCx);
+  let cz = clamp(wz, minCz, maxCz);
+
+  if (cx - minCx <= snapThreshold) {
+    cx = minCx;
+  } else if (maxCx - cx <= snapThreshold) {
+    cx = maxCx;
+  } else {
+    // Snap outer left edge to graph-paper column line
+    const snappedLeft = SHOP_FLOOR_BOUNDS.minX + Math.round((cx - halfX - SHOP_FLOOR_BOUNDS.minX) / cellW) * cellW;
+    cx = clamp(snappedLeft + halfX, minCx, maxCx);
+  }
+
+  if (cz - minCz <= snapThreshold) {
+    cz = minCz;
+  } else if (maxCz - cz <= snapThreshold) {
+    cz = maxCz;
+  } else {
+    // Snap outer back edge to graph-paper row line
+    const snappedBack = SHOP_FLOOR_BOUNDS.minZ + Math.round((cz - halfZ - SHOP_FLOOR_BOUNDS.minZ) / cellD) * cellD;
+    cz = clamp(snappedBack + halfZ, minCz, maxCz);
+  }
+
+  const grid = worldToShopGrid(cx, cz, gridSize);
+  const tol = 0.035;
+  return {
+    cx,
+    cz,
+    gx: grid.gx,
+    gz: grid.gz,
+    halfX,
+    halfZ,
+    wallFlush: {
+      left: Math.abs(cx - minCx) <= tol,
+      right: Math.abs(cx - maxCx) <= tol,
+      back: Math.abs(cz - minCz) <= tol,
+      front: Math.abs(cz - maxCz) <= tol,
+    },
+    cellSpan: {
+      cols: Math.max(1, Math.round((halfX * 2) / cellW)),
+      rows: Math.max(1, Math.round((halfZ * 2) / cellD)),
+    },
+  };
+}
+
+function obbOverlapSAT(
+  a: { cx: number; cz: number; hw: number; hd: number; theta: number },
+  b: { cx: number; cz: number; hw: number; hd: number; theta: number },
+): boolean {
+  const dx = b.cx - a.cx;
+  const dz = b.cz - a.cz;
+  const aux = { x: Math.cos(a.theta), z: -Math.sin(a.theta) };
+  const auz = { x: Math.sin(a.theta), z: Math.cos(a.theta) };
+  const bux = { x: Math.cos(b.theta), z: -Math.sin(b.theta) };
+  const buz = { x: Math.sin(b.theta), z: Math.cos(b.theta) };
+
+  const axes = [aux, auz, bux, buz];
+  for (const u of axes) {
+    const dist = Math.abs(dx * u.x + dz * u.z);
+    const ra = a.hw * Math.abs(aux.x * u.x + aux.z * u.z) + a.hd * Math.abs(auz.x * u.x + auz.z * u.z);
+    const rb = b.hw * Math.abs(bux.x * u.x + bux.z * u.z) + b.hd * Math.abs(buz.x * u.x + buz.z * u.z);
+    if (dist >= ra + rb) return false;
+  }
+  return true;
+}
+
+/**
+ * Checks bounds against shop walls, exclusion zones (front door, backroom door, PC desk),
+ * and rotated 2D OBB overlap against every existing furniture item.
+ */
+export function checkRotatedFootprintPlacement(
+  furniture: PlacedFurnitureRecord[],
+  gridSize: number,
+  gx: number,
+  gz: number,
+  excludeId?: string,
+  kind: FurnitureKind | string = "shelf_mint",
+  rot = 0,
+): { valid: boolean; reasonAr?: string; conflictId?: string } {
+  if (!Number.isFinite(gx) || !Number.isFinite(gz)) {
+    return { valid: false, reasonAr: "إحداثيات غير صالحة!" };
+  }
+  const candCenter =
+    excludeId === "furn_counter_1" && Math.abs(gx - 2) < 0.01 && Math.abs(gz - 7) < 0.01
+      ? { x: -4.2, z: -9.2 }
+      : shopGridToWorld(gx, gz, gridSize);
+  const candBox = getFurnitureRotatedAABB(kind, rot, excludeId);
+
+  const wallTol = 0.03;
+  if (
+    candCenter.x - candBox.halfX < SHOP_FLOOR_BOUNDS.minX - wallTol ||
+    candCenter.x + candBox.halfX > SHOP_FLOOR_BOUNDS.maxX + wallTol ||
+    candCenter.z - candBox.halfZ < SHOP_FLOOR_BOUNDS.minZ - wallTol ||
+    candCenter.z + candBox.halfZ > SHOP_FLOOR_BOUNDS.maxZ + wallTol
+  ) {
+    return { valid: false, reasonAr: "القطعة خارجة بره حيطان المحل!" };
+  }
+
+  for (const zone of SHOP_EXCLUSION_ZONES) {
+    if (
+      candCenter.x + candBox.halfX > zone.minX + 0.04 &&
+      candCenter.x - candBox.halfX < zone.maxX - 0.04 &&
+      candCenter.z + candBox.halfZ > zone.minZ + 0.04 &&
+      candCenter.z - candBox.halfZ < zone.maxZ - 0.04
+    ) {
+      return { valid: false, reasonAr: `المكان ده محجوز لـ ${zone.labelAr}!` };
+    }
+  }
+
+  const eps = 0.04; // 4cm touching allowance so neighboring shelves sit side-by-side cleanly
+  const a = {
+    cx: candCenter.x,
+    cz: candCenter.z,
+    hw: Math.max(0.1, candBox.w / 2 - eps),
+    hd: Math.max(0.1, candBox.d / 2 - eps),
+    theta: candBox.theta,
+  };
+
+  for (const f of furniture) {
+    if (excludeId && f.id === excludeId) continue;
+    const fc = getFurnitureWorldCenter(f, gridSize);
+    const fb = getFurnitureRotatedAABB(f.kind, f.rot, f.id);
+    const b = {
+      cx: fc.x,
+      cz: fc.z,
+      hw: Math.max(0.1, fb.w / 2 - eps),
+      hd: Math.max(0.1, fb.d / 2 - eps),
+      theta: fb.theta,
+    };
+    if (obbOverlapSAT(a, b)) {
+      return { valid: false, reasonAr: "متعارض مع قطعة أثاث تانية!", conflictId: f.id };
+    }
+  }
+
+  return { valid: true };
+}
+
+/**
+ * Validates whether placing furniture at (gx, gz) fits inside the shop walls,
+ * avoids doorways/fixtures, and doesn't collide with any existing furniture.
  */
 export function isValidGridPlacement(
   furniture: PlacedFurnitureRecord[],
@@ -273,17 +818,10 @@ export function isValidGridPlacement(
   gx: number,
   gz: number,
   excludeId?: string,
+  kind: FurnitureKind | string = "shelf_mint",
+  rot = 0,
 ): boolean {
-  if (gx < 0 || gz < 0 || gx >= gridSize || gz >= gridSize) return false;
-  // Keep front entrance clear (center bottom row)
-  const doorX = Math.floor(gridSize / 2);
-  if (gz >= gridSize - 2 && Math.abs(gx - doorX) <= 1) return false;
-
-  for (const f of furniture) {
-    if (excludeId && f.id === excludeId) continue;
-    if (f.gx === gx && f.gz === gz) return false;
-  }
-  return true;
+  return checkRotatedFootprintPlacement(furniture, gridSize, gx, gz, excludeId, kind, rot).valid;
 }
 
 /**
@@ -407,8 +945,10 @@ export const WALL_THEMES: WallThemeDef[] = [
 ];
 
 export const DECOR_PROPS_CATALOG: DecorPropDef[] = [
-  { id: "potted_plant", titleAr: "نباتات زينة داخلية", emoji: "🪴", cost: 220, ambienceBonus: 8, descAr: "أصص زرع طبيعية تعطي راحة للزباين." },
-  { id: "neon_open_sign", titleAr: "لافتة نيون مضيئة", emoji: "✨", cost: 320, ambienceBonus: 10, descAr: "لافتة ترحيب نيون بتزود الجاذبية." },
+  { id: "potted_plant", titleAr: "نباتات زينة داخلية", emoji: "🪴", cost: 220, ambienceBonus: 8, descAr: "أصص زرع طبيعية تحركها وتلفها بحرية." },
+  { id: "neon_open_sign", titleAr: "لافتة نيون مضيئة", emoji: "✨", cost: 320, ambienceBonus: 10, descAr: "لافتة نيون جذابة تحطها في أي مكان." },
+  { id: "welcome_mat", titleAr: "سجادة ترحيب أنيقة", emoji: "🧶", cost: 160, ambienceBonus: 7, descAr: "سجادة ديكور عند المدخل أو الممرات." },
+  { id: "wall_clock", titleAr: "ساعة حائط كلاسيك", emoji: "🕰️", cost: 210, ambienceBonus: 7, descAr: "ساعة أنيقة تزين الحوائط بدقة." },
   { id: "fairy_lights", titleAr: "إضاءة زينة دافئة", emoji: "💡", cost: 290, ambienceBonus: 9, descAr: "حبل أنوار دافئ فوق الممرات." },
   { id: "pendant_lamps", titleAr: "نجف إضاءة مودرن", emoji: "🛋️", cost: 450, ambienceBonus: 14, descAr: "إضاءة احترافية للمنتجات." },
   { id: "wall_poster", titleAr: "بوسترات عروض الحي", emoji: "🖼️", cost: 180, ambienceBonus: 6, descAr: "لوحات دعائية أنيقة على الحوائط." },

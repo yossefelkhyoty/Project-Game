@@ -540,12 +540,14 @@ export class HeroCharacterRig extends THREE.Group {
     this.rightLegPivot.rotation.x = -swing;
 
     if (this.holdingBox) {
-      this.leftArmPivot.rotation.x = -0.95;
-      this.rightArmPivot.rotation.x = -0.95;
+      this.leftArmPivot.rotation.x = -1.05;
+      this.rightArmPivot.rotation.x = -1.05;
+      this.bodyGroup.rotation.x = 0.06;
     } else {
       const armSwing = sprinting ? 1.15 : jogging ? 1.0 : 0.85;
       this.leftArmPivot.rotation.x = -swing * armSwing;
       this.rightArmPivot.rotation.x = -0.32 + swing * (armSwing * 0.55);
+      this.bodyGroup.rotation.x = THREE.MathUtils.lerp(this.bodyGroup.rotation.x, 0, Math.min(1, dt * 8));
     }
 
     const bob = sprinting ? 0.06 : jogging ? 0.045 : 0.03;

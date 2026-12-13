@@ -104,14 +104,37 @@ export interface VoteRecord {
   timestamp: number;
 }
 
+export interface LedgerEntry {
+  id: string;
+  timestamp: number;
+  shiftNumber: number;
+  kind: "income" | "expense";
+  category:
+    | "sales"
+    | "tips"
+    | "wholesale"
+    | "furniture"
+    | "decor"
+    | "rent"
+    | "wages"
+    | "electricity"
+    | "event"
+    | "loan";
+  labelAr: string;
+  amount: number;
+}
+
 export interface ShiftSummary {
   shiftNumber: number;
   customersServed: number;
   customersLost: number;
   revenue: number;
   stockCost: number;
+  cogsCost?: number;
+  wholesaleSpent?: number;
   wagesCost: number;
   rentCost: number;
+  electricityBill?: number;
   eventDelta: number;
   netProfit: number;
   reputationBefore: number;
@@ -141,14 +164,29 @@ export interface CustomerOrder {
   isVip?: boolean;
 }
 
-export type ProductCategory = "shelf" | "fridge";
+export type ProductCategory = "shelf" | "fridge" | "produce";
+
+export type DepartmentId = "essentials" | "snacks" | "drinks" | "dairy" | "pantry" | "cleaning";
+
+export interface DepartmentDef {
+  id: DepartmentId;
+  titleAr: string;
+  emoji: string;
+  unlockCost: number;
+  requiredLevel: number;
+  maxUpgradeLevel: number;
+  upgradeBaseCost: number;
+  descAr: string;
+}
 
 export interface MarketProductDef {
   id: string;
   labelAr: string;
   emoji: string;
   category: ProductCategory;
+  department: DepartmentId;
   wholesaleCost: number;
+  wholesaleBoxCost?: number;
   recommendedPrice: number;
   boxCapacity: number;
   colorHex: string;
@@ -157,8 +195,68 @@ export interface MarketProductDef {
 export type FurnitureKind =
   | "shelf_mint"
   | "fridge_double"
+  | "stand_produce"
   | "counter_coral"
-  | "storage_rack";
+  | "storage_rack"
+  | "dept_produce_scale"
+  | "dept_bakery_oven"
+  | "dept_deli_cheese"
+  | "dept_coffee_slushie";
+
+export type EmoteKind =
+  | "emote_heart"
+  | "emote_angry"
+  | "emote_coin"
+  | "emote_alert"
+  | "emote_check"
+  | "emote_empty_box"
+  | "emote_crown"
+  | "emote_sleep";
+
+export interface PlacedDecorRecord {
+  id: string;
+  propId: string;
+  x: number;
+  z: number;
+  rot: number;
+}
+
+export interface LiveTaskRecord {
+  id: string;
+  milestoneId?: string;
+  kind:
+    | "stock_items"
+    | "checkout_customers"
+    | "trash_boxes"
+    | "update_prices"
+    | "order_boxes"
+    | "keep_clean"
+    | "buy_shelf"
+    | "unlock_dept"
+    | "stock_full_shelf"
+    | "expand_or_fridge"
+    | "profit_2500"
+    | "rep_ambience_45"
+    | "buy_decor"
+    | "hire_helper"
+    | "buy_specialty";
+  titleAr: string;
+  emoji: string;
+  target: number;
+  progress: number;
+  rewardCash: number;
+  rewardXp: number;
+  perkTextAr?: string;
+  completed: boolean;
+}
+
+export interface ShopLevelUnlockDef {
+  level: number;
+  xpRequired: number;
+  titleAr: string;
+  emoji: string;
+  unlockTextAr: string;
+}
 
 export interface ShelfSlotRecord {
   productId: string;

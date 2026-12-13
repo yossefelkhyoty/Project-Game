@@ -7,7 +7,7 @@ import {
   calcComboMultiplier,
 } from "@mashro3/shared";
 import type { CustomerSimSnapshot } from "@mashro3/shared/types";
-import { renderSpriteThumb, spriteUrl } from "../assets/supermarketSprites";
+import { breakdownEgyptianCurrency, renderCurrencyThumb, renderSpriteThumb, spriteUrl } from "../assets/supermarketSprites";
 
 let cashierStylesInjected = false;
 
@@ -19,19 +19,19 @@ export function ensureCashierStyles() {
   style.textContent = `
     .cui-backdrop {
       position: fixed; inset: 0; z-index: 92;
-      background: rgba(18, 35, 37, 0.28);
+      background: rgba(18, 35, 37, 0.34);
       backdrop-filter: blur(4px);
       display: flex; align-items: center; justify-content: center;
-      padding: 10px 14px; direction: rtl; font-family: "Cairo", sans-serif;
+      padding: 8px 12px; direction: rtl; font-family: "Cairo", sans-serif;
       pointer-events: auto;
     }
     .cui-card {
-      width: 100%; max-width: 940px; max-height: 94vh; overflow-y: auto;
+      width: min(1090px, 97vw); overflow: visible;
       background: linear-gradient(180deg, #F6EBDC 0%, #EFE0C6 100%);
       color: #1F4B4F;
-      border-radius: 26px; border: 3px solid #E97B5E;
-      padding: 12px 16px;
-      box-shadow: 0 24px 52px rgba(15, 32, 34, 0.42), inset 0 2px 0 rgba(255,255,255,0.9);
+      border-radius: 22px; border: 3px solid #E97B5E;
+      padding: 8px 12px;
+      box-shadow: 0 22px 48px rgba(15, 32, 34, 0.45), inset 0 2px 0 rgba(255,255,255,0.9);
     }
     @keyframes cuiShake {
       0%, 100% { transform: translateX(0); }
@@ -75,8 +75,8 @@ export function ensureCashierStyles() {
         #3a444b 56px,
         #3a444b 60px
       );
-      border-radius: 12px; padding: 10px; border: 2px solid #1b2226;
-      display: flex; gap: 8px; flex-wrap: wrap; align-items: center; min-height: 98px;
+      border-radius: 12px; padding: 6px 8px; border: 2px solid #1b2226;
+      display: flex; gap: 6px; flex-wrap: wrap; align-items: center; min-height: 76px;
       box-shadow: inset 0 4px 10px rgba(0,0,0,0.4);
     }
     .cui-laser-arch {
@@ -89,9 +89,9 @@ export function ensureCashierStyles() {
     }
     .cui-item-btn {
       position: relative; z-index: 3;
-      min-width: 78px; border-radius: 13px; padding: 6px 8px;
+      min-width: 66px; border-radius: 11px; padding: 4px 6px;
       font-family: inherit; cursor: pointer;
-      display: flex; flex-direction: column; align-items: center; gap: 2px;
+      display: flex; flex-direction: column; align-items: center; gap: 1px;
       border: 2px solid transparent; transition: transform .12s ease, opacity .15s ease;
     }
     .cui-item-btn.next {
@@ -105,29 +105,53 @@ export function ensureCashierStyles() {
       opacity: 0.72;
     }
     .cui-receipt {
-      background: #FFFFFF; border-radius: 18px; padding: 10px 12px;
+      background: #FFFFFF; border-radius: 16px; padding: 8px 11px;
       border: 2px dashed rgba(31, 75, 79, 0.25);
       font-size: 11.5px; display: flex; flex-direction: column; justify-content: space-between;
-      min-height: 220px; max-height: 360px; overflow-y: auto;
+      min-height: 180px;
     }
     .cui-drawer {
-      background: #FFF9EE; border-radius: 18px; padding: 10px 12px;
-      border: 2.5px solid #E97B5E; margin-top: 8px;
-      box-shadow: inset 0 2px 0 rgba(255,255,255,0.9);
+      background: #1b2226; border-radius: 16px; padding: 8px 10px;
+      border: 3px solid #2e3940; margin-top: 7px;
+      box-shadow: 0 10px 24px rgba(0,0,0,0.32), inset 0 2px 0 rgba(255,255,255,0.08);
+      color: #FFF8EB;
+    }
+    .cui-register-bezel {
+      background: #161c1f; border-radius: 12px; padding: 7px 10px;
+      border: 2px solid #39464e; margin-bottom: 7px;
+    }
+    .cui-register-lcd {
+      background: linear-gradient(180deg, #6bbce6 0%, #52a4d1 100%);
+      color: #ffffff; border-radius: 8px; padding: 6px 12px;
+      box-shadow: inset 0 2px 6px rgba(15,40,60,0.28);
+    }
+    .cui-lcd-row {
+      display: flex; justify-content: space-between; align-items: center;
+      font-weight: 900; font-size: 12.5px; line-height: 1.45;
+    }
+    .cui-lcd-giving {
+      background: #232d33; color: #ff6b8b; border-radius: 7px;
+      padding: 3px 10px; margin-top: 4px;
+      display: flex; justify-content: space-between; align-items: center;
+      font-weight: 900; font-size: 13px; border: 1.5px solid #485861;
     }
     .cui-pay-grid {
       display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: start;
     }
     @media (max-width: 560px) { .cui-pay-grid { grid-template-columns: 1fr; } }
-    .cui-bill-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 8px; }
+    .cui-bill-grid { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 5px; margin-bottom: 7px; }
+    @media (max-width: 820px) { .cui-bill-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
     .cui-bill {
-      border: 2px solid rgba(31,75,79,0.22); border-radius: 11px;
-      padding: 6px 5px; font-family: inherit; font-weight: 900; font-size: 12px;
-      cursor: pointer; background: linear-gradient(180deg, #dff5ec, #b8e4d4); color: #1F4B4F;
-      box-shadow: 0 3px 0 rgba(31,75,79,0.16);
+      border: 2px solid #3c4a52; border-radius: 9px;
+      padding: 4px 4px; font-family: inherit; font-weight: 900; font-size: 11px;
+      cursor: pointer; background: linear-gradient(180deg, #2d373d, #1f272b); color: #FFF8EB;
+      box-shadow: inset 0 2px 4px rgba(0,0,0,0.45);
+      display: flex; flex-direction: column; align-items: center; gap: 2px;
+      transition: transform .1s ease, border-color .12s ease;
     }
-    .cui-bill.coin { background: linear-gradient(180deg, #fff1c7, #e8b04b); color: #4a2f08; }
-    .cui-bill:active { transform: translateY(2px); }
+    .cui-bill:hover { border-color: #7FBFB0; transform: translateY(-1px); }
+    .cui-bill.coin { background: linear-gradient(180deg, #3c3522, #252014); color: #ffe799; }
+    .cui-bill:active { transform: translateY(1px); }
     .cui-keypad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; width: 220px; }
     .cui-pos-screen {
       background: #172f32; color: #95f2db; font-weight: 900; font-size: 20px;
@@ -223,8 +247,8 @@ export function renderCashierUI(opts: CashierUIProps): string {
             <img src="${spriteUrl("checkout_front")}" alt="Cashier Counter" style="width:52px; height:40px; object-fit:contain;" />
             <div>
               <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap;">
-                <h2 style="margin:0; font-size:16px; font-weight:900; color:#1F4B4F;">
-                  🧾 كاشير المشروع — ${c.avatarEmoji} ${c.nameAr}
+                <h2 style="margin:0; font-size:15.5px; font-weight:900; color:#1F4B4F;">
+                  🧾 الكاشير — ${c.avatarEmoji} ${c.nameAr}
                 </h2>
                 ${moodBadge}
                 ${comboMult > 1 ? `<span class="badge" style="background:#dff7eb; color:#1d7a4a;">🔥 كومبو ×${comboMult}</span>` : ""}
@@ -281,8 +305,8 @@ export function renderCashierUI(opts: CashierUIProps): string {
           <div style="display:flex; flex-direction:column;">
             <div class="cui-belt-frame">
               <div style="font-weight:900; font-size:11.5px; margin-bottom:5px; display:flex; justify-content:space-between; align-items:center;">
-                <span>1️⃣ السير المتحرك — اضغط على كل منتج بالماوس أو [Space] للمسح (${scannedCount}/${flatUnits.length})</span>
-                <button class="clay-btn btn-ghost" id="btn-new-bag" style="padding:2px 8px; font-size:10.5px;">🛍️ كيس جديد</button>
+                <span>1️⃣ السير — اضغط للمسح [Space] (${scannedCount}/${flatUnits.length})</span>
+                <button class="clay-btn btn-ghost" id="btn-new-bag" style="padding:2px 8px; font-size:10.5px;">🛍️ كيس</button>
               </div>
               <div class="cui-conveyor">
                 <div class="cui-laser-arch"></div>
@@ -315,44 +339,65 @@ export function renderCashierUI(opts: CashierUIProps): string {
               c.paymentMethod === "cash"
                 ? `
                   <div class="cui-drawer" id="cash-drawer-box">
-                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; font-weight:900; font-size:13px; margin-bottom:6px;">
-                      <div style="display:flex; align-items:center; gap:7px;">
-                        <img src="${spriteUrl("register_drawer_open")}" alt="درج الكاشير" style="width:42px; height:34px; object-fit:contain;" />
-                        <span>2️⃣ الدفع كاش · المدفوع: <b style="color:#1F4B4F;">${c.cashTendered} ج.م</b></span>
+                    <!-- Cash Register Monitor Screen matching over-the-counter register UI -->
+                    <div class="cui-register-bezel">
+                      <div style="display:flex; justify-content:space-between; align-items:center; font-size:10.5px; font-weight:800; color:#b6c7d1; margin-bottom:4px;">
+                        <span>🖥️ شاشة الكاشير (Cash Register) · المدفوع: ${breakdownEgyptianCurrency(c.cashTendered).map((d) => `${d}ج`).join("+")}</span>
+                        <span style="color:#95f2db;">[كليك يسار: إضافة · كليك يمين: حذف]</span>
                       </div>
-                      <span>الإجمالي: <b>${effectiveTotal} ج.م</b></span>
-                      <span style="color:#C4623F;">الباقي المطلوب: <b style="font-size:14.5px;">${dueChange} ج.م</b></span>
+                      <div class="cui-register-lcd">
+                        <div class="cui-lcd-row">
+                          <span>المدفوع (Received)</span>
+                          <span>${c.cashTendered.toFixed(2)} ج.م</span>
+                        </div>
+                        <div class="cui-lcd-row" style="border-bottom:1.5px solid rgba(255,255,255,0.45); padding-bottom:2px; margin-bottom:2px;">
+                          <span>الإجمالي (Total)</span>
+                          <span>${effectiveTotal.toFixed(2)} ج.م</span>
+                        </div>
+                        <div class="cui-lcd-row" style="font-size:14px;">
+                          <span>الباقي للعميل (Change)</span>
+                          <span style="color:#FFE866;">${dueChange.toFixed(2)} ج.م</span>
+                        </div>
+                        <div class="cui-lcd-giving">
+                          <span style="color:#dce8ee; font-size:11.5px;">المجمّع بالدرج (Giving...)</span>
+                          <span style="color:${cashExact ? "#6ef2a8" : "#ff859d"};">
+                            ${cashChangeSum.toFixed(2)} ج.م · ${cashExact ? "✅ مظبوط" : cashRemaining > 0 ? `ناقص ${cashRemaining}ج` : `زيادة ${Math.abs(cashRemaining)}ج`}
+                          </span>
+                        </div>
+                      </div>
                     </div>
 
-                    <div class="cui-stack-preview">
-                      <span style="font-size:11px; color:#5a7577; font-weight:800;">
-                        اللي في إيدك (${cashChangeSum} ج.م):
-                      </span>
-                      ${
-                        stack.length === 0
-                          ? `<span style="font-size:11px; color:#8ba1a3;">اختار الفئات تحت (أو أرقام 1–6 · كليك يمين/Backspace للتراجع)</span>`
-                          : stack.map((b) => `<span class="cui-chip">+${b}ج</span>`).join("")
-                      }
-                      <span style="margin-right:auto; font-size:11px; font-weight:900; color:${cashExact ? "#1d7a4a" : "#C4623F"};">
-                        ${cashExact ? "✅ الباقي مظبوط!" : cashRemaining > 0 ? `ناقص ${cashRemaining} ج` : `زيادة ${Math.abs(cashRemaining)} ج`}
-                      </span>
-                    </div>
+                    ${
+                      stack.length > 0
+                        ? `<div class="cui-stack-preview" style="background:#263036; color:#FFF8EB; margin-bottom:5px; padding:3px 8px;">
+                             <span style="font-size:10.5px; font-weight:800; color:#b6c7d1;">المُختار:</span>
+                             ${stack.map((b) => `<span class="cui-chip" style="background:#1c2529; color:#FFF8EB; border-color:#7FBFB0; display:inline-flex; align-items:center; gap:3px;">${renderCurrencyThumb(b, 13)} ${b}ج</span>`).join("")}
+                           </div>`
+                        : ""
+                    }
 
                     <div class="cui-bill-grid">
                       ${EGYPTIAN_BILLS.map(
                         (b, idx) =>
-                          `<button class="cui-bill" data-add-bill="${b}">💵 ${b} ج <small style="opacity:0.65;">[${idx + 1}]</small></button>`,
+                          `<button class="cui-bill" data-add-bill="${b}">
+                             ${renderCurrencyThumb(b, 20)}
+                             <span>${b}ج <small style="opacity:0.65;">[${idx + 1}]</small></span>
+                           </button>`,
                       ).join("")}
                       ${EGYPTIAN_COINS.map(
-                        (cn) => `<button class="cui-bill coin" data-add-bill="${cn}">🪙 ${cn} ج</button>`,
+                        (cn) =>
+                          `<button class="cui-bill coin" data-add-bill="${cn}">
+                             ${renderCurrencyThumb(cn, 20)}
+                             <span>${cn}ج <small style="opacity:0.65;">[7]</small></span>
+                           </button>`,
                       ).join("")}
-                      <button class="clay-btn btn-ghost" style="padding:5px; font-size:11.5px;" id="btn-undo-cash">↩️ تراجع</button>
+                      <button class="clay-btn btn-ghost" style="padding:4px; font-size:11px; background:#344047; color:#FFF8EB; border-color:#4d5c66;" id="btn-undo-cash">↩️ تراجع</button>
                     </div>
 
                     <div style="display:flex; gap:8px;">
-                      <button class="clay-btn btn-ghost" id="btn-clear-cash" style="font-size:12px;">🔄 تصفير</button>
+                      <button class="clay-btn btn-ghost" id="btn-clear-cash" style="font-size:12px; background:#2d373d; color:#FFF8EB; border-color:#4b5a63;">🔄 تصفير</button>
                       <button class="clay-btn ${allScanned ? "btn-mint" : "btn-ghost"}" style="flex:1; font-size:13.5px;" id="btn-confirm-cash" ${!allScanned ? "disabled" : ""}>
-                        ${allScanned ? `✅ تسليم الباقي وإتمام الحساب (${cashChangeSum}/${dueChange} ج) [Enter]` : `⏳ امسح المنتجات أولاً (${scannedCount}/${flatUnits.length})`}
+                        ${allScanned ? `✅ اعتماد وإتمام الحساب (${cashChangeSum}/${dueChange} ج) [Enter]` : `⏳ امسح المنتجات أولاً (${scannedCount}/${flatUnits.length})`}
                       </button>
                     </div>
                   </div>
@@ -399,16 +444,28 @@ export function renderCashierUI(opts: CashierUIProps): string {
               ${
                 scannedCount === 0
                   ? `<div style="text-align:center; color:#7c9496; padding:18px 0;">اضغط على المنتجات على السير لمسحها واحد واحد...</div>`
-                  : flatUnits
-                      .map((u, idx) =>
-                        scannedSet.has(idx)
-                          ? `<div style="display:flex; justify-content:space-between; font-weight:700; padding:2.5px 0; border-bottom:1px dotted rgba(31,75,79,0.08);">
-                               <span>✓ ${u.emoji} ${u.labelAr}</span>
-                               <b>${u.unitPrice} ج</b>
-                             </div>`
-                          : "",
-                      )
-                      .join("")
+                  : (() => {
+                      const grouped = new Map<string, { labelAr: string; emoji: string; qty: number; unitPrice: number }>();
+                      flatUnits.forEach((u, idx) => {
+                        if (!scannedSet.has(idx)) return;
+                        const cur = grouped.get(u.productId) || {
+                          labelAr: u.labelAr,
+                          emoji: u.emoji,
+                          qty: 0,
+                          unitPrice: u.unitPrice,
+                        };
+                        cur.qty += 1;
+                        grouped.set(u.productId, cur);
+                      });
+                      return Array.from(grouped.values())
+                        .map(
+                          (g) => `<div style="display:flex; justify-content:space-between; font-weight:700; padding:2.5px 0; border-bottom:1px dotted rgba(31,75,79,0.08);">
+                                    <span>✓ ${g.emoji} ${g.labelAr} ${g.qty > 1 ? `×${g.qty}` : ""}</span>
+                                    <b>${g.unitPrice * g.qty} ج</b>
+                                  </div>`,
+                        )
+                        .join("");
+                    })()
               }
             </div>
 

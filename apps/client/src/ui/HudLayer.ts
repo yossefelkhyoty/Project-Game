@@ -43,19 +43,19 @@ const SHOP_FIXTURES: Rect2D[] = [
 ];
 
 const C = {
-  panel: "#12292B",
-  panelEdge: "rgba(232,176,75,0.35)",
-  road: "#333A42",
-  sidewalk: "#3E4A4B",
+  panel: "#F6E8CF",
+  panelEdge: "rgba(196,98,63,0.38)",
+  road: "#CDB592",
+  sidewalk: "#E9D7B9",
   hero: "#E8B04B",
-  heroEdge: "#FFF6DF",
-  empty: "#6E6350",
-  rival: "#A63A2B",
-  owned: "#4E9484",
-  npc: "rgba(242,228,203,0.55)",
-  other: "#7FBFB0",
-  player: "#F07A5B",
-  text: "#F2E4CB",
+  heroEdge: "#7A4816",
+  empty: "#D9C5A5",
+  rival: "#C85241",
+  owned: "#62A999",
+  npc: "rgba(92,62,36,0.5)",
+  other: "#2B7A78",
+  player: "#E65F45",
+  text: "#5A3820",
 };
 
 export class HudLayer {
@@ -82,14 +82,12 @@ export class HudLayer {
           <span id="mini-place">شارع النصر</span>
           <kbd>TAB</kbd>
         </div>
-        <canvas id="mini-canvas" width="220" height="158"></canvas>
+        <canvas id="mini-canvas" width="188" height="128"></canvas>
       </div>
       <div class="keycap-row">
         <span class="kc"><b>WASD</b> مشي</span>
-        <span class="kc"><b>Shift</b> جري</span>
         <span class="kc"><b>E</b> تفاعل</span>
         <span class="kc"><b>B</b> تعديل</span>
-        <span class="kc"><b>V</b> منظور</span>
         <span class="kc"><b>Tab</b> خريطة</span>
       </div>
       <div id="bigmap" class="bigmap hidden">
@@ -241,23 +239,23 @@ export class HudLayer {
         ctx.fill();
       }
     } else {
-      // Shop floor plan
-      rect(0, -12.2, 14.2, 11.8, "#26383A", "rgba(242,228,203,0.35)", 2);
+      // Shop floor plan (warm cream clay blueprint)
+      rect(0, -12.2, 14.2, 11.8, "#FFF9EE", "#C4623F", 2);
 
       // Door gap at the front wall
-      ctx.fillStyle = C.hero;
+      ctx.fillStyle = "#E8B04B";
       ctx.fillRect(tx(-2), tz(-6.3) - 2, 4 * scale, Math.max(3, 0.6 * scale));
 
       for (const f of SHOP_FIXTURES) {
-        rect(f.x, f.z, f.w, f.d, "#8FA9A2");
+        rect(f.x, f.z, f.w, f.d, "#7FBFB0", "#4E9484", 1);
       }
 
-      ctx.fillStyle = "rgba(242,228,203,0.85)";
+      ctx.fillStyle = "#6A3D20";
       ctx.font = `800 ${big ? 18 : 9}px Cairo, sans-serif`;
       ctx.textAlign = "center";
       ctx.fillText("🚪 المدخل", tx(0), tz(-6.0) + (big ? 22 : 10));
       if (big) {
-        ctx.fillStyle = "rgba(242,228,203,0.6)";
+        ctx.fillStyle = "rgba(90,56,32,0.72)";
         ctx.font = "700 14px Cairo, sans-serif";
         ctx.fillText("الرفوف", tx(3.3), tz(-13.4));
         ctx.fillText("الكاشير", tx(-4.2), tz(-9.2) - 8);

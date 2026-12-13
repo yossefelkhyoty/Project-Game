@@ -39,10 +39,12 @@ export interface CashierRoomContext {
   checkoutDurations: number[];
   getCustomer: (id: string) => CashierCustomerRecord | undefined;
   getCartUnitCount: (id: string) => number;
+  getCartWholesaleCost: (id: string) => number;
   removeCustomer: (id: string) => void;
   addCash: (amount: number) => void;
   addShiftRevenue: (amount: number) => void;
   addTipsEarned: (amount: number) => void;
+  recordCheckoutFinancials: (salesAmount: number, tipBonus: number, cogsCost: number, customerName: string) => void;
   incrementCustomersServed: () => void;
   incrementMistakeCount: () => void;
   addXp: (amount: number) => void;
@@ -112,10 +114,12 @@ export function handleCompleteCheckout(
   const mood = (cust.mood || (cust.isVip ? "vip" : "normal")) as CustomerMood;
   const tipBonus = calcCashierTip(dueTotal, patienceRatio, comboPeak, mood, true);
   const totalEarned = Math.round((dueTotal + tipBonus) * 2) / 2;
+  const cogsCost = ctx.getCartWholesaleCost(msg.customerId);
 
   ctx.addCash(totalEarned);
   ctx.addShiftRevenue(totalEarned);
   ctx.addTipsEarned(tipBonus);
+  ctx.recordCheckoutFinancials(dueTotal, tipBonus, cogsCost, cust.nameAr);
   ctx.incrementCustomersServed();
   ctx.addXp(Math.round(12 * comboMult));
   ctx.checkoutDurations.push(clamp(Number(msg.elapsedSeconds) || 8, 2, 120));

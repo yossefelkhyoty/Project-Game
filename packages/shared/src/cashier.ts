@@ -1,7 +1,7 @@
 import { clamp } from "./economy";
 
-export const EGYPTIAN_BILLS = [100, 50, 20, 10, 5] as const;
-export const EGYPTIAN_COINS = [1, 0.5] as const;
+export const EGYPTIAN_BILLS = [200, 100, 50, 20, 10, 5] as const;
+export const EGYPTIAN_COINS = [1] as const;
 
 export type CustomerMood = "normal" | "impatient" | "coupon" | "vip";
 

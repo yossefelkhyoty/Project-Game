@@ -1,9 +1,28 @@
 import * as THREE from "three";
-import { FLOOR_THEMES, MARKET_PRODUCT_MAP, WALL_THEMES } from "@mashro3/shared";
-import type { CustomerOrder, CustomerSimSnapshot, FurnitureKind, PlacedFurnitureRecord } from "@mashro3/shared/types";
+import {
+  FLOOR_THEMES,
+  MARKET_PRODUCT_MAP,
+  SHOP_EXCLUSION_ZONES,
+  SHOP_FLOOR_BOUNDS,
+  WALL_THEMES,
+  getBlueprintGridCounts,
+  getFurnitureRotatedAABB,
+  getFurnitureWorldCenter,
+  shopGridToWorld,
+  worldToShopGrid,
+} from "@mashro3/shared";
+import type {
+  CustomerOrder,
+  CustomerSimSnapshot,
+  EmoteKind,
+  FurnitureKind,
+  PlacedDecorRecord,
+  PlacedFurnitureRecord,
+} from "@mashro3/shared/types";
 import { models } from "./modelLoader";
 import { ALL_CHARACTER_PRESETS, HeroCharacterRig } from "./HeroCharacter";
 import { GROUND_Y, furnitureBounds } from "./config";
+import { productSpriteUrl } from "../assets/supermarketSprites";
 import {
   makeCardboardTexture,
   makeRegisterScreenTexture,
@@ -59,10 +78,27 @@ export class SupermarketBuilder {
   private extraFurnitureGroup = new THREE.Group();
   private emptyFloorBoxesGroup = new THREE.Group();
   private decorPropsGroup = new THREE.Group();
+  private placedDecorGroup = new THREE.Group();
+  private tierDetailGroup = new THREE.Group();
+  private decorPlacementGhost: THREE.Group | null = null;
+  private lastPlacedDecorSig = "";
+  private lastGridTier = 0;
   private ceilingShellGroup = new THREE.Group();
   private buildGridGroup = new THREE.Group();
+  private buildOccupiedGroup = new THREE.Group();
+  private buildMovingExcludeId: string | null = null;
+  private buildWallFlushGroup = new THREE.Group();
+  private backroomBoxGroup = new THREE.Group();
+  private porterGroup?: THREE.Group;
+  private porterRig?: HeroCharacterRig;
+  private porterBoxMesh?: THREE.Mesh;
+  private porterTarget = new THREE.Vector3(3.9, 0.02, -17.2);
+  private lastPorterStatus: "idle" | "carrying" | "returning" = "idle";
+  private lastBackroomSig = "";
   private lastOverlayGrid = 10;
   private floorMesh?: THREE.Mesh;
+  private texLoader = new THREE.TextureLoader();
+  private productMatCache = new Map<string, THREE.MeshStandardMaterial>();
   private counterGroup?: THREE.Group;
   private wallMeshes: THREE.Mesh[] = [];
   private baseboardMeshes: THREE.Mesh[] = [];
@@ -75,6 +111,14 @@ export class SupermarketBuilder {
   private lastFurnitureGrid = 10;
   private cameraProp?: THREE.Group;
   private cameraLed?: THREE.Mesh;
+  private antiTheftGatesGroup?: THREE.Group;
+  private gateLedMats: THREE.MeshBasicMaterial[] = [];
+  private gateAlarmTimer = 0;
+  private acIndoorGroup?: THREE.Group;
+  private cautionConeGroup?: THREE.Group;
+  private porterEmoteSprite?: THREE.Sprite;
+  private emoteMatCache = new Map<EmoteKind, THREE.SpriteMaterial>();
+  private activeEmotes: Array<{ sprite: THREE.Sprite; baseScale: number; vy: number; age: number; maxAge: number }> = [];
   private breakerBox?: THREE.Mesh;
   private spillMesh?: THREE.Mesh;
   private heldBoxMesh?: THREE.Mesh;
@@ -91,8 +135,12 @@ export class SupermarketBuilder {
     this.root.add(this.extraFurnitureGroup);
     this.root.add(this.emptyFloorBoxesGroup);
     this.root.add(this.decorPropsGroup);
+    this.root.add(this.placedDecorGroup);
+    this.root.add(this.tierDetailGroup);
     this.root.add(this.ceilingShellGroup);
     this.root.add(this.buildGridGroup);
+    this.buildGridGroup.add(this.buildOccupiedGroup);
+    this.buildGridGroup.add(this.buildWallFlushGroup);
     this.buildShell();
     this.buildAislesAndStock();
     this.buildCheckoutCounter();
@@ -103,46 +151,119 @@ export class SupermarketBuilder {
   private buildGridOverlay(gridSize: number) {
     this.lastOverlayGrid = gridSize;
     this.buildGridGroup.clear();
-    const cellW = 11.8 / Math.max(4, gridSize);
-    const cellD = 10.0 / Math.max(4, gridSize);
-    const lineMat = new THREE.LineBasicMaterial({ color: 0x3ba896, transparent: true, opacity: 0.45 });
+    this.buildGridGroup.add(this.buildOccupiedGroup);
+    this.buildGridGroup.add(this.buildWallFlushGroup);
 
-    for (let i = 0; i <= gridSize; i++) {
-      const x = -5.9 + i * cellW;
+    const { cols, rows, cellW, cellD } = getBlueprintGridCounts(gridSize);
+    const { minX, maxX, minZ, maxZ } = SHOP_FLOOR_BOUNDS;
+    const totalW = maxX - minX;
+    const totalD = maxZ - minZ;
+
+    // Subtle blueprint tint over the whole buildable wall-to-wall floor
+    const floorSheet = new THREE.Mesh(
+      new THREE.PlaneGeometry(totalW, totalD),
+      new THREE.MeshBasicMaterial({ color: 0x1e7e70, transparent: true, opacity: 0.08, depthWrite: false }),
+    );
+    floorSheet.rotation.x = -Math.PI / 2;
+    floorSheet.position.set((minX + maxX) * 0.5, 0.025, (minZ + maxZ) * 0.5);
+    this.buildGridGroup.add(floorSheet);
+
+    const minorMat = new THREE.LineBasicMaterial({ color: 0x2ba894, transparent: true, opacity: 0.36 });
+    const majorMat = new THREE.LineBasicMaterial({ color: 0x16524e, transparent: true, opacity: 0.62 });
+
+    for (let i = 0; i <= cols; i++) {
+      const x = minX + i * cellW;
+      const isMajor = i === 0 || i === cols || i % 2 === 0;
       const gV = new THREE.BufferGeometry().setFromPoints([
-        new THREE.Vector3(x, 0.03, -17.0),
-        new THREE.Vector3(x, 0.03, -7.0),
+        new THREE.Vector3(x, 0.032, minZ),
+        new THREE.Vector3(x, 0.032, maxZ),
       ]);
-      this.buildGridGroup.add(new THREE.Line(gV, lineMat));
-
-      const z = -17.0 + i * cellD;
-      const gH = new THREE.BufferGeometry().setFromPoints([
-        new THREE.Vector3(-5.9, 0.03, z),
-        new THREE.Vector3(5.9, 0.03, z),
-      ]);
-      this.buildGridGroup.add(new THREE.Line(gH, lineMat));
+      this.buildGridGroup.add(new THREE.Line(gV, isMajor ? majorMat : minorMat));
     }
+
+    for (let j = 0; j <= rows; j++) {
+      const z = minZ + j * cellD;
+      const isMajor = j === 0 || j === rows || j % 2 === 0;
+      const gH = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(minX, 0.032, z),
+        new THREE.Vector3(maxX, 0.032, z),
+      ]);
+      this.buildGridGroup.add(new THREE.Line(gH, isMajor ? majorMat : minorMat));
+    }
+
+    // Exclusion zones (doorways & fixed MarketOS PC desk) rendered clearly in coral-red
+    const exclFillMat = new THREE.MeshBasicMaterial({ color: 0xef5350, transparent: true, opacity: 0.16, depthWrite: false });
+    const exclEdgeMat = new THREE.LineBasicMaterial({ color: 0xd9383a, transparent: true, opacity: 0.65 });
+    for (const zone of SHOP_EXCLUSION_ZONES) {
+      const zw = zone.maxX - zone.minX;
+      const zd = zone.maxZ - zone.minZ;
+      const pad = new THREE.Mesh(new THREE.PlaneGeometry(zw, zd), exclFillMat);
+      pad.rotation.x = -Math.PI / 2;
+      pad.position.set((zone.minX + zone.maxX) * 0.5, 0.034, (zone.minZ + zone.maxZ) * 0.5);
+      const border = new THREE.LineLoop(
+        new THREE.BufferGeometry().setFromPoints([
+          new THREE.Vector3(zone.minX, 0.036, zone.minZ),
+          new THREE.Vector3(zone.maxX, 0.036, zone.minZ),
+          new THREE.Vector3(zone.maxX, 0.036, zone.maxZ),
+          new THREE.Vector3(zone.minX, 0.036, zone.maxZ),
+        ]),
+        exclEdgeMat,
+      );
+      this.buildGridGroup.add(pad, border);
+    }
+
+    this.refreshOccupiedPads();
     this.buildGridGroup.visible = false;
+  }
+
+  private refreshOccupiedPads() {
+    this.buildOccupiedGroup.clear();
+    const fillMat = new THREE.MeshBasicMaterial({ color: 0xe8b04b, transparent: true, opacity: 0.18, depthWrite: false });
+    const edgeMat = new THREE.LineBasicMaterial({ color: 0xc97b1e, transparent: true, opacity: 0.85 });
+
+    for (const f of this.lastFurniture) {
+      if (this.buildMovingExcludeId && f.id === this.buildMovingExcludeId) continue;
+      const c = getFurnitureWorldCenter(f, this.lastFurnitureGrid);
+      const aabb = getFurnitureRotatedAABB(f.kind, f.rot, f.id);
+      const grp = new THREE.Group();
+      grp.position.set(c.x, 0.036, c.z);
+      grp.rotation.y = aabb.theta;
+
+      const pad = new THREE.Mesh(new THREE.PlaneGeometry(aabb.w, aabb.d), fillMat);
+      pad.rotation.x = -Math.PI / 2;
+      const hw = aabb.w * 0.5;
+      const hd = aabb.d * 0.5;
+      const loop = new THREE.LineLoop(
+        new THREE.BufferGeometry().setFromPoints([
+          new THREE.Vector3(-hw, 0.002, -hd),
+          new THREE.Vector3(hw, 0.002, -hd),
+          new THREE.Vector3(hw, 0.002, hd),
+          new THREE.Vector3(-hw, 0.002, hd),
+        ]),
+        edgeMat,
+      );
+      grp.add(pad, loop);
+      this.buildOccupiedGroup.add(grp);
+    }
   }
 
   public setBuildTopDown(active: boolean) {
     this.ceilingShellGroup.visible = !active;
     this.buildGridGroup.visible = active;
+    if (active) {
+      this.refreshOccupiedPads();
+    } else {
+      this.buildWallFlushGroup.clear();
+      this.buildMovingExcludeId = null;
+    }
   }
 
   public gridToWorld(gx: number, gz: number, gridSize: number): { x: number; z: number } {
-    const wx = ((gx + 0.5) / Math.max(4, gridSize) - 0.5) * 11.8;
-    const wz = -17.0 + ((gz + 0.5) / Math.max(4, gridSize)) * 10.0;
-    return { x: wx, z: wz };
+    return shopGridToWorld(gx, gz, gridSize);
   }
 
   public worldToGrid(wx: number, wz: number, gridSize: number): { gx: number; gz: number } {
-    const gx = Math.floor(((wx / 11.8) + 0.5) * gridSize);
-    const gz = Math.floor(((wz + 17.0) / 10.0) * gridSize);
-    return {
-      gx: Math.max(0, Math.min(gridSize - 1, gx)),
-      gz: Math.max(0, Math.min(gridSize - 1, gz)),
-    };
+    return worldToShopGrid(wx, wz, gridSize);
   }
 
   /**
@@ -168,18 +289,14 @@ export class SupermarketBuilder {
     }> = [];
     for (let i = 0; i < this.lastFurniture.length; i++) {
       const f = this.lastFurniture[i];
-      // Starter checkout counter collider is already matched by static shopObstacles[0]
-      if (f.id === "furn_counter_1") continue;
       const size = furnitureBounds(f.kind);
-      const swap = f.rot % 2 === 1;
-      const w = swap ? size.d : size.w;
-      const d = swap ? size.w : size.d;
-      const p = this.gridToWorld(f.gx, f.gz, this.lastFurnitureGrid);
+      const aabb = getFurnitureRotatedAABB(f.kind, f.rot, f.id);
+      const p = getFurnitureWorldCenter(f, this.lastFurnitureGrid);
       out.push({
-        minX: p.x - w / 2,
-        maxX: p.x + w / 2,
-        minZ: p.z - d / 2,
-        maxZ: p.z + d / 2,
+        minX: p.x - aabb.halfX,
+        maxX: p.x + aabb.halfX,
+        minZ: p.z - aabb.halfZ,
+        maxZ: p.z + aabb.halfZ,
         minY: GROUND_Y.shop,
         maxY: GROUND_Y.shop + size.h,
       });
@@ -204,17 +321,24 @@ export class SupermarketBuilder {
     const wallMat = new THREE.MeshStandardMaterial({ color: 0xf7eedf, roughness: 0.85 });
     const baseboardMat = new THREE.MeshStandardMaterial({ color: 0xd17954, roughness: 0.72 });
 
-    // Back wall + baseboard
-    const backWall = new THREE.Mesh(new THREE.BoxGeometry(14.2, 4.2, 0.25), wallMat);
-    backWall.position.set(0, 2.1, -18.1);
-    backWall.receiveShadow = true;
-    this.wallMeshes.push(backWall);
-    this.root.add(backWall);
+    // Back wall split around open wooden Backroom doorway (x: 3.2 .. 5.0)
+    const backLeftWall = new THREE.Mesh(new THREE.BoxGeometry(10.3, 4.2, 0.25), wallMat);
+    backLeftWall.position.set(-1.95, 2.1, -18.1);
+    backLeftWall.receiveShadow = true;
+    const backRightWall = new THREE.Mesh(new THREE.BoxGeometry(2.1, 4.2, 0.25), wallMat);
+    backRightWall.position.set(6.05, 2.1, -18.1);
+    backRightWall.receiveShadow = true;
+    const doorLintel = new THREE.Mesh(new THREE.BoxGeometry(1.8, 1.55, 0.25), wallMat);
+    doorLintel.position.set(4.1, 3.42, -18.1);
+    this.wallMeshes.push(backLeftWall, backRightWall, doorLintel);
+    this.root.add(backLeftWall, backRightWall, doorLintel);
 
-    const backTrim = new THREE.Mesh(new THREE.BoxGeometry(14.0, 0.22, 0.3), baseboardMat);
-    backTrim.position.set(0, 0.11, -18.02);
-    this.baseboardMeshes.push(backTrim);
-    this.root.add(backTrim);
+    const backTrimL = new THREE.Mesh(new THREE.BoxGeometry(10.1, 0.22, 0.3), baseboardMat);
+    backTrimL.position.set(-1.95, 0.11, -18.02);
+    const backTrimR = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.22, 0.3), baseboardMat);
+    backTrimR.position.set(6.05, 0.11, -18.02);
+    this.baseboardMeshes.push(backTrimL, backTrimR);
+    this.root.add(backTrimL, backTrimR);
 
     // Side walls + baseboards
     for (const wx of [-7.0, 7.0]) {
@@ -230,23 +354,104 @@ export class SupermarketBuilder {
       this.root.add(sTrim);
     }
 
-    // Wooden back-room storage door on right-back wall (matching Image 1!)
-    const woodDoorFrame = new THREE.Mesh(
-      new THREE.BoxGeometry(1.55, 2.65, 0.14),
-      new THREE.MeshStandardMaterial({ color: 0xc9a374, roughness: 0.7 }),
-    );
-    woodDoorFrame.position.set(4.1, 1.35, -17.95);
-    const woodDoorPanel = new THREE.Mesh(
-      new THREE.BoxGeometry(1.28, 2.42, 0.16),
+    // Wooden frame & open wooden door leading into the Walk-In Backroom Storage Room!
+    const doorFrameMat = new THREE.MeshStandardMaterial({ color: 0xc9a374, roughness: 0.7 });
+    const jambL = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.65, 0.32), doorFrameMat);
+    jambL.position.set(3.2, 1.32, -18.1);
+    const jambR = jambL.clone();
+    jambR.position.set(5.0, 1.32, -18.1);
+    const jambTop = new THREE.Mesh(new THREE.BoxGeometry(1.94, 0.14, 0.32), doorFrameMat);
+    jambTop.position.set(4.1, 2.65, -18.1);
+    const openDoorLeaf = new THREE.Mesh(
+      new THREE.BoxGeometry(0.1, 2.52, 1.5),
       new THREE.MeshStandardMaterial({ color: 0xdec094, roughness: 0.72 }),
     );
-    woodDoorPanel.position.set(4.1, 1.28, -17.92);
-    const doorKnob = new THREE.Mesh(
-      new THREE.SphereGeometry(0.06, 8, 8),
-      new THREE.MeshStandardMaterial({ color: 0x9b6d41, roughness: 0.4 }),
+    openDoorLeaf.position.set(4.92, 1.26, -18.92);
+    openDoorLeaf.rotation.y = 0.18;
+    const doorSign = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.5, 0.42),
+      new THREE.MeshStandardMaterial({
+        map: makeSignTexture("📦 غرفة المخزن", "اضغط على الرفوف", "#1F4B4F", "#F2E4CB"),
+      }),
     );
-    doorKnob.position.set(4.6, 1.18, -17.81);
-    this.root.add(woodDoorFrame, woodDoorPanel, doorKnob);
+    doorSign.position.set(4.1, 2.98, -17.95);
+    this.root.add(jambL, jambR, jambTop, openDoorLeaf, doorSign);
+
+    // P0.6: Cozy Welcome Doormat inside entrance + Hanging Aisle Sign
+    const matBase = new THREE.Mesh(
+      new THREE.BoxGeometry(2.2, 0.025, 1.05),
+      new THREE.MeshStandardMaterial({ color: 0xc4623f, roughness: 0.9 }),
+    );
+    matBase.position.set(0, 0.022, -6.78);
+    const matInner = new THREE.Mesh(
+      new THREE.BoxGeometry(1.92, 0.028, 0.8),
+      new THREE.MeshStandardMaterial({ color: 0x7fbfb0, roughness: 0.9 }),
+    );
+    matInner.position.set(0, 0.024, -6.78);
+    this.root.add(matBase, matInner);
+
+    // Attached Walk-In Backroom Storage Room (x: -1.4 .. +7.0, z: -23.6 .. -18.1)
+    const storageFloor = new THREE.Mesh(
+      new THREE.PlaneGeometry(8.4, 5.5),
+      new THREE.MeshStandardMaterial({ color: 0xdcc9ab, roughness: 0.85 }),
+    );
+    storageFloor.rotation.x = -Math.PI / 2;
+    storageFloor.position.set(2.8, 0.012, -20.85);
+    storageFloor.receiveShadow = true;
+    this.root.add(storageFloor);
+
+    const storWallMat = new THREE.MeshStandardMaterial({ color: 0xefe3ce, roughness: 0.88 });
+    const storLeft = new THREE.Mesh(new THREE.BoxGeometry(0.25, 4.2, 5.5), storWallMat);
+    storLeft.position.set(-1.4, 2.1, -20.85);
+    const storRight = storLeft.clone();
+    storRight.position.set(7.0, 2.1, -20.85);
+    const storBack = new THREE.Mesh(new THREE.BoxGeometry(8.65, 4.2, 0.25), storWallMat);
+    storBack.position.set(2.8, 2.1, -23.6);
+    this.wallMeshes.push(storLeft, storRight, storBack);
+    this.root.add(storLeft, storRight, storBack);
+
+    const storCeil = new THREE.Mesh(
+      new THREE.PlaneGeometry(8.4, 5.5),
+      new THREE.MeshStandardMaterial({ color: 0xebdec7, roughness: 0.92 }),
+    );
+    storCeil.rotation.x = Math.PI / 2;
+    storCeil.position.set(2.8, 4.18, -20.85);
+    this.ceilingShellGroup.add(storCeil);
+
+    const storLight = new THREE.PointLight(0xfff1d2, 9.0, 12, 1.3);
+    storLight.position.set(2.8, 3.3, -20.9);
+    this.root.add(storLight);
+    this.ceilingLights.push(storLight);
+
+    // 5 Multi-Tier Warehouse Racks inside the Backroom Storage Room
+    const rackDefs = [
+      { x: 0.5, z: -22.95, rotY: 0 },
+      { x: 2.8, z: -22.95, rotY: 0 },
+      { x: 5.1, z: -22.95, rotY: 0 },
+      { x: -0.75, z: -20.6, rotY: Math.PI / 2 },
+      { x: 6.35, z: -20.6, rotY: -Math.PI / 2 },
+    ];
+    for (const rd of rackDefs) {
+      const rackGrp = new THREE.Group();
+      rackGrp.position.set(rd.x, 0, rd.z);
+      rackGrp.rotation.y = rd.rotY;
+      this.buildWarehouseRackMesh(rackGrp);
+      const hit = new THREE.Mesh(
+        new THREE.BoxGeometry(1.9, 2.2, 0.95),
+        new THREE.MeshBasicMaterial({ visible: false }),
+      );
+      hit.position.y = 1.1;
+      hit.userData = {
+        action: "open_backroom_storage",
+        furnitureId: "__backroom__",
+        furnitureKind: "storage_rack",
+        labelAr: "📦 غرفة المخزن — خُد أو خزّن كرتونة",
+      };
+      rackGrp.add(hit);
+      this.interactables.push(hit);
+      this.root.add(rackGrp);
+    }
+    this.root.add(this.backroomBoxGroup);
 
     // Ceiling
     const ceil = new THREE.Mesh(
@@ -311,56 +516,371 @@ export class SupermarketBuilder {
     this.root.add(aisleSign);
   }
 
-  private buildAislesAndStock() {
-    const woodMat = new THREE.MeshStandardMaterial({ color: 0xb7804f, roughness: 0.78 });
-    const woodDarkMat = new THREE.MeshStandardMaterial({ color: 0x916138, roughness: 0.8 });
-
-    // Back-Wall Stepped Wooden Produce Racks (apples, oranges, cabbages, carrots!)
-    const produceBins: Array<{ x: number; z: number; color: number; kind: "sphere" | "carrot" }> = [
-      { x: -5.0, z: -16.9, color: 0xdd4b39, kind: "sphere" },
-      { x: -3.6, z: -16.9, color: 0xf2a93b, kind: "sphere" },
-      { x: -2.2, z: -16.9, color: 0x6db354, kind: "sphere" },
-      { x: -0.8, z: -16.9, color: 0xf07829, kind: "carrot" },
-      { x: 0.6, z: -16.9, color: 0xe35542, kind: "sphere" },
-    ];
-    for (const bin of produceBins) {
-      const rack = new THREE.Group();
-      rack.position.set(bin.x, 0, bin.z);
-
-      const stand = new THREE.Mesh(new THREE.BoxGeometry(1.25, 0.72, 1.15), woodDarkMat);
-      stand.position.y = 0.36;
-      stand.castShadow = true;
-      const tray = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.24, 1.1), woodMat);
-      tray.position.set(0, 0.8, 0.04);
-      tray.rotation.x = 0.22;
-      tray.castShadow = true;
-      rack.add(stand, tray);
-
-      const pMat = new THREE.MeshStandardMaterial({ color: bin.color, roughness: 0.5 });
-      for (let r = 0; r < 2; r++) {
-        for (let c = -2; c <= 2; c++) {
-          const item =
-            bin.kind === "carrot"
-              ? new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.28, 7), pMat)
-              : new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 8), pMat);
-          item.position.set(c * 0.2, 0.96 - r * 0.06, -0.18 + r * 0.34);
-          if (bin.kind === "carrot") item.rotation.x = Math.PI / 2;
-          rack.add(item);
-        }
+  private buildWarehouseRackMesh(target: THREE.Group) {
+    const steelMat = new THREE.MeshStandardMaterial({ color: 0x1f4b4f, roughness: 0.55, metalness: 0.2 });
+    const plankMat = new THREE.MeshStandardMaterial({ color: 0xc9965c, roughness: 0.72 });
+    for (const sx of [-0.88, 0.88]) {
+      for (const sz of [-0.34, 0.34]) {
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.07, 2.18, 0.07), steelMat);
+        post.position.set(sx, 1.09, sz);
+        post.castShadow = true;
+        target.add(post);
       }
-      this.root.add(rack);
+    }
+    for (const sy of [0.22, 0.85, 1.48, 2.08]) {
+      const shelf = new THREE.Mesh(new THREE.BoxGeometry(1.82, 0.06, 0.74), plankMat);
+      shelf.position.y = sy;
+      shelf.castShadow = true;
+      target.add(shelf);
+    }
+  }
 
-      const hit = new THREE.Mesh(
-        new THREE.BoxGeometry(1.3, 1.5, 1.2),
-        new THREE.MeshBasicMaterial({ visible: false }),
+  private buildFridgeMesh(target: THREE.Group) {
+    const bodyMat = new THREE.MeshStandardMaterial({ color: 0xf6f0e3, roughness: 0.32 });
+    const frameMat = new THREE.MeshStandardMaterial({ color: 0x1f4b4f, roughness: 0.42, metalness: 0.18 });
+    const chromeMat = new THREE.MeshStandardMaterial({ color: 0xd9e3e6, roughness: 0.24, metalness: 0.75 });
+    const interiorGlowMat = new THREE.MeshStandardMaterial({
+      color: 0xe6fbff,
+      emissive: 0xaef1ff,
+      emissiveIntensity: 0.42,
+      roughness: 0.3,
+    });
+
+    // Dark teal plinth + insulated body shell
+    const plinth = new THREE.Mesh(new THREE.BoxGeometry(1.44, 0.12, 0.84), frameMat);
+    plinth.position.y = 0.06;
+    const backPanel = new THREE.Mesh(new THREE.BoxGeometry(1.42, 1.92, 0.1), bodyMat);
+    backPanel.position.set(0, 1.02, -0.36);
+    backPanel.castShadow = true;
+    const coolBackWall = new THREE.Mesh(new THREE.PlaneGeometry(1.24, 1.58), interiorGlowMat);
+    coolBackWall.position.set(0, 1.0, -0.3);
+    const topCap = new THREE.Mesh(new THREE.BoxGeometry(1.44, 0.12, 0.84), bodyMat);
+    topCap.position.set(0, 1.98, 0);
+    for (const sx of [-0.67, 0.67]) {
+      const side = new THREE.Mesh(new THREE.BoxGeometry(0.1, 1.92, 0.82), bodyMat);
+      side.position.set(sx, 1.02, 0);
+      side.castShadow = true;
+      target.add(side);
+    }
+
+    // Top backlit chiller marquee ("مشروبات باردة")
+    const marqueeFrame = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.24, 0.84), frameMat);
+    marqueeFrame.position.set(0, 1.94, 0);
+    const marqueeSign = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.26, 0.17),
+      new THREE.MeshStandardMaterial({
+        map: makeSignTexture("مشروبات وألبان", "مبردة 4°C", "#7FBFB0", "#0F2E30"),
+        emissive: 0x4ca999,
+        emissiveIntensity: 0.28,
+      }),
+    );
+    marqueeSign.position.set(0, 1.94, 0.425);
+
+    // 4 clean internal wire racks
+    for (const sy of [0.22, 0.58, 0.94, 1.3]) {
+      const grate = new THREE.Mesh(new THREE.BoxGeometry(1.24, 0.035, 0.64), chromeMat);
+      grate.position.set(0, sy, -0.02);
+      target.add(grate);
+    }
+
+    // Double glass doors + vertical dark frames + center divider + chrome handles
+    const centerMullion = new THREE.Mesh(new THREE.BoxGeometry(0.06, 1.66, 0.06), frameMat);
+    centerMullion.position.set(0, 0.98, 0.39);
+    for (const dx of [-0.32, 0.32]) {
+      const glass = new THREE.Mesh(
+        new THREE.BoxGeometry(0.56, 1.56, 0.022),
+        new THREE.MeshStandardMaterial({
+          color: 0xdff8fc,
+          emissive: 0x8de3ef,
+          emissiveIntensity: 0.14,
+          transparent: true,
+          opacity: 0.2,
+          roughness: 0.08,
+        }),
       );
-      hit.position.set(bin.x, 0.75, bin.z);
-      hit.userData = {
-        action: "interact_shelf",
-        labelAr: "🥬 خضار وفواكه طازجة — اضغط لرصّ البضاعة",
-      };
-      this.root.add(hit);
-      this.interactables.push(hit);
+      glass.position.set(dx, 0.98, 0.39);
+      const railTop = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.05, 0.05), frameMat);
+      railTop.position.set(dx, 1.77, 0.39);
+      const railBot = railTop.clone();
+      railBot.position.set(dx, 0.19, 0.39);
+      const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.46, 8), chromeMat);
+      handle.position.set(dx < 0 ? -0.08 : 0.08, 0.96, 0.435);
+      target.add(glass, railTop, railBot, handle);
+    }
+
+    target.add(plinth, backPanel, coolBackWall, topCap, marqueeFrame, marqueeSign, centerMullion);
+  }
+
+  private buildAislesAndStock() {
+    // Produce stands are now real movable/stockable furniture ("stand_produce") in state.furniture.
+    // Leave back wall clear for dynamic produce stands, fridges, and shelves.
+  }
+
+  private getProductSpriteMaterial(productId: string): THREE.MeshStandardMaterial | null {
+    if (this.productMatCache.has(productId)) return this.productMatCache.get(productId)!;
+    const url = productSpriteUrl(productId);
+    if (!url) return null;
+    const tex = this.texLoader.load(url);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 4;
+    const mat = new THREE.MeshStandardMaterial({
+      map: tex,
+      alphaTest: 0.34,
+      transparent: true,
+      side: THREE.DoubleSide,
+      roughness: 0.45,
+    });
+    this.productMatCache.set(productId, mat);
+    return mat;
+  }
+
+  private addStandingProduct(
+    parent: THREE.Group,
+    productId: string,
+    x: number,
+    y: number,
+    z: number,
+    size = 0.23,
+    rotY = 0,
+  ) {
+    const mat = this.getProductSpriteMaterial(productId);
+    if (mat) {
+      const geo = new THREE.PlaneGeometry(size, size);
+      const front = new THREE.Mesh(geo, mat);
+      front.position.set(x, y, z);
+      front.rotation.y = rotY;
+      front.castShadow = true;
+      // Offset twin layer gives the product solid 3D silhouette depth from angled views
+      const back = new THREE.Mesh(geo, mat);
+      back.position.set(x, y, z - Math.cos(rotY) * 0.024);
+      back.rotation.y = rotY;
+      parent.add(front, back);
+      return;
+    }
+    const def = MARKET_PRODUCT_MAP[productId];
+    const fallback = new THREE.Mesh(
+      new THREE.BoxGeometry(size * 0.45, size * 0.72, size * 0.45),
+      new THREE.MeshStandardMaterial({ color: def ? def.colorHex : 0xe8b04b, roughness: 0.45 }),
+    );
+    fallback.position.set(x, y, z);
+    parent.add(fallback);
+  }
+
+  private buildProduceStandMesh(target: THREE.Group) {
+    const woodMat = new THREE.MeshStandardMaterial({ color: 0xc8955c, roughness: 0.72 });
+    const woodDarkMat = new THREE.MeshStandardMaterial({ color: 0x9b6b3e, roughness: 0.78 });
+    const crateMat = new THREE.MeshStandardMaterial({ color: 0xc87451, roughness: 0.68 });
+
+    // Side slanted A-frame legs
+    for (const sx of [-0.66, 0.66]) {
+      const backPost = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.32, 0.09), woodDarkMat);
+      backPost.position.set(sx, 0.66, -0.34);
+      backPost.castShadow = true;
+      const frontLeg = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.05, 0.09), woodDarkMat);
+      frontLeg.position.set(sx, 0.48, 0.06);
+      frontLeg.rotation.x = 0.34;
+      frontLeg.castShadow = true;
+      target.add(backPost, frontLeg);
+    }
+
+    // Top wooden header sign
+    const signBoard = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.24, 0.06), woodMat);
+    signBoard.position.set(0, 1.3, -0.32);
+    signBoard.castShadow = true;
+    target.add(signBoard);
+
+    // 3 stepped slanted wooden tiers + terracotta wooden crates (2 columns × 3 tiers)
+    const tiers = [
+      { y: 0.34, z: 0.26 },
+      { y: 0.66, z: 0.02 },
+      { y: 0.98, z: -0.22 },
+    ];
+    for (const t of tiers) {
+      const plank = new THREE.Mesh(new THREE.BoxGeometry(1.36, 0.055, 0.38), woodMat);
+      plank.position.set(0, t.y, t.z);
+      plank.rotation.x = 0.28;
+      plank.castShadow = true;
+      target.add(plank);
+
+      for (const cx of [-0.33, 0.33]) {
+        const crate = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.14, 0.32), crateMat);
+        crate.position.set(cx, t.y + 0.075, t.z);
+        crate.rotation.x = 0.28;
+        crate.castShadow = true;
+        target.add(crate);
+      }
+    }
+  }
+
+  private buildProduceScaleDeptMesh(target: THREE.Group) {
+    const woodMat = new THREE.MeshStandardMaterial({ color: 0xc9965c, roughness: 0.72 });
+    const woodTrimMat = new THREE.MeshStandardMaterial({ color: 0x9b6b3e, roughness: 0.76 });
+    const scaleBodyMat = new THREE.MeshStandardMaterial({ color: 0xf4ece0, roughness: 0.42 });
+    const metalMat = new THREE.MeshStandardMaterial({ color: 0xcfd6da, roughness: 0.25, metalness: 0.65 });
+
+    // Wooden L-curved produce counter base + top
+    const base = new THREE.Mesh(new THREE.BoxGeometry(1.96, 0.72, 1.14), woodMat);
+    base.position.set(0, 0.36, 0.06);
+    base.castShadow = true;
+    const topDeck = new THREE.Mesh(new THREE.BoxGeometry(2.04, 0.07, 1.24), woodTrimMat);
+    topDeck.position.set(0, 0.74, 0.06);
+    target.add(base, topDeck);
+
+    // Digital Weighing Scale on left counter
+    const scaleBase = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.08, 0.36), scaleBodyMat);
+    scaleBase.position.set(-0.56, 0.82, 0.2);
+    const scaleTray = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.04, 0.3), metalMat);
+    scaleTray.position.set(-0.56, 0.88, 0.2);
+    const scalePole = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.44, 0.05), metalMat);
+    scalePole.position.set(-0.56, 1.05, 0.04);
+    const scaleHead = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.14, 0.06), scaleBodyMat);
+    scaleHead.position.set(-0.56, 1.28, 0.05);
+    target.add(scaleBase, scaleTray, scalePole, scaleHead);
+
+    // Fresh fruit baskets & wooden crates (apples red, oranges, bananas yellow, grapes green)
+    const basketDefs = [
+      { x: 0.02, z: -0.22, col: 0xd93c2f },
+      { x: 0.56, z: -0.22, col: 0xf08524 },
+      { x: 0.14, z: 0.32, col: 0xf0cb3a },
+      { x: 0.66, z: 0.24, col: 0x7cb844 },
+    ];
+    for (const bd of basketDefs) {
+      const crate = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.16, 0.38), woodTrimMat);
+      crate.position.set(bd.x, 0.86, bd.z);
+      target.add(crate);
+      for (let i = 0; i < 4; i++) {
+        const fruit = new THREE.Mesh(
+          new THREE.SphereGeometry(0.07, 10, 10),
+          new THREE.MeshStandardMaterial({ color: bd.col, roughness: 0.4 }),
+        );
+        fruit.position.set(bd.x + ((i % 2) - 0.5) * 0.14, 0.96, bd.z + (Math.floor(i / 2) - 0.5) * 0.12);
+        target.add(fruit);
+      }
+    }
+  }
+
+  private buildBakeryOvenDeptMesh(target: THREE.Group) {
+    const brickMat = new THREE.MeshStandardMaterial({ color: 0xc25e3f, roughness: 0.82 });
+    const hearthMat = new THREE.MeshStandardMaterial({ color: 0x7a3824, roughness: 0.85 });
+    const fireMat = new THREE.MeshStandardMaterial({ color: 0xffaa33, emissive: 0xff6b1a, emissiveIntensity: 1.4 });
+    const woodMat = new THREE.MeshStandardMaterial({ color: 0xb98552, roughness: 0.72 });
+    const loafMat = new THREE.MeshStandardMaterial({ color: 0xe6ad5c, roughness: 0.65 });
+
+    // Brick Oven Dome on Left
+    const ovenBase = new THREE.Mesh(new THREE.BoxGeometry(0.98, 0.82, 0.92), brickMat);
+    ovenBase.position.set(-0.52, 0.41, -0.05);
+    ovenBase.castShadow = true;
+    const ovenDome = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.48, 0.78, 16), brickMat);
+    ovenDome.position.set(-0.52, 1.2, -0.08);
+    ovenDome.castShadow = true;
+    const chimney = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.45, 0.26), brickMat);
+    chimney.position.set(-0.52, 1.78, -0.1);
+    const fireGlow = new THREE.Mesh(new THREE.SphereGeometry(0.24, 12, 10), fireMat);
+    fireGlow.position.set(-0.52, 1.04, 0.26);
+    const logHole = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.34, 0.24), hearthMat);
+    logHole.position.set(-0.52, 0.24, 0.32);
+    target.add(ovenBase, ovenDome, chimney, fireGlow, logHole);
+
+    // 3-Tier Wooden Bread Rack on Right
+    for (const px of [0.16, 0.96]) {
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.07, 1.56, 0.72), woodMat);
+      post.position.set(px, 0.78, 0.04);
+      target.add(post);
+    }
+    for (const ty of [0.28, 0.78, 1.26]) {
+      const shelf = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.06, 0.68), woodMat);
+      shelf.position.set(0.56, ty, 0.04);
+      target.add(shelf);
+      for (let lx = -0.22; lx <= 0.24; lx += 0.22) {
+        const loaf = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8), loafMat);
+        loaf.scale.set(1.25, 0.75, 1.0);
+        loaf.position.set(0.56 + lx, ty + 0.09, 0.08);
+        target.add(loaf);
+      }
+    }
+  }
+
+  private buildDeliCheeseDeptMesh(target: THREE.Group) {
+    const mintMat = new THREE.MeshStandardMaterial({ color: 0x7fbfb0, roughness: 0.48 });
+    const creamMat = new THREE.MeshStandardMaterial({ color: 0xf4ead7, roughness: 0.55 });
+    const glassMat = new THREE.MeshPhysicalMaterial({
+      color: 0xe6fbff,
+      transparent: true,
+      opacity: 0.36,
+      roughness: 0.08,
+    });
+    const cheeseMat = new THREE.MeshStandardMaterial({ color: 0xf3c343, roughness: 0.5 });
+    const oliveMat = new THREE.MeshStandardMaterial({ color: 0x4f7a3e, roughness: 0.55 });
+    const meatMat = new THREE.MeshStandardMaterial({ color: 0xc9534b, roughness: 0.52 });
+
+    const plinth = new THREE.Mesh(new THREE.BoxGeometry(2.16, 0.14, 1.2), new THREE.MeshStandardMaterial({ color: 0x263237 }));
+    plinth.position.set(0, 0.07, 0);
+    const body = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.58, 1.12), creamMat);
+    body.position.set(0, 0.42, 0);
+    body.castShadow = true;
+    const mintBand = new THREE.Mesh(new THREE.BoxGeometry(2.14, 0.12, 1.16), mintMat);
+    mintBand.position.set(0, 0.74, 0);
+    const glassHood = new THREE.Mesh(new THREE.BoxGeometry(2.04, 0.48, 0.96), glassMat);
+    glassHood.position.set(0, 1.04, 0.04);
+    target.add(plinth, body, mintBand, glassHood);
+
+    // Displayed cheeses, olive bowls & cold cuts inside case
+    for (const [cx, cz] of [
+      [-0.65, 0.08],
+      [-0.38, -0.12],
+    ]) {
+      const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.12, 14), cheeseMat);
+      wheel.position.set(cx, 0.86, cz);
+      target.add(wheel);
+    }
+    for (const ox of [-0.08, 0.18]) {
+      const olive = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8), oliveMat);
+      olive.scale.set(1, 0.55, 1);
+      olive.position.set(ox, 0.84, 0.14);
+      target.add(olive);
+    }
+    for (const mx of [0.52, 0.78]) {
+      const roast = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.11, 0.28), meatMat);
+      roast.position.set(mx, 0.85, 0);
+      target.add(roast);
+    }
+  }
+
+  private buildCoffeeSlushieDeptMesh(target: THREE.Group) {
+    const coralMat = new THREE.MeshStandardMaterial({ color: 0xf07a5b, roughness: 0.5 });
+    const creamMat = new THREE.MeshStandardMaterial({ color: 0xf6eedf, roughness: 0.48 });
+    const espressoMat = new THREE.MeshStandardMaterial({ color: 0xe8b04b, roughness: 0.35, metalness: 0.25 });
+    const slushRedMat = new THREE.MeshStandardMaterial({ color: 0xf04f4f, transparent: true, opacity: 0.85 });
+    const slushBlueMat = new THREE.MeshStandardMaterial({ color: 0x3da8eb, transparent: true, opacity: 0.85 });
+    const steelMat = new THREE.MeshStandardMaterial({ color: 0x566268, roughness: 0.35, metalness: 0.5 });
+
+    const barBase = new THREE.Mesh(new THREE.BoxGeometry(1.98, 0.82, 1.02), coralMat);
+    barBase.position.set(0, 0.42, 0);
+    barBase.castShadow = true;
+    const barTop = new THREE.Mesh(new THREE.BoxGeometry(2.04, 0.08, 1.08), creamMat);
+    barTop.position.set(0, 0.86, 0);
+    target.add(barBase, barTop);
+
+    // Twin Slushie Machine Tanks on left
+    const slushBase = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.18, 0.44), steelMat);
+    slushBase.position.set(-0.58, 0.99, 0);
+    const tankRed = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.38, 0.26), slushRedMat);
+    tankRed.position.set(-0.7, 1.27, 0);
+    const tankBlue = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.38, 0.26), slushBlueMat);
+    tankBlue.position.set(-0.44, 1.27, 0);
+    target.add(slushBase, tankRed, tankBlue);
+
+    // Mustard Espresso Coffee Machine on right
+    const coffeeMachine = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.52, 0.44), espressoMat);
+    coffeeMachine.position.set(0.58, 1.16, -0.08);
+    coffeeMachine.castShadow = true;
+    target.add(coffeeMachine);
+
+    // Stacked paper cups in the middle
+    for (let i = 0; i < 3; i++) {
+      const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.045, 0.16, 10), creamMat);
+      cup.position.set(-0.08 + i * 0.14, 0.98, 0.12);
+      target.add(cup);
     }
   }
 
@@ -530,24 +1050,80 @@ export class SupermarketBuilder {
     this.root.add(this.breakerBox);
     this.interactables.push(this.breakerBox);
 
-    // Wall Security Camera (shown when installed!)
+    // Rounded CCTV Security Camera (`util_security_cam`) on back corner wall
     this.cameraProp = new THREE.Group();
-    this.cameraProp.position.set(-6.3, 3.3, -17.4);
-    const camBody = new THREE.Mesh(
-      new THREE.BoxGeometry(0.28, 0.18, 0.42),
-      new THREE.MeshStandardMaterial({ color: 0xf4f4f4, roughness: 0.3 }),
-    );
-    camBody.rotation.set(0.45, -0.6, 0);
+    this.cameraProp.position.set(-6.35, 3.3, -17.3);
+    const camWhiteMat = new THREE.MeshStandardMaterial({ color: 0xf4efe6, roughness: 0.34 });
+    const camDarkMat = new THREE.MeshStandardMaterial({ color: 0x262c30, roughness: 0.45 });
+    const poleV = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.6, 10), camWhiteMat);
+    poleV.position.y = -0.2;
+    const arm = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 0.25), camWhiteMat);
+    arm.position.set(0, -0.05, 0.1);
+    const camBody = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.18, 0.44), camWhiteMat);
+    camBody.position.set(0, -0.1, 0.28);
+    camBody.rotation.set(0.42, -0.52, 0);
+    const camLens = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.065, 0.06, 12), camDarkMat);
+    camLens.rotation.x = Math.PI / 2;
+    camLens.position.set(0, 0, 0.22);
     this.cameraLed = new THREE.Mesh(
-      new THREE.SphereGeometry(0.04, 8, 8),
-      new THREE.MeshBasicMaterial({ color: 0xff2222 }),
+      new THREE.SphereGeometry(0.032, 8, 8),
+      new THREE.MeshBasicMaterial({ color: 0xff2b2b }),
     );
-    this.cameraLed.position.set(0.1, 0.08, 0.22);
-    this.cameraProp.add(camBody, this.cameraLed);
+    this.cameraLed.position.set(0.04, 0.04, 0.24);
+    camBody.add(camLens, this.cameraLed);
+    this.cameraProp.add(poleV, arm, camBody);
     this.cameraProp.visible = false;
     this.root.add(this.cameraProp);
 
-    // Floor spill puddle (shown when cleanliness drops)
+    // Anti-Theft Entrance Sensor Gates (`util_anti_theft_gates`) flanking doorway
+    this.antiTheftGatesGroup = new THREE.Group();
+    const gateMintMat = new THREE.MeshStandardMaterial({ color: 0x7fbfb0, roughness: 0.42 });
+    const gateBaseMat = new THREE.MeshStandardMaterial({ color: 0x1f4b4f, roughness: 0.5 });
+    for (const gx of [-1.72, 1.72]) {
+      const gate = new THREE.Group();
+      gate.position.set(gx, 0, -6.55);
+      const baseFoot = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.12, 0.56), gateBaseMat);
+      baseFoot.position.y = 0.06;
+      const postF = new THREE.Mesh(new THREE.BoxGeometry(0.11, 1.38, 0.11), gateMintMat);
+      postF.position.set(0, 0.72, 0.18);
+      const postB = postF.clone();
+      postB.position.set(0, 0.72, -0.18);
+      const topArch = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.12, 0.48), gateMintMat);
+      topArch.position.set(0, 1.42, 0);
+      const crossbar = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.08, 0.36), gateMintMat);
+      crossbar.position.set(0, 0.92, 0);
+      const ledMat = new THREE.MeshBasicMaterial({ color: 0x38d9a9 });
+      this.gateLedMats.push(ledMat);
+      const ledCap = new THREE.Mesh(new THREE.SphereGeometry(0.055, 8, 8), ledMat);
+      ledCap.position.set(0, 1.5, 0);
+      gate.add(baseFoot, postF, postB, topArch, crossbar, ledCap);
+      this.antiTheftGatesGroup.add(gate);
+    }
+    this.antiTheftGatesGroup.visible = false;
+    this.root.add(this.antiTheftGatesGroup);
+
+    // Indoor Wall AC Split Unit (`util_ac_unit`) on front-right upper wall
+    this.acIndoorGroup = new THREE.Group();
+    this.acIndoorGroup.position.set(5.45, 3.05, -17.92);
+    const acCream = new THREE.Mesh(
+      new THREE.BoxGeometry(1.45, 0.42, 0.32),
+      new THREE.MeshStandardMaterial({ color: 0xf7f1e6, roughness: 0.38 }),
+    );
+    const acVent = new THREE.Mesh(
+      new THREE.BoxGeometry(1.22, 0.08, 0.06),
+      new THREE.MeshStandardMaterial({ color: 0x263236, roughness: 0.6 }),
+    );
+    acVent.position.set(0, -0.14, 0.15);
+    const acStatusLed = new THREE.Mesh(
+      new THREE.SphereGeometry(0.025, 8, 8),
+      new THREE.MeshBasicMaterial({ color: 0x4ef0d0 }),
+    );
+    acStatusLed.position.set(0.55, 0.05, 0.17);
+    this.acIndoorGroup.add(acCream, acVent, acStatusLed);
+    this.acIndoorGroup.visible = false;
+    this.root.add(this.acIndoorGroup);
+
+    // Floor spill puddle + Yellow Safety Caution Cone (`util_caution_cone`)
     this.spillMesh = new THREE.Mesh(
       new THREE.CylinderGeometry(0.65, 0.72, 0.02, 16),
       new THREE.MeshStandardMaterial({
@@ -567,54 +1143,98 @@ export class SupermarketBuilder {
     this.root.add(this.spillMesh);
     this.interactables.push(this.spillMesh);
 
-    // MarketOS PC / Tablet Desk on left wall for Wholesale Ordering, Pricing & Upgrades!
+    this.cautionConeGroup = new THREE.Group();
+    this.cautionConeGroup.position.set(0.95, 0, -10.1);
+    const coneMat = new THREE.MeshStandardMaterial({ color: 0xf3c63b, roughness: 0.42 });
+    const coneBase = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.06, 0.42), coneMat);
+    coneBase.position.y = 0.03;
+    const coneBody = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.56, 4), coneMat);
+    coneBody.position.y = 0.34;
+    coneBody.rotation.y = Math.PI / 4;
+    coneBody.castShadow = true;
+    const coneLoop = new THREE.Mesh(new THREE.TorusGeometry(0.045, 0.015, 6, 10), coneMat);
+    coneLoop.position.y = 0.62;
+    this.cautionConeGroup.add(coneBase, coneBody, coneLoop);
+    this.cautionConeGroup.visible = false;
+    this.root.add(this.cautionConeGroup);
+
+    // Upgraded MarketOS PC Desk (`util_pc_desk`) with drawers, CRT chart screen, keyboard, mouse & swivel chair
     const pcDesk = new THREE.Group();
     pcDesk.position.set(-5.95, 0, -14.0);
     pcDesk.rotation.y = Math.PI / 2;
 
-    const deskTop = new THREE.Mesh(
-      new THREE.BoxGeometry(1.5, 0.08, 0.75),
-      new THREE.MeshStandardMaterial({ color: 0xc59361, roughness: 0.72 }),
-    );
+    const woodMat = new THREE.MeshStandardMaterial({ color: 0xc59361, roughness: 0.68 });
+    const woodDarkMat = new THREE.MeshStandardMaterial({ color: 0xa47447, roughness: 0.72 });
+    const creamPlasticMat = new THREE.MeshStandardMaterial({ color: 0xf0e4ce, roughness: 0.45 });
+    const chairMat = new THREE.MeshStandardMaterial({ color: 0xb8966e, roughness: 0.62 });
+    const darkMetalMat = new THREE.MeshStandardMaterial({ color: 0x3b4248, roughness: 0.5 });
+
+    const deskTop = new THREE.Mesh(new THREE.BoxGeometry(1.56, 0.08, 0.78), woodMat);
     deskTop.position.y = 0.78;
     deskTop.castShadow = true;
-    const deskLegL = new THREE.Mesh(
-      new THREE.BoxGeometry(0.1, 0.76, 0.65),
-      new THREE.MeshStandardMaterial({ color: 0x3b4248, roughness: 0.5 }),
-    );
-    deskLegL.position.set(-0.65, 0.38, 0);
-    const deskLegR = deskLegL.clone();
-    deskLegR.position.set(0.65, 0.38, 0);
+    const drawerCab = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.74, 0.68), woodMat);
+    drawerCab.position.set(0.48, 0.37, 0);
+    drawerCab.castShadow = true;
+    for (const dy of [0.22, 0.5]) {
+      const df = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.22, 0.04), woodDarkMat);
+      df.position.set(0.48, dy, 0.34);
+      pcDesk.add(df);
+    }
+    const deskLegL = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.76, 0.66), darkMetalMat);
+    deskLegL.position.set(-0.66, 0.38, 0);
 
-    const monitorFrame = new THREE.Mesh(
-      new THREE.BoxGeometry(0.76, 0.48, 0.06),
-      new THREE.MeshStandardMaterial({ color: 0x222831, roughness: 0.4 }),
-    );
-    monitorFrame.position.set(0, 1.15, -0.18);
+    // Classic 3D CRT monitor box + dashboard screen + keyboard + mouse
+    const crtBack = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.52, 0.38), creamPlasticMat);
+    crtBack.position.set(-0.12, 1.16, -0.14);
+    crtBack.castShadow = true;
     const monitorScreen = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.68, 0.4),
+      new THREE.PlaneGeometry(0.5, 0.38),
       new THREE.MeshStandardMaterial({
-        map: makeRegisterScreenTexture(["MarketOS PC", "طلب بضاعة 📦", "تسعير وتوسعة"]),
+        map: makeRegisterScreenTexture(["MarketOS PC", "طلب بضاعة 📦", "أقسام ومستويات"]),
         emissive: 0x56d8c4,
-        emissiveIntensity: 0.35,
+        emissiveIntensity: 0.36,
       }),
     );
-    monitorScreen.position.set(0, 1.15, -0.145);
+    monitorScreen.position.set(-0.12, 1.18, 0.055);
+    const keyboard = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.035, 0.18), creamPlasticMat);
+    keyboard.position.set(-0.12, 0.835, 0.14);
+    const mouse = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.035, 0.12), creamPlasticMat);
+    mouse.position.set(0.24, 0.835, 0.16);
 
-    const pcTag = makeLabelSprite("🖥️ كمبيوتر MarketOS", "#1F4B4F", "#FFF6DF", 1.8);
-    pcTag.position.set(0, 1.75, -0.1);
+    // Swivel chair pushed neatly in front of desk
+    const chairSeat = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.08, 0.42), chairMat);
+    chairSeat.position.set(-0.1, 0.46, 0.62);
+    const chairBack = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.38, 0.08), chairMat);
+    chairBack.position.set(-0.1, 0.68, 0.8);
+    const chairStem = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.38, 8), darkMetalMat);
+    chairStem.position.set(-0.1, 0.25, 0.62);
+    const chairFoot = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.05, 5), darkMetalMat);
+    chairFoot.position.set(-0.1, 0.05, 0.62);
 
     const pcHit = new THREE.Mesh(
-      new THREE.BoxGeometry(1.6, 1.6, 1.0),
+      new THREE.BoxGeometry(1.65, 1.65, 1.15),
       new THREE.MeshBasicMaterial({ visible: false }),
     );
-    pcHit.position.set(0, 0.9, 0);
+    pcHit.position.set(0, 0.9, 0.1);
     pcHit.userData = {
       action: "open_pc",
-      labelAr: "🖥️ اضغط لفتح كمبيوتر MarketOS (طلبات الجملة والتسعير والأثاث)",
+      labelAr: "🖥️ افتح MarketOS",
     };
 
-    pcDesk.add(deskTop, deskLegL, deskLegR, monitorFrame, monitorScreen, pcTag, pcHit);
+    pcDesk.add(
+      deskTop,
+      drawerCab,
+      deskLegL,
+      crtBack,
+      monitorScreen,
+      keyboard,
+      mouse,
+      chairSeat,
+      chairBack,
+      chairStem,
+      chairFoot,
+      pcHit,
+    );
     this.root.add(pcDesk);
     this.interactables.push(pcHit);
   }
@@ -642,16 +1262,24 @@ export class SupermarketBuilder {
     stock: number;
     cleanliness: number;
     cameraInstalled: boolean;
+    antiTheftGatesInstalled?: boolean;
+    acUnitInstalled?: boolean;
     powerOutage: boolean;
     orders: CustomerOrder[];
     emptyBoxesOnFloor?: number;
     furniture?: PlacedFurnitureRecord[];
     gridSize?: number;
+    gridTier?: number;
+    shopLevel?: number;
     customers?: CustomerSimSnapshot[];
     prices?: Record<string, number>;
     floorTheme?: string;
     wallTheme?: string;
     decorProps?: string[];
+    placedDecor?: PlacedDecorRecord[];
+    storageBoxesByProduct?: Array<{ id: string; count: number }>;
+    warehousePorterHired?: boolean;
+    porterStatus?: "idle" | "carrying" | "returning";
   }) {
     // Visual shelf product visibility proportional to stock
     const visibleItems = Math.min(
@@ -665,9 +1293,18 @@ export class SupermarketBuilder {
     if (this.cameraProp) {
       this.cameraProp.visible = opts.cameraInstalled;
     }
+    if (this.antiTheftGatesGroup) {
+      this.antiTheftGatesGroup.visible = Boolean(opts.antiTheftGatesInstalled);
+    }
+    if (this.acIndoorGroup) {
+      this.acIndoorGroup.visible = Boolean(opts.acUnitInstalled);
+    }
 
     if (this.spillMesh) {
       this.spillMesh.visible = opts.cleanliness < 78;
+    }
+    if (this.cautionConeGroup) {
+      this.cautionConeGroup.visible = opts.cleanliness < 78;
     }
 
     if (typeof opts.emptyBoxesOnFloor === "number") {
@@ -687,9 +1324,27 @@ export class SupermarketBuilder {
       this.syncSimCustomers(opts.customers, opts.gridSize);
     }
 
-    if (opts.floorTheme || opts.wallTheme || opts.decorProps) {
-      this.syncDecor(opts.floorTheme || "terracotta_cream", opts.wallTheme || "pastel_cream", opts.decorProps || []);
+    if (opts.floorTheme || opts.wallTheme || opts.decorProps || opts.placedDecor) {
+      this.syncDecor(
+        opts.floorTheme || "terracotta_cream",
+        opts.wallTheme || "pastel_cream",
+        opts.decorProps || [],
+        opts.placedDecor || [],
+      );
     }
+
+    if (typeof opts.gridTier === "number") {
+      this.syncInteriorTier(opts.gridTier);
+    }
+
+    if (opts.placedDecor) {
+      this.syncPlacedDecor(opts.placedDecor);
+    }
+
+    if (opts.storageBoxesByProduct) {
+      this.syncBackroomBoxes(opts.storageBoxesByProduct);
+    }
+    this.syncWarehousePorter(Boolean(opts.warehousePorterHired), opts.porterStatus || "idle");
 
     // Power outage lights
     this.ceilingLights.forEach((l) => {
@@ -950,9 +1605,30 @@ export class SupermarketBuilder {
       }
     }
 
-    // Blink security camera LED
+    // Blink security camera LED + flash Anti-Theft Entrance Gates on alarm
     if (this.cameraLed && this.cameraProp?.visible) {
       this.cameraLed.visible = Math.floor(elapsed * 2) % 2 === 0;
+    }
+    if (this.gateAlarmTimer > 0) {
+      this.gateAlarmTimer = Math.max(0, this.gateAlarmTimer - dt);
+      const redPhase = Math.floor(elapsed * 10) % 2 === 0;
+      for (const gm of this.gateLedMats) gm.color.setHex(redPhase ? 0xff2b2b : 0xf07a5b);
+    } else {
+      for (const gm of this.gateLedMats) gm.color.setHex(0x38d9a9);
+    }
+
+    for (let i = this.activeEmotes.length - 1; i >= 0; i--) {
+      const em = this.activeEmotes[i];
+      em.age += dt;
+      em.sprite.position.y += em.vy * dt;
+      const t = em.age / em.maxAge;
+      const pop = t < 0.18 ? 0.5 + (t / 0.18) * 0.65 : t < 0.32 ? 1.15 - ((t - 0.18) / 0.14) * 0.15 : 1.0;
+      em.sprite.scale.setScalar(em.baseScale * pop);
+      (em.sprite.material as THREE.SpriteMaterial).opacity = t > 0.72 ? Math.max(0, (1 - t) / 0.28) : 1.0;
+      if (em.age >= em.maxAge) {
+        this.root.remove(em.sprite);
+        this.activeEmotes.splice(i, 1);
+      }
     }
 
     // Smoothly walk server-driven A* Customer AI walkers inside the shop
@@ -971,7 +1647,28 @@ export class SupermarketBuilder {
       }
     }
 
-    // Floating +1 restock & happy/angry particle pops
+    // Weighted Porter carry walk & idle sleep emote
+    if (this.porterGroup && this.porterGroup.visible) {
+      const beforeP = this.porterGroup.position.clone();
+      const porterSpeedFactor = this.lastPorterStatus === "carrying" ? 2.15 : 3.6;
+      this.porterGroup.position.lerp(this.porterTarget, Math.min(1, dt * porterSpeedFactor));
+      const movedP = dt > 0 ? beforeP.distanceTo(this.porterGroup.position) / dt : 0;
+      const carryBob =
+        this.lastPorterStatus === "carrying" && movedP > 0.12
+          ? Math.abs(Math.sin(elapsed * 7.5)) * 0.045
+          : 0;
+      this.porterGroup.position.y = 0.02 + carryBob;
+      if (this.porterRig) {
+        this.porterRig.setHoldingBox(this.lastPorterStatus === "carrying");
+        this.porterRig.playLocomotion(Math.min(movedP, this.lastPorterStatus === "carrying" ? 2.6 : 4), 4.4);
+        this.porterRig.update(dt);
+        const dirP = this.porterTarget.clone().sub(this.porterGroup.position);
+        if (dirP.lengthSq() > 0.004) {
+          this.porterGroup.rotation.y = Math.atan2(dirP.x, dirP.z);
+        }
+      }
+    }
+
     for (let i = this.floatingPops.length - 1; i >= 0; i--) {
       const fp = this.floatingPops[i];
       fp.age += dt;
@@ -982,6 +1679,30 @@ export class SupermarketBuilder {
         this.floatingPops.splice(i, 1);
       }
     }
+  }
+
+  public triggerSecurityAlarm() {
+    this.gateAlarmTimer = 3.2;
+    this.spawnEmoteBubble("emote_alert", new THREE.Vector3(0, 2.35, -6.6), 2.4);
+  }
+
+  private getEmoteMaterial(kind: EmoteKind): THREE.SpriteMaterial {
+    let mat = this.emoteMatCache.get(kind);
+    if (!mat) {
+      const tex = this.texLoader.load(`/assets/supermarket/${kind}.png`);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false });
+      this.emoteMatCache.set(kind, mat);
+    }
+    return mat;
+  }
+
+  public spawnEmoteBubble(kind: EmoteKind, worldPos: THREE.Vector3, maxAge = 2.0, size = 0.72) {
+    const sp = new THREE.Sprite(this.getEmoteMaterial(kind).clone());
+    sp.position.copy(worldPos);
+    sp.scale.setScalar(size * 0.4);
+    this.root.add(sp);
+    this.activeEmotes.push({ sprite: sp, baseScale: size, vy: 0.42, age: 0, maxAge });
   }
 
   public spawnFloatingPop(text: string, worldPos: THREE.Vector3, bg = "#7FBFB0", fg = "#0F2E30", scale = 1.2) {
@@ -1005,6 +1726,112 @@ export class SupermarketBuilder {
     }
   }
 
+  private syncBackroomBoxes(items: Array<{ id: string; count: number }>) {
+    const sig = JSON.stringify(items);
+    if (sig === this.lastBackroomSig) return;
+    this.lastBackroomSig = sig;
+    this.backroomBoxGroup.clear();
+
+    const boxMat = new THREE.MeshStandardMaterial({ map: makeCardboardTexture(), roughness: 0.82 });
+    const racks = [
+      { x: 0.5, z: -22.95, rotY: 0 },
+      { x: 2.8, z: -22.95, rotY: 0 },
+      { x: 5.1, z: -22.95, rotY: 0 },
+      { x: -0.75, z: -20.6, rotY: Math.PI / 2 },
+      { x: 6.35, z: -20.6, rotY: -Math.PI / 2 },
+    ];
+    const tierY = [0.42, 1.05, 1.68];
+    const slotX = [-0.52, 0, 0.52];
+
+    let idx = 0;
+    for (const item of items) {
+      const def = MARKET_PRODUCT_MAP[item.id];
+      const badgeMat = new THREE.MeshStandardMaterial({
+        color: def ? def.colorHex : "#7fbfb0",
+        roughness: 0.45,
+      });
+      const shown = Math.min(8, Math.max(0, item.count));
+      for (let k = 0; k < shown; k++) {
+        if (idx >= racks.length * tierY.length * slotX.length) break;
+        const rIdx = idx % racks.length;
+        const tierIdx = Math.floor(idx / racks.length) % tierY.length;
+        const colIdx = Math.floor(idx / (racks.length * tierY.length)) % slotX.length;
+        const rk = racks[rIdx];
+        const localX = slotX[colIdx];
+        const wx = rk.x + Math.cos(rk.rotY) * localX;
+        const wz = rk.z - Math.sin(rk.rotY) * localX;
+
+        const grp = new THREE.Group();
+        grp.position.set(wx, tierY[tierIdx], wz);
+        grp.rotation.y = rk.rotY + ((idx % 3) - 1) * 0.05;
+
+        const box = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.34, 0.44), boxMat);
+        box.castShadow = true;
+        const tape = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.09, 0.45), badgeMat);
+        tape.position.y = 0.04;
+        grp.add(box, tape);
+        this.backroomBoxGroup.add(grp);
+        idx += 1;
+      }
+    }
+  }
+
+  private syncWarehousePorter(hired: boolean, status: "idle" | "carrying" | "returning") {
+    if (!hired) {
+      if (this.porterGroup) this.porterGroup.visible = false;
+      return;
+    }
+    if (!this.porterGroup) {
+      this.porterGroup = new THREE.Group();
+      this.porterGroup.position.set(3.9, 0.02, -17.2);
+      this.porterRig = new HeroCharacterRig("ops");
+      this.porterGroup.add(this.porterRig);
+
+      const box = new THREE.Mesh(
+        new THREE.BoxGeometry(0.42, 0.32, 0.42),
+        new THREE.MeshStandardMaterial({ map: makeCardboardTexture(), roughness: 0.85 }),
+      );
+      box.position.set(0, 1.05, 0.44);
+      box.castShadow = true;
+      box.visible = false;
+      this.porterBoxMesh = box;
+      this.porterGroup.add(box);
+
+      const badge = makeLabelSprite("👷 الشيّال", "#1F4B4F", "#FFF6DF", 0.9);
+      badge.position.set(0, 2.05, 0);
+      this.porterGroup.add(badge);
+
+      const sleepSp = new THREE.Sprite(this.getEmoteMaterial("emote_sleep"));
+      sleepSp.position.set(0, 2.55, 0);
+      sleepSp.scale.setScalar(0.55);
+      sleepSp.visible = false;
+      this.porterEmoteSprite = sleepSp;
+      this.porterGroup.add(sleepSp);
+
+      this.root.add(this.porterGroup);
+    }
+    this.porterGroup.visible = true;
+    if (this.porterBoxMesh) {
+      this.porterBoxMesh.visible = status === "carrying";
+    }
+    if (this.porterEmoteSprite) {
+      this.porterEmoteSprite.visible = status === "idle";
+    }
+    if (this.lastPorterStatus !== status && status === "carrying") {
+      // Start carrying from sidewalk doorway inside toward Backroom
+      this.porterGroup.position.set(0.2, 0.02, -6.6);
+    }
+    this.lastPorterStatus = status;
+
+    if (status === "carrying") {
+      this.porterTarget.set(2.8, 0.02, -21.2);
+    } else if (status === "returning") {
+      this.porterTarget.set(0.4, 0.02, -7.2);
+    } else {
+      this.porterTarget.set(3.9, 0.02, -17.1);
+    }
+  }
+
   private syncDynamicFurniture(list: PlacedFurnitureRecord[], gridSize: number, prices?: Record<string, number>) {
     // Keep the live layout so physics/camera can ask the builder for colliders
     // that always match the meshes below (including rotation and grid tier).
@@ -1015,6 +1842,9 @@ export class SupermarketBuilder {
     this.lastFurnitureSig = sig;
 
     this.extraFurnitureGroup.clear();
+    if (this.buildGridGroup.visible) {
+      this.refreshOccupiedPads();
+    }
     this.interactables = this.interactables.filter((o) => o.userData?.action !== "furniture_slot");
 
     for (const f of list) {
@@ -1069,108 +1899,110 @@ export class SupermarketBuilder {
             }
           }
         } else if (f.kind === "fridge_double") {
-          const fr = new THREE.Mesh(
-            new THREE.BoxGeometry(1.3, 1.9, 0.8),
-            new THREE.MeshStandardMaterial({ color: 0xf4eee2, roughness: 0.4 }),
-          );
-          fr.position.y = 0.95;
-          fr.castShadow = true;
-          const gl = new THREE.Mesh(
-            new THREE.BoxGeometry(1.1, 1.4, 0.08),
-            new THREE.MeshStandardMaterial({ color: 0xdaf6fa, emissive: 0x8de3ef, emissiveIntensity: 0.5 }),
-          );
-          gl.position.set(0, 1.0, 0.39);
-          grp.add(fr, gl);
+          this.buildFridgeMesh(grp);
+        } else if (f.kind === "stand_produce") {
+          this.buildProduceStandMesh(grp);
+        } else if (f.kind === "dept_produce_scale") {
+          this.buildProduceScaleDeptMesh(grp);
+        } else if (f.kind === "dept_bakery_oven") {
+          this.buildBakeryOvenDeptMesh(grp);
+        } else if (f.kind === "dept_deli_cheese") {
+          this.buildDeliCheeseDeptMesh(grp);
+        } else if (f.kind === "dept_coffee_slushie") {
+          this.buildCoffeeSlushieDeptMesh(grp);
         } else if (f.kind === "counter_coral") {
           this.buildCheckoutCounterMesh(grp, 0.58);
-          const badge = makeLabelSprite("🧾 كاشير", "#1F4B4F", "#FFF6DF", 1.1);
-          badge.position.set(0, 1.95, 0);
-          grp.add(badge);
         } else {
-          const rk = new THREE.Mesh(
-            new THREE.BoxGeometry(1.4, 1.5, 0.8),
-            new THREE.MeshStandardMaterial({ color: 0xb7804f, roughness: 0.78 }),
-          );
-          rk.position.y = 0.75;
-          rk.castShadow = true;
-          grp.add(rk);
+          this.buildWarehouseRackMesh(grp);
         }
       }
 
-      // Floating stock & price badges showing real product counts + retail prices on this shelf/fridge!
-      if (f.kind === "shelf_mint" || f.kind === "fridge_double") {
+      // Compact price badge only when items are stocked (no overlapping giant text)
+      if (
+        f.kind === "shelf_mint" ||
+        f.kind === "fridge_double" ||
+        f.kind === "stand_produce" ||
+        f.kind.startsWith("dept_")
+      ) {
         const pA = MARKET_PRODUCT_MAP[f.productA];
         const pB = MARKET_PRODUCT_MAP[f.productB];
         const prA = pA ? prices?.[pA.id] ?? pA.recommendedPrice : 0;
         const prB = pB ? prices?.[pB.id] ?? pB.recommendedPrice : 0;
-        const partA = pA ? `${pA.emoji}${f.countA}(${prA}ج)` : "⬜";
-        const partB = pB ? `${pB.emoji}${f.countB}(${prB}ج)` : "⬜";
-        const label = `${partA} · ${partB}`;
-        const tag = makeLabelSprite(label, "#1F4B4F", "#FFF6DF", 1.45);
-        tag.position.set(0, 2.08, 0);
-        grp.add(tag);
+        const parts: string[] = [];
+        if (pA && f.countA > 0) parts.push(`${pA.emoji}${prA}ج`);
+        if (pB && f.countB > 0) parts.push(`${pB.emoji}${prB}ج`);
+        if (parts.length > 0) {
+          const tag = makeLabelSprite(parts.join(" "), "#1F4B4F", "#FFF6DF", 0.76);
+          tag.position.set(0, f.kind === "fridge_double" ? 2.06 : 1.72, 0);
+          grp.add(tag);
+        }
 
         // Spawn +1 / +N floating restock pop animation when stock rises
         const total = f.countA + f.countB;
         const prevTotal = this.prevShelfCounts.get(f.id);
         if (typeof prevTotal === "number" && total > prevTotal) {
-          this.spawnFloatingPop(`+${total - prevTotal} 📦`, new THREE.Vector3(pos.x, 1.95, pos.z), "#7FBFB0", "#0F2E30", 1.25);
+          this.spawnFloatingPop(`+${total - prevTotal} 📦`, new THREE.Vector3(pos.x, 1.85, pos.z), "#7FBFB0", "#0F2E30", 1.0);
         }
         this.prevShelfCounts.set(f.id, total);
 
-        // Visual 1-by-1 item rendering per slot across all 4 tiers × 2 sides of the gondola!
+        // Visual product standees matching the exact product PNG sprites!
         if (!isStarterCounter) {
           const slots = Array.isArray(f.slots) && f.slots.length > 0 ? f.slots : [];
-          const tierHeights = [0.24, 0.6, 0.96, 1.32];
-          if (slots.length > 0) {
-            slots.forEach((sl, sIdx) => {
-              if (!sl.productId || sl.count <= 0) return;
-              const sp = MARKET_PRODUCT_MAP[sl.productId];
-              const col = sp ? new THREE.Color(sp.colorHex) : new THREE.Color(0xe8b04b);
-              const tier = Math.floor(sIdx / 2) % 4;
-              const sideSign = sIdx % 2 === 0 ? -1 : 1;
-              const bayCenter = sideSign * 0.37;
-              const isCylinder = sl.productId === "soda" || sl.productId === "coffee" || sl.productId === "cleaning";
-              const count = Math.min(12, sl.count);
-              const mat = new THREE.MeshStandardMaterial({ color: col, roughness: 0.42 });
-
-              for (let k = 0; k < count; k++) {
-                const colIdx = k % 6;
-                const rowDepth = Math.floor(k / 6);
-                const ix = bayCenter - 0.25 + colIdx * 0.1;
-                const iz = f.kind === "fridge_double"
-                  ? 0.24 - rowDepth * 0.14
-                  : rowDepth === 0 ? 0.27 : -0.27;
-                const itemMesh = new THREE.Mesh(
-                  isCylinder
-                    ? new THREE.CylinderGeometry(0.042, 0.042, 0.17, 10)
-                    : new THREE.BoxGeometry(0.082, 0.16, 0.095),
-                  mat,
-                );
-                itemMesh.position.set(ix, tierHeights[tier] + 0.085, iz);
-                itemMesh.castShadow = true;
-                grp.add(itemMesh);
+          if (f.kind === "stand_produce") {
+            const produceTiers = [
+              { y: 1.08, z: -0.22 },
+              { y: 0.76, z: 0.02 },
+              { y: 0.44, z: 0.26 },
+            ];
+            if (slots.length > 0) {
+              slots.slice(0, 6).forEach((sl, sIdx) => {
+                if (!sl.productId || sl.count <= 0) return;
+                const tier = produceTiers[Math.floor(sIdx / 2) % 3];
+                const colX = sIdx % 2 === 0 ? -0.33 : 0.33;
+                const shown = Math.min(3, Math.max(1, Math.ceil(sl.count / 3)));
+                for (let k = 0; k < shown; k++) {
+                  const ox = (k - (shown - 1) / 2) * 0.16;
+                  this.addStandingProduct(grp, sl.productId, colX + ox, tier.y + 0.11, tier.z + 0.04, 0.24, 0);
+                }
+              });
+            }
+          } else {
+            const tierHeights = [0.24, 0.6, 0.96, 1.32];
+            if (slots.length > 0) {
+              slots.forEach((sl, sIdx) => {
+                if (!sl.productId || sl.count <= 0) return;
+                const tier = Math.floor(sIdx / 2) % 4;
+                const sideSign = sIdx % 2 === 0 ? -1 : 1;
+                const bayCenter = sideSign * 0.37;
+                // Show up to 6 rich textured product units per bay (3 wide × 2 deep)
+                const shown = Math.min(6, Math.max(1, Math.ceil(sl.count / 2)));
+                for (let k = 0; k < shown; k++) {
+                  const colIdx = k % 3;
+                  const rowDepth = Math.floor(k / 3);
+                  const ix = bayCenter - 0.21 + colIdx * 0.21;
+                  const iz =
+                    f.kind === "fridge_double"
+                      ? 0.21 - rowDepth * 0.2
+                      : rowDepth === 0
+                        ? 0.28
+                        : -0.28;
+                  const faceRot = iz < 0 ? Math.PI : 0;
+                  this.addStandingProduct(grp, sl.productId, ix, tierHeights[tier] + 0.125, iz, 0.24, faceRot);
+                }
+              });
+            } else if (total > 0 && pA) {
+              const shown = Math.min(8, total);
+              for (let k = 0; k < shown; k++) {
+                this.addStandingProduct(grp, pA.id, -0.52 + (k % 4) * 0.34, tierHeights[Math.floor(k / 4) % 4] + 0.125, 0.28, 0.24, 0);
               }
-            });
-          } else if (total > 0) {
-            const colA = pA ? new THREE.Color(pA.colorHex) : new THREE.Color(0xe8b04b);
-            const matA = new THREE.MeshStandardMaterial({ color: colA, roughness: 0.45 });
-            const countShown = Math.min(16, total);
-            for (let k = 0; k < countShown; k++) {
-              const box = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.16, 0.1), matA);
-              box.position.set(-0.56 + (k % 8) * 0.16, tierHeights[Math.floor(k / 8) % 4] + 0.085, 0.28);
-              grp.add(box);
             }
           }
         }
-      } else if (f.kind === "storage_rack") {
-        const tag = makeLabelSprite("📦 ستاند المخزن", "#7c4e32", "#FFF6DF", 1.45);
-        tag.position.set(0, 1.9, 0);
-        grp.add(tag);
       }
 
+      const dims = getFurnitureRotatedAABB(f.kind, 0, f.id);
       const hit = new THREE.Mesh(
-        new THREE.BoxGeometry(1.4, 1.8, 1.0),
+        new THREE.BoxGeometry(Math.max(1.4, dims.w), 1.8, Math.max(1.0, dims.d)),
         new THREE.MeshBasicMaterial({ visible: false }),
       );
       hit.position.y = 0.9;
@@ -1182,10 +2014,12 @@ export class SupermarketBuilder {
         productB: f.productB,
         labelAr:
           f.kind === "counter_coral"
-            ? "🧾 كاشير — اضغط لفتح محطة الكاشير"
+            ? "🧾 كاشير"
             : f.kind === "storage_rack"
-              ? "📦 ستاند المخزن — اضغط لتخزين أو سحب كرتونة"
-              : "🛒 رف بضاعة — اضغط لرص الكرتونة أو تعديل السعر",
+              ? "📦 المخزن"
+              : f.kind === "stand_produce"
+                ? "🥬 خضار وفواكه"
+                : "🛒 رصّ المنتجات",
       };
       grp.add(hit);
       this.interactables.push(hit);
@@ -1292,7 +2126,7 @@ export class SupermarketBuilder {
         }
       }
 
-      // Leaving particle bursts (happy heart/coin vs angry cloud)
+      // Leaving particle bursts & floating 3D clay Emote Bubbles (`emote_*`)
       if (vis.lastState !== "leaving" && c.state === "leaving") {
         const unhappy =
           c.thoughtBubble.includes("💸") ||
@@ -1302,9 +2136,9 @@ export class SupermarketBuilder {
           c.thoughtBubble.includes("زهق") ||
           c.patience <= 0;
         if (unhappy) {
-          this.spawnFloatingPop("💢 ☁️", new THREE.Vector3(targetPos.x, 2.25, targetPos.z), "#C4623F", "#FFF6DF", 1.35);
+          this.spawnEmoteBubble("emote_angry", new THREE.Vector3(targetPos.x, 2.35, targetPos.z), 2.1, 0.78);
         } else {
-          this.spawnFloatingPop("💚 🪙", new THREE.Vector3(targetPos.x, 2.25, targetPos.z), "#55c98a", "#FFFFFF", 1.35);
+          this.spawnEmoteBubble(c.isVip ? "emote_crown" : "emote_heart", new THREE.Vector3(targetPos.x, 2.35, targetPos.z), 2.1, 0.78);
         }
       }
       vis.lastState = c.state;
@@ -1321,6 +2155,20 @@ export class SupermarketBuilder {
       if (vis.lastBubble !== bubbleText) {
         vis.lastBubble = bubbleText;
         if (vis.bubble) vis.group.remove(vis.bubble);
+        const mappedEmote: EmoteKind | null = bubbleText.includes("خلص")
+          ? "emote_empty_box"
+          : bubbleText.includes("سكيورتي") || bubbleText.includes("قفشت")
+            ? "emote_alert"
+            : bubbleText.includes("غالي")
+              ? "emote_angry"
+              : bubbleText.includes("ممتاز")
+                ? "emote_heart"
+                : c.isVip
+                  ? "emote_crown"
+                  : null;
+        if (mappedEmote) {
+          this.spawnEmoteBubble(mappedEmote, new THREE.Vector3(targetPos.x, 2.45, targetPos.z), 1.9, 0.7);
+        }
         const sp = makeLabelSprite(
           bubbleText,
           c.isShoplifter ? "#9c2820" : c.isVip ? "#b8821d" : "#1F4B4F",
@@ -1334,10 +2182,233 @@ export class SupermarketBuilder {
     });
   }
 
-  private syncDecor(floorThemeId: string, wallThemeId: string, decorIds: string[]) {
-    const sig = `${floorThemeId}|${wallThemeId}|${decorIds.join(",")}`;
+  private syncInteriorTier(gridTier: number) {
+    if (gridTier === this.lastGridTier) return;
+    this.lastGridTier = gridTier;
+    this.tierDetailGroup.clear();
+
+    const { minX, maxX, minZ } = SHOP_FLOOR_BOUNDS;
+    if (gridTier >= 2) {
+      // Tier 2 (16x16): Mint-gold ceiling light rails + indoor expansion crest
+      const railMat = new THREE.MeshStandardMaterial({ color: 0x7fbfb0, emissive: 0x2f7a68, emissiveIntensity: 0.35, roughness: 0.35 });
+      for (const rz of [-9.5, -13.5]) {
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(maxX - minX - 1.2, 0.08, 0.14), railMat);
+        rail.position.set(0, 3.72, rz);
+        this.tierDetailGroup.add(rail);
+      }
+      const banner = new THREE.Mesh(
+        new THREE.PlaneGeometry(3.2, 0.62),
+        new THREE.MeshBasicMaterial({ map: makeSignTexture("توسعة ١٦×١٦ ✨", "مساحة عرض مضاعفة", "#1F4B4F", "#7FBFB0") }),
+      );
+      banner.position.set(0, 3.22, minZ + 0.14);
+      this.tierDetailGroup.add(banner);
+    }
+    if (gridTier >= 3) {
+      // Tier 3 (24x24): Flagship gold side columns & luminous warm trim
+      const goldMat = new THREE.MeshStandardMaterial({ color: 0xe8b04b, emissive: 0x8f6215, emissiveIntensity: 0.25, metalness: 0.4, roughness: 0.35 });
+      for (const px of [minX + 0.28, maxX - 0.28]) {
+        for (const pz of [-8.2, -14.8]) {
+          const col = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.18, 3.6, 12), goldMat);
+          col.position.set(px, 1.8, pz);
+          this.tierDetailGroup.add(col);
+        }
+      }
+      const vipBanner = new THREE.Mesh(
+        new THREE.PlaneGeometry(3.8, 0.7),
+        new THREE.MeshBasicMaterial({ map: makeSignTexture("سوبر ماركت VIP ٢٤×٢٤ 👑", "أعلى فئة فخامة في الحي", "#5e3d0a", "#FFE9A8") }),
+      );
+      vipBanner.position.set(0, 3.22, minZ + 0.16);
+      this.tierDetailGroup.add(vipBanner);
+    }
+  }
+
+  private buildPlacedDecorMesh(propId: string): { mesh: THREE.Group; labelAr: string } {
+    const g = new THREE.Group();
+    if (propId === "potted_plant") {
+      const pot = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.28, 0.2, 0.45, 12),
+        new THREE.MeshStandardMaterial({ color: 0xc4623f, roughness: 0.75 }),
+      );
+      pot.position.y = 0.23;
+      const leaf = new THREE.Mesh(
+        new THREE.SphereGeometry(0.36, 10, 10),
+        new THREE.MeshStandardMaterial({ color: 0x4e9484, roughness: 0.55 }),
+      );
+      leaf.position.y = 0.68;
+      g.add(pot, leaf);
+      return { mesh: g, labelAr: "🪴 نبتة زينة" };
+    }
+    if (propId === "neon_open_sign") {
+      const frame = new THREE.Mesh(
+        new THREE.BoxGeometry(1.36, 0.44, 0.1),
+        new THREE.MeshStandardMaterial({ color: 0x163336, roughness: 0.4 }),
+      );
+      const glow = new THREE.Mesh(
+        new THREE.BoxGeometry(1.24, 0.32, 0.12),
+        new THREE.MeshStandardMaterial({ color: 0x7fbfb0, emissive: 0x4ef0d0, emissiveIntensity: 0.95 }),
+      );
+      frame.position.y = 2.4;
+      glow.position.y = 2.4;
+      g.add(frame, glow);
+      return { mesh: g, labelAr: "💡 يافطة نيون" };
+    }
+    if (propId === "welcome_mat") {
+      const mat = new THREE.Mesh(
+        new THREE.BoxGeometry(1.6, 0.04, 0.92),
+        new THREE.MeshStandardMaterial({ color: 0xc4623f, roughness: 0.85 }),
+      );
+      const stripe = new THREE.Mesh(
+        new THREE.BoxGeometry(1.38, 0.045, 0.68),
+        new THREE.MeshStandardMaterial({ color: 0xf2e4cb, roughness: 0.8 }),
+      );
+      mat.position.y = 0.025;
+      stripe.position.y = 0.028;
+      g.add(mat, stripe);
+      return { mesh: g, labelAr: "🟫 سجادة ترحيب" };
+    }
+    if (propId === "wall_clock") {
+      const rim = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.36, 0.36, 0.08, 18),
+        new THREE.MeshStandardMaterial({ color: 0x1f4b4f, roughness: 0.4 }),
+      );
+      rim.rotation.x = Math.PI / 2;
+      rim.position.y = 2.2;
+      const face = new THREE.Mesh(
+        new THREE.CircleGeometry(0.28, 18),
+        new THREE.MeshBasicMaterial({ color: 0xfff8eb }),
+      );
+      face.position.set(0, 2.2, 0.045);
+      g.add(rim, face);
+      return { mesh: g, labelAr: "🕰️ ساعة حائط" };
+    }
+    if (propId === "wall_poster") {
+      const poster = new THREE.Mesh(
+        new THREE.PlaneGeometry(1.5, 1.0),
+        new THREE.MeshBasicMaterial({ map: makeSignTexture("عروض اليوم 🔥", "أفضل أسعار الحي", "#F07A5B", "#FFF8EB"), side: THREE.DoubleSide }),
+      );
+      poster.position.y = 2.05;
+      g.add(poster);
+      return { mesh: g, labelAr: "🖼️ لوحة عروض" };
+    }
+    if (propId === "fairy_lights") {
+      for (let i = -2; i <= 2; i++) {
+        const bulb = new THREE.Mesh(
+          new THREE.SphereGeometry(0.08, 8, 8),
+          new THREE.MeshBasicMaterial({ color: i % 2 === 0 ? 0xffdf80 : 0xff9e7d }),
+        );
+        bulb.position.set(i * 0.45, 2.9 + Math.sin(i) * 0.1, 0);
+        g.add(bulb);
+      }
+      return { mesh: g, labelAr: "✨ إضاءة زينة" };
+    }
+    const base = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.26, 0.26, 0.65, 12),
+      new THREE.MeshStandardMaterial({ color: 0xe8b04b, roughness: 0.45 }),
+    );
+    base.position.y = 0.34;
+    g.add(base);
+    return { mesh: g, labelAr: "🎨 ديكور" };
+  }
+
+  private syncPlacedDecor(placedDecor: PlacedDecorRecord[]) {
+    const sig = JSON.stringify(placedDecor);
+    if (sig === this.lastPlacedDecorSig) return;
+    this.lastPlacedDecorSig = sig;
+    this.placedDecorGroup.clear();
+    this.interactables = this.interactables.filter((o) => o.userData?.action !== "decor_slot");
+
+    for (const d of placedDecor) {
+      const { mesh, labelAr } = this.buildPlacedDecorMesh(d.propId);
+      mesh.position.set(d.x, 0, d.z);
+      mesh.rotation.y = d.rot;
+      const hit = new THREE.Mesh(
+        new THREE.BoxGeometry(0.95, 1.8, 0.95),
+        new THREE.MeshBasicMaterial({ visible: false }),
+      );
+      hit.position.y = 0.9;
+      hit.userData = {
+        action: "decor_slot",
+        decorId: d.id,
+        propId: d.propId,
+        decorX: d.x,
+        decorZ: d.z,
+        decorRot: d.rot,
+        labelAr: `${labelAr} — تحريك / تدوير`,
+      };
+      mesh.add(hit);
+      this.interactables.push(hit);
+      this.placedDecorGroup.add(mesh);
+    }
+  }
+
+  public setDecorPlacementPreview(
+    propId: string | null,
+    x: number,
+    z: number,
+    rot: number,
+    valid: boolean,
+  ) {
+    if (!propId) {
+      if (this.decorPlacementGhost) this.decorPlacementGhost.visible = false;
+      return;
+    }
+    if (!this.decorPlacementGhost) {
+      this.decorPlacementGhost = new THREE.Group();
+      const ring = new THREE.Mesh(
+        new THREE.RingGeometry(0.36, 0.48, 24),
+        new THREE.MeshBasicMaterial({ color: 0x35c97a, transparent: true, opacity: 0.78, side: THREE.DoubleSide }),
+      );
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.y = 0.04;
+      ring.name = "decor_ghost_ring";
+
+      const pillar = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.28, 0.28, 0.9, 14),
+        new THREE.MeshBasicMaterial({ color: 0x7fbfb0, transparent: true, opacity: 0.42 }),
+      );
+      pillar.position.y = 0.48;
+      pillar.name = "decor_ghost_body";
+
+      const arrow = new THREE.Mesh(
+        new THREE.ConeGeometry(0.16, 0.34, 10),
+        new THREE.MeshBasicMaterial({ color: 0xfacc15 }),
+      );
+      arrow.rotation.x = Math.PI / 2;
+      arrow.position.set(0, 0.25, 0.52);
+
+      this.decorPlacementGhost.add(ring, pillar, arrow);
+      this.root.add(this.decorPlacementGhost);
+    }
+    this.decorPlacementGhost.visible = true;
+    this.decorPlacementGhost.position.set(x, 0, z);
+    this.decorPlacementGhost.rotation.y = rot;
+    const ringM = this.decorPlacementGhost.getObjectByName("decor_ghost_ring") as THREE.Mesh | undefined;
+    const bodyM = this.decorPlacementGhost.getObjectByName("decor_ghost_body") as THREE.Mesh | undefined;
+    if (ringM) (ringM.material as THREE.MeshBasicMaterial).color.setHex(valid ? 0x35c97a : 0xef5350);
+    if (bodyM) (bodyM.material as THREE.MeshBasicMaterial).color.setHex(valid ? 0x7fbfb0 : 0xef5350);
+  }
+
+  public getCheckoutCameraTarget(): {
+    pos: THREE.Vector3;
+    rotY: number;
+  } {
+    const cx = this.counterGroup ? this.counterGroup.position.x : -4.2;
+    const cz = this.counterGroup ? this.counterGroup.position.z : -9.2;
+    const rotY = this.counterGroup ? this.counterGroup.rotation.y : 0;
+    return { pos: new THREE.Vector3(cx, 0, cz), rotY };
+  }
+
+  private syncDecor(
+    floorThemeId: string,
+    wallThemeId: string,
+    decorIds: string[],
+    placedDecor: PlacedDecorRecord[] = [],
+  ) {
+    const sig = `${floorThemeId}|${wallThemeId}|${decorIds.join(",")}|${placedDecor.map((d) => d.propId).join(",")}`;
     if (sig === this.lastDecorSig) return;
     this.lastDecorSig = sig;
+
+    const placedPropSet = new Set(placedDecor.map((d) => d.propId));
 
     const fl = FLOOR_THEMES.find((f) => f.id === floorThemeId) ?? FLOOR_THEMES[0];
     if (this.floorMesh) {
@@ -1355,7 +2426,7 @@ export class SupermarketBuilder {
     }
 
     this.decorPropsGroup.clear();
-    if (decorIds.includes("potted_plant")) {
+    if (decorIds.includes("potted_plant") && !placedPropSet.has("potted_plant")) {
       const potMat = new THREE.MeshStandardMaterial({ color: 0xc4623f, roughness: 0.75 });
       const leafMat = new THREE.MeshStandardMaterial({ color: 0x4e9484, roughness: 0.55 });
       for (const [px, pz] of [
@@ -1369,7 +2440,7 @@ export class SupermarketBuilder {
         this.decorPropsGroup.add(pot, leaf);
       }
     }
-    if (decorIds.includes("neon_open_sign")) {
+    if (decorIds.includes("neon_open_sign") && !placedPropSet.has("neon_open_sign")) {
       const neon = new THREE.Mesh(
         new THREE.BoxGeometry(1.4, 0.42, 0.08),
         new THREE.MeshStandardMaterial({ color: 0x7fbfb0, emissive: 0x4ef0d0, emissiveIntensity: 0.9 }),
@@ -1377,7 +2448,7 @@ export class SupermarketBuilder {
       neon.position.set(-3.4, 2.8, -6.3);
       this.decorPropsGroup.add(neon);
     }
-    if (decorIds.includes("fairy_lights")) {
+    if (decorIds.includes("fairy_lights") && !placedPropSet.has("fairy_lights")) {
       for (let i = -4; i <= 4; i++) {
         const bulb = new THREE.Mesh(
           new THREE.SphereGeometry(0.08, 8, 8),
@@ -1387,7 +2458,7 @@ export class SupermarketBuilder {
         this.decorPropsGroup.add(bulb);
       }
     }
-    if (decorIds.includes("wall_poster")) {
+    if (decorIds.includes("wall_poster") && !placedPropSet.has("wall_poster")) {
       const poster = new THREE.Mesh(
         new THREE.PlaneGeometry(1.6, 1.1),
         new THREE.MeshBasicMaterial({ map: makeSignTexture("عروض اليوم 🔥", "أفضل أسعار الحي", "#F07A5B", "#FFF8EB") }),
@@ -1403,63 +2474,130 @@ export class SupermarketBuilder {
     }
   }
 
-  public setPlacementPreview(kind: FurnitureKind | null, gx: number, gz: number, rot: number, valid: boolean, gridSize: number) {
+  public setPlacementPreview(
+    kind: FurnitureKind | null,
+    gx: number,
+    gz: number,
+    rot: number,
+    valid: boolean,
+    gridSize: number,
+    excludeId?: string | null,
+    wallFlush?: { left: boolean; right: boolean; back: boolean; front: boolean },
+  ) {
+    if (this.buildMovingExcludeId !== (excludeId || null)) {
+      this.buildMovingExcludeId = excludeId || null;
+      if (this.buildGridGroup.visible) this.refreshOccupiedPads();
+    }
+
     if (!kind) {
       if (this.placementGhost) this.placementGhost.visible = false;
+      this.buildWallFlushGroup.clear();
       return;
     }
     if (!this.placementGhost) {
       this.placementGhost = new THREE.Group();
       const pad = new THREE.Mesh(
-        new THREE.PlaneGeometry(1.45, 1.05),
-        new THREE.MeshBasicMaterial({ color: 0x4cc980, transparent: true, opacity: 0.42, side: THREE.DoubleSide }),
+        new THREE.PlaneGeometry(1, 1),
+        new THREE.MeshBasicMaterial({ color: 0x35c97a, transparent: true, opacity: 0.44, side: THREE.DoubleSide, depthWrite: false }),
       );
       pad.rotation.x = -Math.PI / 2;
-      pad.position.y = 0.05;
+      pad.position.y = 0.048;
       pad.name = "ghost_pad";
 
+      const borderGeo = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(-0.5, 0.055, -0.5),
+        new THREE.Vector3(0.5, 0.055, -0.5),
+        new THREE.Vector3(0.5, 0.055, 0.5),
+        new THREE.Vector3(-0.5, 0.055, 0.5),
+      ]);
+      const border = new THREE.LineLoop(
+        borderGeo,
+        new THREE.LineBasicMaterial({ color: 0x16a34a }),
+      );
+      border.name = "ghost_border";
+
       const box = new THREE.Mesh(
-        new THREE.BoxGeometry(1.38, 1.35, 0.85),
-        new THREE.MeshBasicMaterial({ color: 0x4cc980, transparent: true, opacity: 0.45 }),
+        new THREE.BoxGeometry(1, 1, 1),
+        new THREE.MeshBasicMaterial({ color: 0x4cc980, transparent: true, opacity: 0.4 }),
       );
       box.position.y = 0.7;
       box.name = "ghost_box";
 
       const frontArrow = new THREE.Mesh(
-        new THREE.ConeGeometry(0.24, 0.45, 12),
-        new THREE.MeshBasicMaterial({ color: 0xfff07a, transparent: true, opacity: 0.94 }),
+        new THREE.ConeGeometry(0.24, 0.46, 12),
+        new THREE.MeshBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0.96 }),
       );
       frontArrow.rotation.x = Math.PI / 2;
-      frontArrow.position.set(0, 0.28, 0.74);
+      frontArrow.position.set(0, 0.3, 0.74);
       frontArrow.name = "ghost_arrow";
 
-      this.placementGhost.add(pad, box, frontArrow);
+      this.placementGhost.add(pad, border, box, frontArrow);
       this.root.add(this.placementGhost);
     }
 
     const b = furnitureBounds(kind);
+    const dims = getFurnitureRotatedAABB(kind, rot, excludeId || undefined);
     const boxMesh = this.placementGhost.getObjectByName("ghost_box") as THREE.Mesh | undefined;
     const padMesh = this.placementGhost.getObjectByName("ghost_pad") as THREE.Mesh | undefined;
+    const borderLoop = this.placementGhost.getObjectByName("ghost_border") as THREE.LineLoop | undefined;
     const arrowMesh = this.placementGhost.getObjectByName("ghost_arrow") as THREE.Mesh | undefined;
     if (boxMesh) {
-      boxMesh.scale.set(b.w / 1.38, b.h / 1.35, b.d / 0.85);
+      boxMesh.scale.set(dims.w, b.h, dims.d);
       boxMesh.position.y = b.h * 0.5;
     }
     if (padMesh) {
-      padMesh.scale.set(Math.max(1, b.w / 1.3), 1, Math.max(1, b.d / 0.95));
+      padMesh.scale.set(dims.w, dims.d, 1);
+    }
+    if (borderLoop) {
+      borderLoop.scale.set(dims.w, 1, dims.d);
     }
     if (arrowMesh) {
-      arrowMesh.position.set(0, 0.3, b.d * 0.5 + 0.28);
+      arrowMesh.position.set(0, 0.3, dims.d * 0.5 + 0.28);
     }
 
-    const pos = this.gridToWorld(gx, gz, gridSize);
+    const pos =
+      excludeId === "furn_counter_1" && Math.abs(gx - 2) < 0.01 && Math.abs(gz - 7) < 0.01
+        ? { x: -4.2, z: -9.2 }
+        : this.gridToWorld(gx, gz, gridSize);
     this.placementGhost.visible = true;
     this.placementGhost.position.set(pos.x, 0, pos.z);
     this.placementGhost.rotation.y = rot * (Math.PI / 2);
-    const col = valid ? 0x4cc980 : 0xef5350;
-    this.placementGhost.traverse((o) => {
-      const m = o as THREE.Mesh;
-      if (m.isMesh && m.name !== "ghost_arrow") (m.material as THREE.MeshBasicMaterial).color.setHex(col);
-    });
+
+    const fillCol = valid ? 0x38cf7a : 0xef5350;
+    const borderCol = valid ? 0x059669 : 0xdc2626;
+    if (boxMesh) (boxMesh.material as THREE.MeshBasicMaterial).color.setHex(fillCol);
+    if (padMesh) (padMesh.material as THREE.MeshBasicMaterial).color.setHex(fillCol);
+    if (borderLoop) (borderLoop.material as THREE.LineBasicMaterial).color.setHex(borderCol);
+
+    // Highlight glowing flush-wall strip whenever snapped edge-to-edge against a wall
+    this.buildWallFlushGroup.clear();
+    if (valid && wallFlush) {
+      const glowMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.85, side: THREE.DoubleSide });
+      const { minX, maxX, minZ, maxZ } = SHOP_FLOOR_BOUNDS;
+      if (wallFlush.back) {
+        const bar = new THREE.Mesh(new THREE.PlaneGeometry(dims.halfX * 2, 0.14), glowMat);
+        bar.rotation.x = -Math.PI / 2;
+        bar.position.set(pos.x, 0.052, minZ + 0.07);
+        this.buildWallFlushGroup.add(bar);
+      }
+      if (wallFlush.front) {
+        const bar = new THREE.Mesh(new THREE.PlaneGeometry(dims.halfX * 2, 0.14), glowMat);
+        bar.rotation.x = -Math.PI / 2;
+        bar.position.set(pos.x, 0.052, maxZ - 0.07);
+        this.buildWallFlushGroup.add(bar);
+      }
+      if (wallFlush.left) {
+        const bar = new THREE.Mesh(new THREE.PlaneGeometry(0.14, dims.halfZ * 2), glowMat);
+        bar.rotation.x = -Math.PI / 2;
+        bar.position.set(minX + 0.07, 0.052, pos.z);
+        this.buildWallFlushGroup.add(bar);
+      }
+      if (wallFlush.right) {
+        const bar = new THREE.Mesh(new THREE.PlaneGeometry(0.14, dims.halfZ * 2), glowMat);
+        bar.rotation.x = -Math.PI / 2;
+        bar.position.set(maxX - 0.07, 0.052, pos.z);
+        this.buildWallFlushGroup.add(bar);
+      }
+    }
   }
 }
