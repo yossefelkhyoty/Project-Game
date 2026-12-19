@@ -1,31 +1,52 @@
 import * as THREE from "three";
+import {
+  PARKED_EXTERIOR_VEHICLES,
+  PLAZA_BENCH_OFFSETS,
+  PLAZA_LAMP_OFFSETS,
+  PLAZA_PALM_OFFSETS,
+  REALISM_STREET_PROPS,
+  STREET_LAMP_SPOTS,
+  STREET_TREE_SPOTS,
+  buildExpandedCityColliders,
+  buildExteriorStaticColliders,
+  computeStoreBuildingFootprint,
+  getGridSizeForTier,
+  getShopFloorBoundsForGrid,
+  getVehicleWorldAABB,
+  resolveLotDef,
+  storeLocalToWorld,
+  type CityStoreSummary,
+  type SupermarketLotId,
+} from "@mashro3/shared";
+import { CityMapBuilder } from "./CityMapBuilder";
 import type { PlotSnapshot } from "@mashro3/shared/types";
 import {
   buildCafeAlleySet,
   buildConstructionPlot,
   buildCozyShopBuilding,
+  buildCuteStreetCats,
   buildCyberArcadeBuilding,
   buildGrandEmeraldBuilding,
   buildOrnateFountain,
   buildParkBench,
+  buildStoneBollards,
   buildStreetLamp,
   buildStyledVehicle,
   buildStylizedTree,
+  buildUtilityBox,
   addPottedPlant,
   type AwningTheme,
   type RoofStyle,
   type VehicleKind,
 } from "./CityArchitecture";
+import { createArabicLabelSprite } from "./FloatingLabelFactory";
+import { createSupermarketBuilding } from "./StorefrontBuilder";
 import {
-  makeAsphaltTexture,
   makeCardboardTexture,
   makeClayStuccoTexture,
-  makeCobbleStreetTexture,
-  makeLabelSprite,
   makePlazaMosaicTexture,
   makeSignTexture,
   makeStripedAwningTexture,
-  makeWarmSidewalkTexture,
 } from "./textures";
 
 export interface MapRect {
@@ -56,6 +77,7 @@ export interface StreetCollider {
 }
 
 export interface MovingCar {
+  kind: VehicleKind;
   obj: THREE.Object3D;
   body: THREE.Group;
   wheels: THREE.Object3D[];
@@ -125,7 +147,10 @@ export class StreetBuilder {
   public sunLight?: THREE.DirectionalLight;
   public hemiLight?: THREE.HemisphereLight;
   public fillLight?: THREE.DirectionalLight;
-  private heroUpperStories = new THREE.Group();
+  public cityMap!: CityMapBuilder;
+  private heroRoofGroup = new THREE.Group();
+  private heroShellGroup = new THREE.Group();
+  private currentShellGridSize = 0;
   private rentPinMode = false;
   private selectedRentPlotId = "";
   private dumpsterLid?: THREE.Group;
@@ -134,14 +159,17 @@ export class StreetBuilder {
   private outdoorAcFan?: THREE.Group;
   private heroFacadeTier2 = new THREE.Group();
   private heroFacadeTier3 = new THREE.Group();
+  private lotAFallbackGroup = new THREE.Group();
+  private activeLiveLotId: SupermarketLotId = "lot_A";
   private lastFacadeSig = "";
+  private lotGridSizes: Partial<Record<SupermarketLotId, number>> = {};
 
   constructor(scene: THREE.Scene) {
     scene.add(this.root);
     this.root.add(this.deliveryBoxesGroup);
-    this.root.add(this.heroUpperStories);
+    this.root.add(this.heroRoofGroup);
     this.buildEnvironmentLights();
-    this.buildDioramaBaseAndRoads();
+    this.cityMap = new CityMapBuilder(this.root);
     this.buildCentralFountainPlaza();
     this.buildHeroSupermarketShell();
     this.buildSignatureCityBuildings();
@@ -155,11 +183,11 @@ export class StreetBuilder {
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
     sun.shadow.camera.near = 4;
-    sun.shadow.camera.far = 140;
-    sun.shadow.camera.left = -56;
-    sun.shadow.camera.right = 56;
-    sun.shadow.camera.top = 56;
-    sun.shadow.camera.bottom = -56;
+    sun.shadow.camera.far = 190;
+    sun.shadow.camera.left = -80;
+    sun.shadow.camera.right = 80;
+    sun.shadow.camera.top = 80;
+    sun.shadow.camera.bottom = -80;
     sun.shadow.bias = -0.0005;
     this.sunLight = sun;
     this.root.add(sun);
@@ -170,155 +198,9 @@ export class StreetBuilder {
 
     // Subtle warm bounce fill from opposite side so shadows stay cozy and soft
     const fill = new THREE.DirectionalLight(0xffdcb0, 0.55);
-    fill.position.set(-30, 20, -25);
+    fill.position.set(-45, 25, -35);
     this.fillLight = fill;
     this.root.add(fill);
-  }
-
-  private buildDioramaBaseAndRoads() {
-    // Infinite warm cream studio floor underneath the floating island plinth
-    const studioFloor = new THREE.Mesh(
-      new THREE.PlaneGeometry(360, 360),
-      new THREE.MeshStandardMaterial({ color: 0xf4e8d2, roughness: 0.96 }),
-    );
-    studioFloor.rotation.x = -Math.PI / 2;
-    studioFloor.position.set(0, -1.65, 13);
-    studioFloor.receiveShadow = true;
-    this.root.add(studioFloor);
-
-    // Terracotta Diorama Island Base (spans X: -42..+42, Z: -24..+50 -> 84 x 74, centered at (0, 13))
-    const islandW = 84;
-    const islandD = 74;
-    const centerZ = 13;
-
-    const plinthRim = new THREE.Mesh(
-      new THREE.BoxGeometry(islandW + 1.6, 1.55, islandD + 1.6),
-      new THREE.MeshStandardMaterial({ color: 0xc26546, roughness: 0.78 }),
-    );
-    plinthRim.position.set(0, -0.82, centerZ);
-    plinthRim.castShadow = true;
-    plinthRim.receiveShadow = true;
-    this.root.add(plinthRim);
-
-    const plinthSub = new THREE.Mesh(
-      new THREE.BoxGeometry(islandW + 0.6, 0.3, islandD + 0.6),
-      new THREE.MeshStandardMaterial({ color: 0xd98f6d, roughness: 0.78 }),
-    );
-    plinthSub.position.set(0, -0.1, centerZ);
-    plinthSub.receiveShadow = true;
-    this.root.add(plinthSub);
-
-    // Warm salmon-terracotta tiled sidewalk base covering the island top
-    const sidewalkTex = makeWarmSidewalkTexture();
-    const sidewalkMat = new THREE.MeshStandardMaterial({
-      map: sidewalkTex,
-      roughness: 0.85,
-      metalness: 0.02,
-    });
-    const topGround = new THREE.Mesh(new THREE.BoxGeometry(islandW, 0.14, islandD), sidewalkMat);
-    topGround.position.set(0, -0.02, centerZ);
-    topGround.receiveShadow = true;
-    this.root.add(topGround);
-
-    // 4 Intersecting Asphalt Avenues forming the 3x3 City Block Grid
-    // Horizontal: North Ave (Z = +0.5), South Ave (Z = +26.5)
-    // Vertical: West Ave (X = -17.5), East Ave (X = +17.5)
-    const asphaltH = makeAsphaltTexture();
-    asphaltH.rotation = Math.PI / 2;
-    asphaltH.repeat.set(1, 11);
-    const roadMatH = new THREE.MeshStandardMaterial({ map: asphaltH, roughness: 0.8 });
-
-    const asphaltV = makeAsphaltTexture();
-    asphaltV.repeat.set(1, 10);
-    const roadMatV = new THREE.MeshStandardMaterial({ map: asphaltV, roughness: 0.8 });
-
-    const roadPlainMat = new THREE.MeshStandardMaterial({ color: 0x484d56, roughness: 0.82 });
-
-    for (const rz of [0.5, 26.5]) {
-      const road = new THREE.Mesh(new THREE.BoxGeometry(islandW - 3.0, 0.06, 6.4), roadMatH);
-      road.position.set(0, 0.03, rz);
-      road.receiveShadow = true;
-      this.root.add(road);
-    }
-    for (const rx of [-17.5, 17.5]) {
-      const road = new THREE.Mesh(new THREE.BoxGeometry(6.4, 0.06, islandD - 3.0), roadMatV);
-      road.position.set(rx, 0.03, centerZ);
-      road.receiveShadow = true;
-      this.root.add(road);
-    }
-
-    // Clean intersection patches (no overlapping dashed lines inside intersections)
-    for (const ix of [-17.5, 17.5]) {
-      for (const iz of [0.5, 26.5]) {
-        const patch = new THREE.Mesh(new THREE.BoxGeometry(6.5, 0.065, 6.5), roadPlainMat);
-        patch.position.set(ix, 0.032, iz);
-        patch.receiveShadow = true;
-        this.root.add(patch);
-      }
-    }
-
-    // Crisp Cream Zebra Crosswalks on all 4 sides of every intersection + Hero shopfront crosswalk
-    const stripeMat = new THREE.MeshStandardMaterial({ color: 0xf7efe1, roughness: 0.65 });
-    for (const ix of [-17.5, 17.5]) {
-      for (const iz of [0.5, 26.5]) {
-        // Crosswalks along X approaches
-        for (const dx of [-4.2, 4.2]) {
-          for (let s = -2.2; s <= 2.2; s += 1.1) {
-            const stripe = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.02, 0.45), stripeMat);
-            stripe.position.set(ix + dx, 0.068, iz + s);
-            stripe.receiveShadow = true;
-            this.root.add(stripe);
-          }
-        }
-        // Crosswalks along Z approaches
-        for (const dz of [-4.2, 4.2]) {
-          for (let s = -2.2; s <= 2.2; s += 1.1) {
-            const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.02, 1.75), stripeMat);
-            stripe.position.set(ix + s, 0.068, iz + dz);
-            stripe.receiveShadow = true;
-            this.root.add(stripe);
-          }
-        }
-      }
-    }
-    // Zebra crosswalk right in front of Hero Supermarket
-    for (let s = -2.2; s <= 2.2; s += 1.1) {
-      const stripe = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.02, 0.46), stripeMat);
-      stripe.position.set(-7.5, 0.068, 0.5 + s);
-      stripe.receiveShadow = true;
-      this.root.add(stripe);
-    }
-
-    // Raised Salmon-Terracotta Sidewalk Block Pads (gives clean curbs around every city block!)
-    const blockPads: Array<[number, number, number, number]> = [
-      [0, 13.5, 28.4, 19.4],    // Center Plaza block
-      [0, -12.6, 28.4, 19.6],   // North-Center (Hero block)
-      [-30.0, -12.6, 18.4, 19.6], // North-West (Cafe Alley)
-      [30.0, -12.6, 18.4, 19.6],  // North-East (Emerald Building)
-      [-30.0, 13.5, 18.4, 19.4],  // West-Center
-      [30.0, 13.5, 18.4, 19.4],   // East-Center
-      [-30.0, 39.0, 18.4, 18.4],  // South-West
-      [0, 39.0, 28.4, 18.4],      // South-Center
-      [30.0, 39.0, 18.4, 18.4],   // South-East
-    ];
-    const curbMat = new THREE.MeshStandardMaterial({ color: 0xe3b193, roughness: 0.82 });
-    for (const [bx, bz, bw, bd] of blockPads) {
-      const pad = new THREE.Mesh(new THREE.BoxGeometry(bw, 0.14, bd), curbMat);
-      pad.position.set(bx, 0.05, bz);
-      pad.receiveShadow = true;
-      this.root.add(pad);
-    }
-
-    // Cobblestone Pedestrian Cafe Lane in North-West Block (X = -29.5, Z = -21..-3) -> Image 2 Main Menu Vista!
-    const cobbleTex = makeCobbleStreetTexture();
-    const cobbleLane = new THREE.Mesh(
-      new THREE.PlaneGeometry(7.2, 18.8),
-      new THREE.MeshStandardMaterial({ map: cobbleTex, roughness: 0.84 }),
-    );
-    cobbleLane.rotation.x = -Math.PI / 2;
-    cobbleLane.position.set(-29.5, 0.13, -12.4);
-    cobbleLane.receiveShadow = true;
-    this.root.add(cobbleLane);
   }
 
   private buildCentralFountainPlaza() {
@@ -343,25 +225,15 @@ export class StreetBuilder {
     fountainGlow.position.set(0, 2.2, 0);
     plazaGroup.add(fountainGlow);
 
-    // 4 Stylized Palm Trees at the 4 corners of the plaza
-    for (const [px, pz] of [
-      [-9.8, -6.2],
-      [9.8, -6.2],
-      [-9.8, 6.2],
-      [9.8, 6.2],
-    ]) {
+    // Stylized Palm Trees around plaza corners (exact positions from exteriorCollision.ts)
+    for (const [px, pz] of PLAZA_PALM_OFFSETS) {
       const palm = buildStylizedTree("palm", 1.15);
       palm.position.set(px, 0, pz);
       plazaGroup.add(palm);
     }
 
     // Wooden Park Benches facing the fountain
-    for (const [bx, bz, ry] of [
-      [0, -6.2, 0],
-      [0, 6.2, Math.PI],
-      [-7.2, 0, Math.PI / 2],
-      [7.2, 0, -Math.PI / 2],
-    ]) {
+    for (const [bx, bz, ry] of PLAZA_BENCH_OFFSETS) {
       const bench = buildParkBench();
       bench.position.set(bx, 0, bz);
       bench.rotation.y = ry;
@@ -369,12 +241,7 @@ export class StreetBuilder {
     }
 
     // Classic plaza lamps around the fountain
-    for (const [lx, lz] of [
-      [-5.5, -4.5],
-      [5.5, -4.5],
-      [-5.5, 4.5],
-      [5.5, 4.5],
-    ]) {
+    for (const [lx, lz] of PLAZA_LAMP_OFFSETS) {
       const lamp = buildStreetLamp();
       lamp.position.set(lx, 0, lz);
       plazaGroup.add(lamp);
@@ -387,136 +254,29 @@ export class StreetBuilder {
    * Our Hero Walkable Supermarket exterior shell (X: -7..+7, Z: -18..-6.2)
    * Front glass wall at Z = -6.2 lets you see directly inside from the street!
    */
+  /**
+   * Our standalone single-story expandable Supermarket exterior shell.
+   * No upper residential apartments; clean flat commercial roof with AC condensers & solar panels.
+   */
   private buildHeroSupermarketShell() {
     const heroGroup = new THREE.Group();
-    const stuccoTex = makeClayStuccoTexture("#df966d");
-    const facadeMat = new THREE.MeshStandardMaterial({ map: stuccoTex, roughness: 0.78 });
-    const trimMat = new THREE.MeshStandardMaterial({ color: 0xf7e8d0, roughness: 0.65 });
-    const darkMetal = new THREE.MeshStandardMaterial({ color: 0x1f4b4f, roughness: 0.4, metalness: 0.45 });
+    heroGroup.add(this.heroShellGroup);
+    this.rebuildHeroShopFootprint(10);
 
-    // Upper 2 cozy clay-sandstone apartment stories above the supermarket (Y = 4.2 to 11.4)
-    // Placed in heroUpperStories so top-down Build Mode can hide them cleanly!
-    const upperBlock = new THREE.Mesh(new THREE.BoxGeometry(14.8, 7.0, 12.2), facadeMat);
-    upperBlock.position.set(0, 7.7, -12.2);
-    upperBlock.castShadow = true;
-    upperBlock.receiveShadow = true;
-    this.heroUpperStories.add(upperBlock);
-
-    // Warm roof parapet & trim
-    const roofTrim = new THREE.Mesh(new THREE.BoxGeometry(15.2, 0.5, 12.6), trimMat);
-    roofTrim.position.set(0, 11.35, -12.2);
-    roofTrim.castShadow = true;
-    this.heroUpperStories.add(roofTrim);
-
-    // Cozy rooftop pergola on the Hero building so it matches the city skyline!
-    const woodMat = new THREE.MeshStandardMaterial({ color: 0x7c4e32, roughness: 0.75 });
-    for (const [px, pz] of [
-      [-3.5, -14.8],
-      [3.5, -14.8],
-      [-3.5, -9.8],
-      [3.5, -9.8],
-    ]) {
-      const post = new THREE.Mesh(new THREE.BoxGeometry(0.18, 2.0, 0.18), woodMat);
-      post.position.set(px, 12.6, pz);
-      this.heroUpperStories.add(post);
-    }
-    const roofCanopy = new THREE.Mesh(
-      new THREE.BoxGeometry(7.8, 0.14, 5.6),
-      new THREE.MeshStandardMaterial({ map: makeStripedAwningTexture("#5da28b", "#fbf0dd", 8), roughness: 0.75 }),
-    );
-    roofCanopy.position.set(0, 13.65, -12.3);
-    roofCanopy.castShadow = true;
-    this.heroUpperStories.add(roofCanopy);
-
-    // Balconies & lit apartment windows on upper stories
-    const winMat = new THREE.MeshStandardMaterial({
-      color: 0xffe4a3,
-      emissive: 0xffb347,
-      emissiveIntensity: 0.48,
-      roughness: 0.2,
-    });
-    for (const floorY of [5.8, 8.8]) {
-      for (const wx of [-4.5, 0, 4.5]) {
-        const frame = new THREE.Mesh(new THREE.BoxGeometry(2.35, 1.85, 0.16), woodMat);
-        frame.position.set(wx, floorY, -6.08);
-        const win = new THREE.Mesh(new THREE.BoxGeometry(2.05, 1.55, 0.19), winMat);
-        win.position.set(wx, floorY, -6.05);
-        this.heroUpperStories.add(frame, win);
-
-        const balcony = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.22, 0.9), trimMat);
-        balcony.position.set(wx, floorY - 0.9, -5.7);
-        balcony.castShadow = true;
-        this.heroUpperStories.add(balcony);
-
-        const rail = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.75, 0.08), darkMetal);
-        rail.position.set(wx, floorY - 0.45, -5.28);
-        this.heroUpperStories.add(rail);
-      }
-    }
-
-    // Ground floor storefront frame + large transparent glass windows at Z = -6.2
-    const glassMat = new THREE.MeshPhysicalMaterial({
-      color: 0xdff5f7,
-      transparent: true,
-      opacity: 0.25,
-      roughness: 0.08,
-      metalness: 0.1,
-    });
-
-    const leftWin = new THREE.Mesh(new THREE.BoxGeometry(4.4, 3.2, 0.08), glassMat);
-    leftWin.position.set(-4.6, 1.9, -6.2);
-    const rightWin = new THREE.Mesh(new THREE.BoxGeometry(4.4, 3.2, 0.08), glassMat);
-    rightWin.position.set(4.6, 1.9, -6.2);
-    heroGroup.add(leftWin, rightWin);
-
-    for (const px of [-7.1, -2.2, 2.2, 7.1]) {
-      const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.45, 4.2, 0.45), darkMetal);
-      pillar.position.set(px, 2.1, -6.2);
-      pillar.castShadow = true;
-      heroGroup.add(pillar);
-    }
-
-    const lintel = new THREE.Mesh(new THREE.BoxGeometry(14.8, 0.9, 0.5), darkMetal);
-    lintel.position.set(0, 3.9, -6.1);
-    lintel.castShadow = true;
-    heroGroup.add(lintel);
-
-    const signTex = makeSignTexture("🛒 سوبر ماركت الصحاب", "مفتوح 24 ساعة · حي المشاريع");
-    this.heroSignMesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(7.8, 1.65),
-      new THREE.MeshStandardMaterial({
-        map: signTex,
-        emissive: 0xffffff,
-        emissiveMap: signTex,
-        emissiveIntensity: 0.45,
-        roughness: 0.35,
-      }),
-    );
-    this.heroSignMesh.position.set(0, 4.75, -5.8);
-    heroGroup.add(this.heroSignMesh);
-
-    // Striped coral & cream awning over sidewalk
-    const awningMat = new THREE.MeshStandardMaterial({
-      map: makeStripedAwningTexture("#e56d50", "#fbf0dd", 14),
-      roughness: 0.72,
-    });
-    const awning = new THREE.Mesh(new THREE.BoxGeometry(14.6, 0.18, 2.1), awningMat);
-    awning.position.set(0, 3.45, -5.15);
-    awning.rotation.x = 0.22;
-    awning.castShadow = true;
-    heroGroup.add(awning);
+    const fpHero = computeStoreBuildingFootprint(10);
+    const fz = fpHero.frontWallZ;
 
     // Potted plants flanking doorway
-    addPottedPlant(heroGroup, -2.5, 0.1, -5.5, 1.15);
-    addPottedPlant(heroGroup, 2.5, 0.1, -5.5, 1.15);
+    addPottedPlant(heroGroup, -2.5, 0.1, fz + 0.55, 1.15);
+    addPottedPlant(heroGroup, 2.5, 0.1, fz + 0.55, 1.15);
 
-    // Tier 2 Facade (Levels 3-4 / Grid 16x16): Outdoor Produce Crates & Window Display Trim
+    // Tier 2 Facade (Levels 3-4 / Grid 14x14): Outdoor Produce Crates & Window Display Trim
     this.heroFacadeTier2.visible = false;
     const crateMat = new THREE.MeshStandardMaterial({ color: 0xba7d49, roughness: 0.78 });
     const fruitColors = [0xe85a47, 0xf2a538, 0x62b66b, 0xf5d142];
     for (let c = 0; c < 3; c++) {
       const crate = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.44, 0.62), crateMat);
-      crate.position.set(-5.7 + c * 1.05, 0.34, -5.45);
+      crate.position.set(-5.7 + c * 1.05, 0.34, fz + 0.55);
       crate.rotation.x = 0.14;
       crate.castShadow = true;
       this.heroFacadeTier2.add(crate);
@@ -525,7 +285,7 @@ export class StreetBuilder {
           new THREE.SphereGeometry(0.11, 8, 8),
           new THREE.MeshStandardMaterial({ color: fruitColors[(c + f) % fruitColors.length], roughness: 0.48 }),
         );
-        fruit.position.set(-5.95 + c * 1.05 + (f % 2) * 0.28, 0.56, -5.5 + Math.floor(f / 2) * 0.22);
+        fruit.position.set(-5.95 + c * 1.05 + (f % 2) * 0.28, 0.56, fz + 0.5 + Math.floor(f / 2) * 0.22);
         this.heroFacadeTier2.add(fruit);
       }
     }
@@ -533,48 +293,44 @@ export class StreetBuilder {
       new THREE.BoxGeometry(14.8, 0.12, 0.18),
       new THREE.MeshStandardMaterial({ color: 0x7fbfb0, emissive: 0x2d7a69, emissiveIntensity: 0.3, roughness: 0.4 }),
     );
-    tier2CanopyTrim.position.set(0, 3.22, -4.1);
+    tier2CanopyTrim.position.set(0, 3.22, fz + 2.05);
     this.heroFacadeTier2.add(tier2CanopyTrim);
     heroGroup.add(this.heroFacadeTier2);
 
-    // Tier 3 Flagship VIP Facade (Levels 5+ / Grid 24x24): Gold Crest, Lantern Sconces & Topiaries
+    // Tier 3 Flagship VIP Facade (Levels 5+ / Grid 18x18+): Gold Crest, Lantern Sconces & Topiaries
     this.heroFacadeTier3.visible = false;
     const goldTrimMat = new THREE.MeshStandardMaterial({ color: 0xe8b04b, emissive: 0x996515, emissiveIntensity: 0.38, metalness: 0.45, roughness: 0.3 });
     const crestBase = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 1.15, 0.42, 6), goldTrimMat);
-    crestBase.position.set(0, 5.82, -5.75);
+    crestBase.position.set(0, 6.72, fz + 0.26);
     this.heroFacadeTier3.add(crestBase);
     for (const sx of [-7.1, -2.2, 2.2, 7.1]) {
       const sconce = new THREE.Mesh(
         new THREE.SphereGeometry(0.22, 10, 10),
         new THREE.MeshStandardMaterial({ color: 0xffe49c, emissive: 0xffb740, emissiveIntensity: 1.1 }),
       );
-      sconce.position.set(sx, 3.15, -5.85);
+      sconce.position.set(sx, 3.15, fz + 0.32);
       this.heroFacadeTier3.add(sconce);
     }
-    addPottedPlant(this.heroFacadeTier3, -6.9, 0.1, -5.1, 1.45);
-    addPottedPlant(this.heroFacadeTier3, 6.9, 0.1, -5.1, 1.45);
+    addPottedPlant(this.heroFacadeTier3, -6.9, 0.1, fz + 0.9, 1.45);
+    addPottedPlant(this.heroFacadeTier3, 6.9, 0.1, fz + 0.9, 1.45);
     heroGroup.add(this.heroFacadeTier3);
 
     // Entrance clickable hotspot trigger at doorway
     const doorTrigger = new THREE.Mesh(
-      new THREE.BoxGeometry(4.0, 3.2, 0.6),
+      new THREE.BoxGeometry(4.0, 3.2, 0.8),
       new THREE.MeshBasicMaterial({ visible: false }),
     );
-    doorTrigger.position.set(0, 1.6, -6.2);
+    doorTrigger.position.set(0, 1.6, fz);
     doorTrigger.userData = { action: "enter_shop", labelAr: "🚪 اضغط لدخول السوبر ماركت" };
     heroGroup.add(doorTrigger);
     this.interactables.push(doorTrigger);
 
-    const heroMarker = makeLabelSprite("🏠 محلك — ادخل", "#C4623F", "#FFF6DF", 5.0);
-    heroMarker.position.set(0, 6.6, -5.9);
-    this.heroUpperStories.add(heroMarker);
-
     const dropPad = new THREE.Mesh(
-      new THREE.PlaneGeometry(3.4, 2.2),
+      new THREE.PlaneGeometry(3.4, 1.75),
       new THREE.MeshStandardMaterial({ color: 0xe8b04b, roughness: 0.8, transparent: true, opacity: 0.38 }),
     );
     dropPad.rotation.x = -Math.PI / 2;
-    dropPad.position.set(5.2, 0.13, -4.4);
+    dropPad.position.set(5.2, 0.13, fz + 0.95);
     heroGroup.add(dropPad);
 
     // Interactive Open/Close Hanging Door Sign
@@ -586,7 +342,7 @@ export class StreetBuilder {
         emissiveIntensity: 0.25,
       }),
     );
-    this.openSignMesh.position.set(-2.95, 2.3, -6.08);
+    this.openSignMesh.position.set(-2.95, 2.3, fz + 0.12);
     this.openSignMesh.userData = {
       action: "toggle_open",
       labelAr: "🪧 اضغط لتبديل حالة المحل (مفتوح / مغلق)",
@@ -596,7 +352,7 @@ export class StreetBuilder {
 
     // Stylized Outdoor Wheeled Teal Trash Dumpster (`util_trash_dumpster`) beside the Supermarket!
     const dumpster = new THREE.Group();
-    dumpster.position.set(-5.7, 0.12, -4.5);
+    dumpster.position.set(-5.7, 0.12, fz + 1.0);
     const steelTealMat = new THREE.MeshStandardMaterial({ color: 0x2c646d, roughness: 0.48, metalness: 0.16 });
     const darkLidMat = new THREE.MeshStandardMaterial({ color: 0x1e4a52, roughness: 0.44 });
     const tireMat = new THREE.MeshStandardMaterial({ color: 0x262d32, roughness: 0.72 });
@@ -650,7 +406,14 @@ export class StreetBuilder {
     this.dumpsterLid.rotation.x = -0.22;
     dumpster.add(this.dumpsterLid);
 
-    const binTag = makeLabelSprite("🗑️ صندوق الكراتين", "#1F4B4F", "#FFF6DF", 2.0);
+    const binTag = createArabicLabelSprite({
+      text: "صندوق الكراتين",
+      icon: "🗑️",
+      bgHex: "#1F4B4F",
+      fgHex: "#FFF6DF",
+      worldHeight: 0.38,
+      maxDistanceFade: { fadeStart: 18, fadeEnd: 42 },
+    });
     binTag.position.set(0, 1.9, 0);
     dumpster.add(binTag);
     binBody.userData = {
@@ -662,7 +425,7 @@ export class StreetBuilder {
 
     // Exterior Mounted AC Condenser Unit (`util_ac_unit`) on front-right exterior storefront wall
     this.outdoorAcGroup = new THREE.Group();
-    this.outdoorAcGroup.position.set(5.45, 2.05, -5.68);
+    this.outdoorAcGroup.position.set(5.45, 2.05, fz + 0.52);
     const acShellMat = new THREE.MeshStandardMaterial({ color: 0xf5efe3, roughness: 0.42 });
     const acDarkMat = new THREE.MeshStandardMaterial({ color: 0x374147, roughness: 0.55 });
     const acMetalMat = new THREE.MeshStandardMaterial({ color: 0x9aa4a9, roughness: 0.4, metalness: 0.45 });
@@ -691,7 +454,206 @@ export class StreetBuilder {
     this.outdoorAcGroup.visible = false;
     heroGroup.add(this.outdoorAcGroup);
 
+    this.lotAFallbackGroup.visible = this.activeLiveLotId !== "lot_A";
+    heroGroup.add(this.lotAFallbackGroup);
     this.root.add(heroGroup);
+  }
+
+  public setActiveLiveLot(activeLotId: SupermarketLotId) {
+    this.activeLiveLotId = activeLotId;
+    this.lotAFallbackGroup.visible = activeLotId !== "lot_A";
+    this.cityMap.setActiveLiveLot(activeLotId);
+  }
+
+  public rebuildHeroShopFootprint(gridSize: number) {
+    const gs = Math.max(10, Math.round(gridSize));
+    if (this.currentShellGridSize === gs) return;
+    this.currentShellGridSize = gs;
+
+    while (this.heroShellGroup.children.length > 0) {
+      this.heroShellGroup.remove(this.heroShellGroup.children[0]);
+    }
+    while (this.heroRoofGroup.children.length > 0) {
+      this.heroRoofGroup.remove(this.heroRoofGroup.children[0]);
+    }
+
+    const fp = computeStoreBuildingFootprint(gs);
+    const bounds = fp.floorBounds;
+    const width = fp.shellWidth;
+    const depth = fp.shellDepth;
+    const centerZ = fp.centerZ;
+    const halfW = width / 2;
+    const frontZ = fp.frontWallZ;
+
+    // Fallback backroom + lit preview interior for Lot A whenever this.market inhabits lot_B/C/D
+    this.lotAFallbackGroup.clear();
+    const fallbackBuilt = createSupermarketBuilding({
+      gridSize: gs,
+      shopName: "سوبر ماركت الصحاب",
+      shopOpen: true,
+      includePreviewInterior: true,
+    });
+    this.lotAFallbackGroup.add(fallbackBuilt.backroomGroup, fallbackBuilt.previewInteriorGroup);
+    this.lotAFallbackGroup.position.y = 0.08;
+
+    const stuccoTex = makeClayStuccoTexture("#df966d");
+    const facadeMat = new THREE.MeshStandardMaterial({ map: stuccoTex, roughness: 0.78 });
+    const trimMat = new THREE.MeshStandardMaterial({ color: 0xf7e8d0, roughness: 0.65 });
+    const darkMetal = new THREE.MeshStandardMaterial({ color: 0x1f4b4f, roughness: 0.4, metalness: 0.45 });
+    const glassMat = new THREE.MeshPhysicalMaterial({
+      color: 0xdff5f7,
+      transparent: true,
+      opacity: 0.25,
+      roughness: 0.08,
+      metalness: 0.1,
+    });
+
+    // Detached Single-Story Exterior Perimeter Cladding split cleanly around Backroom doorway (x: 3.2..5.0)
+    const sideWallGeo = new THREE.BoxGeometry(0.28, 4.25, depth);
+    const leftClad = new THREE.Mesh(sideWallGeo, facadeMat);
+    leftClad.position.set(bounds.minX - 0.18, 2.12, centerZ);
+    leftClad.castShadow = true;
+    leftClad.receiveShadow = true;
+    const rightClad = new THREE.Mesh(sideWallGeo, facadeMat);
+    rightClad.position.set(bounds.maxX + 0.18, 2.12, centerZ);
+    rightClad.castShadow = true;
+    rightClad.receiveShadow = true;
+    const extBackMinX = bounds.minX - 0.32;
+    const extBackMaxX = bounds.maxX + 0.32;
+    const backLeftW = 3.2 - extBackMinX;
+    const backRightW = extBackMaxX - 5.0;
+    const backCladLeft = new THREE.Mesh(new THREE.BoxGeometry(backLeftW, 4.25, 0.28), facadeMat);
+    backCladLeft.position.set((extBackMinX + 3.2) * 0.5, 2.12, bounds.minZ - 0.18);
+    backCladLeft.castShadow = true;
+    backCladLeft.receiveShadow = true;
+    const backCladRight = new THREE.Mesh(new THREE.BoxGeometry(backRightW, 4.25, 0.28), facadeMat);
+    backCladRight.position.set((5.0 + extBackMaxX) * 0.5, 2.12, bounds.minZ - 0.18);
+    backCladRight.castShadow = true;
+    backCladRight.receiveShadow = true;
+    const backCladLintel = new THREE.Mesh(new THREE.BoxGeometry(1.84, 1.55, 0.28), facadeMat);
+    backCladLintel.position.set(4.1, 3.48, bounds.minZ - 0.18);
+    this.heroShellGroup.add(leftClad, rightClad, backCladLeft, backCladRight, backCladLintel);
+
+    // Panoramic Storefront Windows flanking central entrance (X: -2.0 .. +2.0 open)
+    const wingW = Math.max(2.6, halfW - 2.35);
+    const leftWin = new THREE.Mesh(new THREE.BoxGeometry(wingW, 3.2, 0.08), glassMat);
+    leftWin.position.set(-(2.2 + wingW / 2), 1.9, frontZ);
+    const rightWin = new THREE.Mesh(new THREE.BoxGeometry(wingW, 3.2, 0.08), glassMat);
+    rightWin.position.set(2.2 + wingW / 2, 1.9, frontZ);
+    this.heroShellGroup.add(leftWin, rightWin);
+
+    for (const px of [-halfW + 0.15, -2.2, 2.2, halfW - 0.15]) {
+      const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.45, 4.2, 0.45), darkMetal);
+      pillar.position.set(px, 2.1, frontZ);
+      pillar.castShadow = true;
+      this.heroShellGroup.add(pillar);
+    }
+
+    const lintel = new THREE.Mesh(new THREE.BoxGeometry(width, 0.9, 0.5), darkMetal);
+    lintel.position.set(0, 3.9, frontZ + 0.1);
+    lintel.castShadow = true;
+    this.heroShellGroup.add(lintel);
+
+    const awningMat = new THREE.MeshStandardMaterial({
+      map: makeStripedAwningTexture("#e56d50", "#fbf0dd", Math.max(12, Math.round(width))),
+      roughness: 0.72,
+    });
+    const awning = new THREE.Mesh(new THREE.BoxGeometry(width - 0.1, 0.18, 1.85), awningMat);
+    awning.position.set(0, 3.45, frontZ + 0.95);
+    awning.rotation.x = 0.22;
+    awning.castShadow = true;
+    this.heroShellGroup.add(awning);
+
+    // Clean Single-Story Commercial Flat Roof (`heroRoofGroup`, hidden during top-down edit view)
+    const roofDeck = new THREE.Mesh(new THREE.BoxGeometry(width + 0.5, 0.3, depth + 0.5), trimMat);
+    roofDeck.position.set(0, 4.35, centerZ);
+    roofDeck.castShadow = true;
+    roofDeck.receiveShadow = true;
+    this.heroRoofGroup.add(roofDeck);
+
+    // Commercial Roof Parapet Rim (4 edge beams)
+    const parapetH = 0.48;
+    const parapetY = 4.68;
+    const frontRim = new THREE.Mesh(new THREE.BoxGeometry(width + 0.5, parapetH, 0.28), facadeMat);
+    frontRim.position.set(0, parapetY, bounds.maxZ + 0.3);
+    const backRim = new THREE.Mesh(new THREE.BoxGeometry(width + 0.5, parapetH, 0.28), facadeMat);
+    backRim.position.set(0, parapetY, bounds.minZ - 0.3);
+    const leftRim = new THREE.Mesh(new THREE.BoxGeometry(0.28, parapetH, depth + 0.5), facadeMat);
+    leftRim.position.set(bounds.minX - 0.3, parapetY, centerZ);
+    const rightRim = new THREE.Mesh(new THREE.BoxGeometry(0.28, parapetH, depth + 0.5), facadeMat);
+    rightRim.position.set(bounds.maxX + 0.3, parapetY, centerZ);
+    this.heroRoofGroup.add(frontRim, backRim, leftRim, rightRim);
+
+    // Rooftop AC Units + Tilted Solar Panels on flat roof
+    const solarFrameMat = new THREE.MeshStandardMaterial({ color: 0x38434a, metalness: 0.5, roughness: 0.45 });
+    const solarCellMat = new THREE.MeshStandardMaterial({ color: 0x1e3f5c, metalness: 0.65, roughness: 0.22 });
+    const solarCount = gs >= 18 ? 4 : gs >= 14 ? 3 : 2;
+    for (let s = 0; s < solarCount; s++) {
+      const panel = new THREE.Group();
+      const sx = -halfW * 0.45 + s * 2.7;
+      panel.position.set(sx, 4.72, centerZ - depth * 0.18);
+      panel.rotation.x = 0.26;
+      const frame = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.08, 1.35), solarFrameMat);
+      const cell = new THREE.Mesh(new THREE.BoxGeometry(1.94, 0.1, 1.2), solarCellMat);
+      panel.add(frame, cell);
+      this.heroRoofGroup.add(panel);
+    }
+
+    const roofAcCount = gs >= 14 ? 2 : 1;
+    const acBoxMat = new THREE.MeshStandardMaterial({ color: 0xe6dfd3, roughness: 0.52 });
+    const fanGrillMat = new THREE.MeshStandardMaterial({ color: 0x2f3b40, roughness: 0.6 });
+    for (let a = 0; a < roofAcCount; a++) {
+      const acUnit = new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.72, 1.15), acBoxMat);
+      acUnit.position.set(halfW * 0.45 - a * 2.1, 4.86, centerZ + depth * 0.12);
+      acUnit.castShadow = true;
+      const vent = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.38, 0.06, 14), fanGrillMat);
+      vent.position.set(halfW * 0.45 - a * 2.1, 5.24, centerZ + depth * 0.12);
+      this.heroRoofGroup.add(acUnit, vent);
+    }
+
+    // Raised Shop Signboard mounted cleanly ABOVE roof parapet (y=5.78, zero clipping!)
+    const signWidth = Math.min(9.4, width - 2.4);
+    const signY = 5.78;
+    const signZ = frontZ + 0.26;
+    for (const sx of [-signWidth * 0.34, signWidth * 0.34]) {
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.22, 1.1, 0.22), darkMetal);
+      post.position.set(sx, 5.15, signZ - 0.1);
+      this.heroRoofGroup.add(post);
+    }
+    const signBackboard = new THREE.Mesh(new THREE.BoxGeometry(signWidth + 0.26, 1.62, 0.14), darkMetal);
+    signBackboard.position.set(0, signY, signZ - 0.08);
+    signBackboard.castShadow = true;
+    this.heroRoofGroup.add(signBackboard);
+
+    const signTex = makeSignTexture("🛒 سوبر ماركت الصحاب", "مفتوح 24 ساعة · حي المشاريع");
+    this.heroSignMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(signWidth, 1.46),
+      new THREE.MeshStandardMaterial({
+        map: signTex,
+        emissive: 0xffffff,
+        emissiveMap: signTex,
+        emissiveIntensity: 0.45,
+        roughness: 0.35,
+      }),
+    );
+    this.heroSignMesh.position.set(0, signY, signZ);
+    this.heroShellGroup.add(this.heroSignMesh);
+
+    const heroMarker = createArabicLabelSprite({
+      text: "محلك — ادخل",
+      icon: "🏠",
+      bgHex: "#C4623F",
+      fgHex: "#FFF6DF",
+      worldHeight: 0.56,
+      maxDistanceFade: { fadeStart: 28, fadeEnd: 65 },
+    });
+    heroMarker.position.set(0, 7.25, signZ);
+    this.heroRoofGroup.add(heroMarker);
+
+    if (this.outdoorAcGroup) {
+      this.outdoorAcGroup.position.set(bounds.maxX - 1.4, 2.05, frontZ + 0.52);
+    }
+    this.lastFacadeSig = "";
   }
 
   public setAcUnitInstalled(installed: boolean) {
@@ -703,7 +665,7 @@ export class StreetBuilder {
   }
 
   public setInteriorTopDownView(active: boolean) {
-    this.heroUpperStories.visible = !active;
+    this.heroRoofGroup.visible = !active;
     if (this.heroSignMesh) {
       this.heroSignMesh.visible = !active;
     }
@@ -724,14 +686,18 @@ export class StreetBuilder {
     const shopName = (opts.shopName || "سوبر ماركت الصحاب").trim();
     const lvl = Math.max(1, opts.shopLevel ?? 1);
     const tier = Math.max(1, opts.gridTier ?? 1);
+    const targetGridSize = getGridSizeForTier(tier);
+    if (targetGridSize !== this.currentShellGridSize) {
+      this.rebuildHeroShopFootprint(targetGridSize);
+    }
     const stars = (opts.rating ?? 4.2).toFixed(1);
     const ac = Boolean(opts.acUnitInstalled) || lvl >= 3;
-    const sig = `${shopName}|${lvl}|${tier}|${stars}|${ac}`;
+    const sig = `${shopName}|${lvl}|${tier}|${stars}|${ac}|${targetGridSize}`;
     if (sig === this.lastFacadeSig) return;
     this.lastFacadeSig = sig;
 
     if (this.heroSignMesh) {
-      const sub = `⭐ ${stars} · مستوى ${lvl}${tier >= 3 ? " · VIP 👑" : tier >= 2 ? " · فرع موسّع" : ""}`;
+      const sub = `⭐ ${stars} · مستوى ${lvl}${tier >= 4 ? " · هايبر VIP 👑" : tier >= 2 ? " · فرع موسّع" : ""}`;
       const bg = tier >= 3 ? "#5e3d0a" : lvl >= 3 || tier >= 2 ? "#14484d" : "#1F4B4F";
       const fg = tier >= 3 ? "#FFE9A8" : "#FFF6DF";
       const tex = makeSignTexture(`🛒 ${shopName}`, sub, bg, fg);
@@ -742,7 +708,7 @@ export class StreetBuilder {
     }
 
     this.heroFacadeTier2.visible = lvl >= 3 || tier >= 2;
-    this.heroFacadeTier3.visible = (lvl >= 5 || tier >= 3) && this.heroUpperStories.visible;
+    this.heroFacadeTier3.visible = (lvl >= 5 || tier >= 3) && this.heroRoofGroup.visible;
     this.setAcUnitInstalled(ac);
   }
 
@@ -771,30 +737,7 @@ export class StreetBuilder {
     grandEmerald.position.set(33.2, 0.12, -10.5);
     this.root.add(grandEmerald);
 
-    // 3. Flanking cozy stalls/cafes beside Hero Supermarket in Block NC
-    const leftSideCafe = buildCozyShopBuilding({
-      width: 5.2,
-      depth: 8.6,
-      floors: 2,
-      wallHex: "#f3dec0",
-      awning: "sage",
-      roof: "dome",
-      props: "cafe",
-    });
-    leftSideCafe.position.set(-10.8, 0.12, -11.5);
-    this.root.add(leftSideCafe);
-
-    const rightSideBakery = buildCozyShopBuilding({
-      width: 5.2,
-      depth: 8.6,
-      floors: 2,
-      wallHex: "#eac19c",
-      awning: "gold",
-      roof: "terrace",
-      props: "flowers",
-    });
-    rightSideBakery.position.set(10.8, 0.12, -11.5);
-    this.root.add(rightSideBakery);
+    // Hero Supermarket is now a standalone detached commercial building with clear expandable plot margins.
 
     // 4. Decorative corner Cyber Gaming Center in South-West rear + Construction site in South-East
     const swCornerCyber = buildCyberArcadeBuilding("صالة جيمرز الحي");
@@ -993,12 +936,14 @@ export class StreetBuilder {
       sign.position.set(0, isEmpty && slot.plotId !== "p_007" && slot.plotId !== "p_002" ? 2.4 : 3.7, 3.42);
       grp.add(sign);
 
-      const marker = makeLabelSprite(
-        isEmpty ? "للإيجار — اضغط" : p.isRival ? "😈 منافسك" : "🏪 زيارة — اضغط",
-        isEmpty ? "#E8B04B" : p.isRival ? "#8C1D18" : "#1F4B4F",
-        isEmpty ? "#3B2A06" : "#FFF6DF",
-        3.9,
-      );
+      const marker = createArabicLabelSprite({
+        text: isEmpty ? "للإيجار — اضغط" : p.isRival ? "😈 منافسك" : "🏪 زيارة — اضغط",
+        bgHex: isEmpty ? "#E8B04B" : p.isRival ? "#8C1D18" : "#1F4B4F",
+        fgHex: isEmpty ? "#3B2A06" : "#FFF6DF",
+        worldHeight: 0.52,
+        alwaysOnTop: false,
+        maxDistanceFade: { fadeStart: 26, fadeEnd: 60 },
+      });
       marker.position.set(0, isEmpty && slot.plotId !== "p_007" && slot.plotId !== "p_002" ? 4.1 : 7.6, 2.2);
       grp.add(marker);
 
@@ -1100,29 +1045,39 @@ export class StreetBuilder {
     }
   }
 
-  public getStreetColliders(): StreetCollider[] {
-    const list: StreetCollider[] = [
-      // Central fountain basin (low: the camera can look over it)
-      { minX: -4.4, maxX: 4.4, minZ: 9.1, maxZ: 17.9, maxY: 1.6 },
-      // Flanking Hero block buildings
-      { minX: -13.6, maxX: -8.0, minZ: -16.0, maxZ: -7.0, maxY: 12 },
-      { minX: 8.0, maxX: 13.6, minZ: -16.0, maxZ: -7.0, maxY: 12 },
-      // Grand Emerald building
-      { minX: 27.3, maxX: 39.1, minZ: -14.9, maxZ: -6.1, maxY: 12 },
-      // Cafe alley buildings (keeps walkable cobblestone lane open between X=-33 and X=-26!)
-      { minX: -26.5, maxX: -22.2, minZ: -20.0, maxZ: -5.0, maxY: 11 },
-      { minX: -37.2, maxX: -32.8, minZ: -20.0, maxZ: -5.0, maxY: 11 },
+  public getStreetColliders(shopGridSize = 10): StreetCollider[] {
+    return [
+      ...buildExteriorStaticColliders(DISTRICT_SLOTS, shopGridSize, this.heroFacadeTier2.visible),
+      ...buildExpandedCityColliders(["lot_A", "lot_B", "lot_C", "lot_D"], shopGridSize, this.lotGridSizes),
     ];
-    for (const s of DISTRICT_SLOTS) {
-      list.push({
-        minX: s.x - 3.9,
-        maxX: s.x + 3.9,
-        minZ: s.z - 3.3,
-        maxZ: s.z + 3.3,
-        maxY: 11,
-      });
+  }
+
+  public getStreetInteractables(): THREE.Object3D[] {
+    return [...this.interactables, ...this.cityMap.storefrontInteractables];
+  }
+
+  public syncCityStores(stores: CityStoreSummary[], myStoreId?: string) {
+    this.lotGridSizes = {};
+    for (const st of stores) {
+      if (st.gridSize) this.lotGridSizes[st.lotId] = st.gridSize;
     }
-    return list;
+    this.cityMap.syncCompetitiveStorefronts(stores, myStoreId);
+    const lotA = stores.find((s) => s.lotId === "lot_A");
+    if (lotA) {
+      this.syncHeroFacade({
+        shopName: `${lotA.shopName}${lotA.ownerName ? ` (${lotA.ownerName})` : ""}`,
+        shopLevel: lotA.shopLevel,
+        gridTier: lotA.gridTier,
+        rating: lotA.starRating,
+      });
+      this.setShopOpenSign(lotA.shopOpen);
+    }
+  }
+
+  public getDynamicVehicleColliders(): StreetCollider[] {
+    return this.cars.map((car) =>
+      getVehicleWorldAABB(car.obj.position.x, car.obj.position.z, car.yaw, car.kind, `moving_${car.kind}`),
+    );
   }
 
   public syncSidewalkBoxes(
@@ -1136,10 +1091,17 @@ export class StreetBuilder {
     const boxTex = makeCardboardTexture();
     const boxMat = new THREE.MeshStandardMaterial({ map: boxTex, roughness: 0.85 });
 
+    const activeLot = resolveLotDef(this.activeLiveLotId);
+    const fpBoxes = computeStoreBuildingFootprint(10);
     const visible = boxes.slice(0, 8);
     visible.forEach((b, i) => {
       const box = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.56, 0.68), boxMat);
-      box.position.set(4.1 + (i % 3) * 0.85, 0.4 + Math.floor(i / 3) * 0.58, -4.5 + (i % 2) * 0.65);
+      const wp = storeLocalToWorld(
+        4.1 + (i % 3) * 0.85,
+        fpBoxes.frontWallZ + 1.1 + (i % 2) * 0.55,
+        activeLot,
+      );
+      box.position.set(wp.x, 0.4 + Math.floor(i / 3) * 0.58, wp.z);
       box.castShadow = true;
       box.receiveShadow = true;
       box.userData = {
@@ -1147,7 +1109,14 @@ export class StreetBuilder {
         boxId: b.id,
         labelAr: `📦 ${b.emoji} كرتونة ${b.labelAr} (${b.units}) — اضغط للحمل`,
       };
-      const tag = makeLabelSprite(`${b.emoji} ${b.units}`, "#8b5228", "#FFF6DF", 1.15);
+      const tag = createArabicLabelSprite({
+        text: `${b.units}`,
+        icon: b.emoji,
+        bgHex: "#8b5228",
+        fgHex: "#FFF6DF",
+        worldHeight: 0.30,
+        maxDistanceFade: { fadeStart: 14, fadeEnd: 32 },
+      });
       tag.position.set(0, 0.58, 0);
       box.add(tag);
       this.deliveryBoxesGroup.add(box);
@@ -1168,56 +1137,38 @@ export class StreetBuilder {
   }
 
   private spawnVehiclesAndFoliage() {
-    const lampSpots: Array<[number, number]> = [
-      [-11.5, -3.2],
-      [11.5, -3.2],
-      [-23.0, -3.2],
-      [23.0, -3.2],
-      [-11.5, 4.2],
-      [11.5, 4.2],
-      [-11.5, 22.8],
-      [11.5, 22.8],
-      [-11.5, 30.2],
-      [11.5, 30.2],
-      [-23.0, 30.2],
-      [23.0, 30.2],
-    ];
-    for (const [lx, lz] of lampSpots) {
+    for (const [lx, lz] of STREET_LAMP_SPOTS) {
       const lamp = buildStreetLamp();
       lamp.position.set(lx, 0.12, lz);
       this.root.add(lamp);
     }
 
-    const trees: Array<[number, number, "palm" | "round", number]> = [
-      // Cafe alley vista palms (visible in Main Menu!)
-      [-27.0, -3.5, "palm", 1.15],
-      [-32.2, -5.2, "palm", 1.05],
-      [-26.5, -19.0, "palm", 1.1],
-      [-33.5, -18.5, "round", 1.0],
-      // Around Hero & North Ave
-      [-14.2, -3.8, "round", 1.1],
-      [14.2, -3.8, "palm", 1.15],
-      [38.5, -3.8, "round", 1.05],
-      [-38.5, -3.8, "round", 1.05],
-      // West & East blocks
-      [-21.2, 4.5, "round", 1.0],
-      [-21.2, 22.2, "palm", 1.1],
-      [21.2, 4.5, "palm", 1.1],
-      [21.2, 22.2, "round", 1.05],
-      [38.5, 5.5, "round", 1.0],
-      [-38.5, 5.5, "palm", 1.05],
-      // South blocks
-      [-14.2, 30.6, "round", 1.1],
-      [14.2, 30.6, "palm", 1.1],
-      [-38.5, 30.6, "palm", 1.05],
-      [38.5, 30.6, "round", 1.05],
-      [-14.2, 46.5, "round", 1.0],
-      [14.2, 46.5, "round", 1.05],
-    ];
-    for (const [tx, tz, kind, scale] of trees) {
+    for (const [tx, tz, kind, scale] of STREET_TREE_SPOTS) {
       const tree = buildStylizedTree(kind, scale);
       tree.position.set(tx, 0.12, tz);
       this.root.add(tree);
+    }
+
+    for (const pv of PARKED_EXTERIOR_VEHICLES) {
+      const parked = buildStyledVehicle(pv.kind);
+      parked.root.position.set(pv.x, 0.08, pv.z);
+      parked.root.rotation.y = pv.yaw;
+      parked.root.renderOrder = Math.round((pv.z + 40) * 100);
+      this.root.add(parked.root);
+    }
+
+    // Street Sidewalk Realism Props: Utility Boxes, Stone Chain Bollards & Cute Street Cats
+    for (const sp of REALISM_STREET_PROPS) {
+      const propObj =
+        sp.kind === "utility_box"
+          ? buildUtilityBox()
+          : sp.kind === "street_bollards"
+            ? buildStoneBollards()
+            : buildCuteStreetCats();
+      propObj.position.set(sp.x, 0.12, sp.z);
+      propObj.rotation.y = sp.rotY;
+      propObj.renderOrder = Math.round((sp.z + 40) * 100);
+      this.root.add(propObj);
     }
 
     // Dynamic Right-Hand-Drive City Traffic:
@@ -1251,7 +1202,7 @@ export class StreetBuilder {
     ];
 
     for (const lv of loopVehicles) {
-      const built = buildStyledVehicle(lv.kind);
+      const built = buildStyledVehicle(lv.kind, true);
       const a = lv.waypoints[lv.startWp];
       const b = lv.waypoints[(lv.startWp + 1) % lv.waypoints.length];
       const sx = THREE.MathUtils.lerp(a[0], b[0], lv.t);
@@ -1263,6 +1214,7 @@ export class StreetBuilder {
       this.root.add(built.root);
 
       this.cars.push({
+        kind: lv.kind,
         obj: built.root,
         body: built.body,
         wheels: built.wheels,
@@ -1287,15 +1239,19 @@ export class StreetBuilder {
       minBound: number;
       maxBound: number;
     }> = [
-      // Right-hand aligned avenues so street traffic flows seamlessly without head-on deadlocks
-      { kind: "sedan_teal", axis: "x", lane: 2.35, start: -34, dir: 1, speed: 7.4, minBound: -39, maxBound: 39 },
-      { kind: "van_tan", axis: "x", lane: 28.35, start: 29, dir: 1, speed: 6.2, minBound: -39, maxBound: 39 },
-      { kind: "scooter_red", axis: "z", lane: -19.35, start: -17, dir: 1, speed: 8.6, minBound: -21, maxBound: 47 },
-      { kind: "car_pink", axis: "z", lane: 19.35, start: 38, dir: -1, speed: 7.5, minBound: -21, maxBound: 47 },
+      // Right-hand aligned expanded avenues so city traffic patrols across all blocks
+      { kind: "sedan_teal", axis: "x", lane: 2.35, start: -52, dir: 1, speed: 7.4, minBound: -66, maxBound: 66 },
+      { kind: "van_tan", axis: "x", lane: 28.35, start: 44, dir: 1, speed: 6.2, minBound: -66, maxBound: 66 },
+      { kind: "van_mint", axis: "x", lane: -21.65, start: 12, dir: -1, speed: 6.8, minBound: -66, maxBound: 66 },
+      { kind: "car_pink", axis: "x", lane: 54.35, start: -24, dir: 1, speed: 7.0, minBound: -66, maxBound: 66 },
+      { kind: "scooter_red", axis: "z", lane: -19.35, start: -17, dir: 1, speed: 8.6, minBound: -39, maxBound: 66 },
+      { kind: "car_pink", axis: "z", lane: 19.35, start: 38, dir: -1, speed: 7.5, minBound: -39, maxBound: 66 },
+      { kind: "scooter_red", axis: "z", lane: 47.35, start: -12, dir: 1, speed: 8.4, minBound: -39, maxBound: 66 },
+      { kind: "van_tan", axis: "z", lane: -47.35, start: 22, dir: -1, speed: 6.1, minBound: -39, maxBound: 66 },
     ];
 
     for (const v of lineVehicles) {
-      const built = buildStyledVehicle(v.kind);
+      const built = buildStyledVehicle(v.kind, true);
       const yaw =
         v.axis === "x"
           ? v.dir > 0
@@ -1312,6 +1268,7 @@ export class StreetBuilder {
       built.root.rotation.y = yaw;
       this.root.add(built.root);
       this.cars.push({
+        kind: v.kind,
         obj: built.root,
         body: built.body,
         wheels: built.wheels,
@@ -1483,8 +1440,16 @@ export class StreetBuilder {
 
   /** Static 2D footprint of the district, used by the minimap. */
   public getMapRects(): MapRect[] {
+    const b = getShopFloorBoundsForGrid(this.currentShellGridSize || 10);
     return [
-      { id: "hero", x: 0, z: -12.2, w: 14.8, d: 12.4, kind: "hero" },
+      {
+        id: "hero",
+        x: (b.minX + b.maxX) / 2,
+        z: (b.minZ + b.maxZ) / 2,
+        w: b.maxX - b.minX + 0.6,
+        d: b.maxZ - b.minZ + 0.6,
+        kind: "hero",
+      },
       ...DISTRICT_SLOTS.map((s) => ({
         id: s.plotId,
         x: s.x,

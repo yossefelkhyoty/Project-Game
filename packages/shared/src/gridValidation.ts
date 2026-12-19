@@ -1,13 +1,37 @@
 import type { FurnitureKind, PlacedFurnitureRecord } from "./types";
 import {
-  SHOP_FLOOR_BOUNDS,
   checkRotatedFootprintPlacement,
   findGridPath,
   getFurnitureRotatedAABB,
   getFurnitureWorldCenter,
+  getShopFloorBoundsForGrid,
   shopGridToWorld,
   worldToShopGrid,
 } from "./supermarket";
+
+export type RotationIndex = 0 | 1 | 2 | 3;
+
+export const ROTATION_ASSET_KEYS: Record<string, string> = {
+  counter_coral: "counter_coral",
+  shelf_mint: "shelf_mint",
+  fridge_double: "fridge_double",
+  stand_produce: "stand_produce",
+  storage_rack: "storage_rack",
+  pc_desk: "pc_desk",
+  dept_produce_scale: "dept_produce_scale",
+  dept_bakery_oven: "dept_bakery_oven",
+  dept_deli_cheese: "dept_deli_cheese",
+  dept_coffee_slushie: "dept_coffee_slushie",
+};
+
+export function normalizeRotationIndex(rot: number): RotationIndex {
+  return (((Math.round(Number(rot) || 0) % 4) + 4) % 4) as RotationIndex;
+}
+
+export function getDirectionalSpriteKey(kind: FurnitureKind | string, rot: number): string {
+  const assetKey = ROTATION_ASSET_KEYS[kind] ?? kind;
+  return `${assetKey}_dir${normalizeRotationIndex(rot)}`;
+}
 
 export function getRotatedFootprint(kind: FurnitureKind, rot: number): { w: number; d: number } {
   const base: Record<FurnitureKind, { w: number; d: number }> = {
@@ -50,16 +74,18 @@ function furnitureTileSpan(
   rot: number,
   gridSize: number,
   furnitureId?: string,
+  tier = 1,
 ): { minTx: number; maxTx: number; minTz: number; maxTz: number } {
   const gs = Math.max(4, gridSize);
-  const totalW = SHOP_FLOOR_BOUNDS.maxX - SHOP_FLOOR_BOUNDS.minX;
-  const totalD = SHOP_FLOOR_BOUNDS.maxZ - SHOP_FLOOR_BOUNDS.minZ;
+  const bounds = getShopFloorBoundsForGrid(gs);
+  const totalW = bounds.maxX - bounds.minX;
+  const totalD = bounds.maxZ - bounds.minZ;
   const cellW = totalW / gs;
   const cellD = totalD / gs;
-  const aabb = getFurnitureRotatedAABB(kind, rot, furnitureId);
+  const aabb = getFurnitureRotatedAABB(kind, rot, furnitureId, tier);
   const pad = 0.08;
-  const toTileX = (wx: number) => Math.max(0, Math.min(gs - 1, Math.floor((wx - SHOP_FLOOR_BOUNDS.minX) / cellW)));
-  const toTileZ = (wz: number) => Math.max(0, Math.min(gs - 1, Math.floor((wz - SHOP_FLOOR_BOUNDS.minZ) / cellD)));
+  const toTileX = (wx: number) => Math.max(0, Math.min(gs - 1, Math.floor((wx - bounds.minX) / cellW)));
+  const toTileZ = (wz: number) => Math.max(0, Math.min(gs - 1, Math.floor((wz - bounds.minZ) / cellD)));
   return {
     minTx: toTileX(cx - Math.max(0.15, aabb.halfX - pad)),
     maxTx: toTileX(cx + Math.max(0.15, aabb.halfX - pad)),
@@ -76,7 +102,7 @@ export function buildBlockedTilesSet(furniture: PlacedFurnitureRecord[], gridSiz
   const blocked = new Set<string>();
   for (const f of furniture) {
     const c = getFurnitureWorldCenter(f, gridSize);
-    const span = furnitureTileSpan(c.x, c.z, f.kind, f.rot, gridSize, f.id);
+    const span = furnitureTileSpan(c.x, c.z, f.kind, f.rot, gridSize, f.id, f.tier || 1);
     for (let tx = span.minTx; tx <= span.maxTx; tx++) {
       for (let tz = span.minTz; tz <= span.maxTz; tz++) {
         blocked.add(`${tx},${tz}`);
@@ -85,7 +111,8 @@ export function buildBlockedTilesSet(furniture: PlacedFurnitureRecord[], gridSiz
   }
   // Mark fixed MarketOS PC Desk tiles on left wall as non-walkable
   const gs = Math.max(4, gridSize);
-  const pcSpan = furnitureTileSpan(-5.95, -14.0, "storage_rack", 1, gs);
+  const bounds = getShopFloorBoundsForGrid(gs);
+  const pcSpan = furnitureTileSpan(bounds.minX + 0.9, -14.0, "storage_rack", 1, gs);
   for (let tx = pcSpan.minTx; tx <= pcSpan.maxTx; tx++) {
     for (let tz = pcSpan.minTz; tz <= pcSpan.maxTz; tz++) {
       blocked.add(`${tx},${tz}`);
@@ -125,7 +152,7 @@ export function getFurnitureInteractionAnchor(
 ): { gx: number; gz: number } {
   const gs = Math.max(4, gridSize);
   const c = getFurnitureWorldCenter(f, gs);
-  const aabb = getFurnitureRotatedAABB(f.kind, f.rot, f.id);
+  const aabb = getFurnitureRotatedAABB(f.kind, f.rot, f.id, f.tier || 1);
 
   // Try front, back, right, left standoffs strictly outside the rotated bounding box
   const candidates = [
@@ -147,12 +174,13 @@ export function getFurnitureInteractionAnchor(
     },
   ];
 
+  const bounds = getShopFloorBoundsForGrid(gs);
   for (const pt of candidates) {
     if (
-      pt.wx < SHOP_FLOOR_BOUNDS.minX + 0.25 ||
-      pt.wx > SHOP_FLOOR_BOUNDS.maxX - 0.25 ||
-      pt.wz < SHOP_FLOOR_BOUNDS.minZ + 0.25 ||
-      pt.wz > SHOP_FLOOR_BOUNDS.maxZ - 0.25
+      pt.wx < bounds.minX + 0.25 ||
+      pt.wx > bounds.maxX - 0.25 ||
+      pt.wz < bounds.minZ + 0.25 ||
+      pt.wz > bounds.maxZ - 0.25
     ) {
       continue;
     }
@@ -165,7 +193,7 @@ export function getFurnitureInteractionAnchor(
   }
 
   // Fallback: ring search around occupied span
-  const span = furnitureTileSpan(c.x, c.z, f.kind, f.rot, gs, f.id);
+  const span = furnitureTileSpan(c.x, c.z, f.kind, f.rot, gs, f.id, f.tier || 1);
   for (let tx = Math.max(0, span.minTx - 1); tx <= Math.min(gs - 1, span.maxTx + 1); tx++) {
     for (let tz = Math.max(0, span.minTz - 1); tz <= Math.min(gs - 1, span.maxTz + 1); tz++) {
       if (!blocked.has(`${tx},${tz}`)) {
@@ -215,6 +243,40 @@ export function getCheckoutQueueAnchors(
 }
 
 /**
+ * Computes the customer/player interaction anchor (`frontTile`) strictly in front
+ * of a furniture entity's current 4-direction rotation (`0, 1, 2, 3`).
+ */
+export function getFurnitureFrontTile(
+  f: Pick<PlacedFurnitureRecord, "id" | "kind" | "gx" | "gz" | "rot" | "tier">,
+  gridSize: number,
+  blocked?: Set<string>,
+): { gx: number; gz: number; frontDirX: number; frontDirZ: number } {
+  const r = normalizeRotationIndex(f.rot);
+  const frontDirX = r === 1 ? 1 : r === 3 ? -1 : 0;
+  const frontDirZ = r === 0 ? 1 : r === 2 ? -1 : 0;
+  const gs = Math.max(4, gridSize);
+  const c = getFurnitureWorldCenter(f, gs);
+  const aabb = getFurnitureRotatedAABB(f.kind, r, f.id, f.tier || 1);
+  const fwdDist = (r % 2 === 1 ? aabb.w : aabb.d) * 0.5 + 0.72;
+  const bounds = getShopFloorBoundsForGrid(gs);
+  const frontWx = Math.max(bounds.minX + 0.25, Math.min(bounds.maxX - 0.25, c.x + frontDirX * fwdDist));
+  const frontWz = Math.max(bounds.minZ + 0.25, Math.min(bounds.maxZ - 0.25, c.z + frontDirZ * fwdDist));
+  const tile = worldToShopGrid(frontWx, frontWz, gs);
+  const tx = Math.max(0, Math.min(gs - 1, Math.round(tile.gx)));
+  const tz = Math.max(0, Math.min(gs - 1, Math.round(tile.gz)));
+
+  if (!blocked || !blocked.has(`${tx},${tz}`)) {
+    return { gx: tx, gz: tz, frontDirX, frontDirZ };
+  }
+  const fallback = getFurnitureInteractionAnchor(
+    { ...f, productA: "", countA: 0, productB: "", countB: 0 },
+    gs,
+    blocked,
+  );
+  return { gx: fallback.gx, gz: fallback.gz, frontDirX, frontDirZ };
+}
+
+/**
  * Server-side & client-side placement validator:
  * checks exact wall bounds, doorway/PC desk exclusions, rotated OBB furniture overlap,
  * AND runs A* reachability from the shop entrance so players cannot seal aisles.
@@ -227,18 +289,19 @@ export function validateFurniturePlacement(
   excludeId?: string,
   kind: FurnitureKind | string = "shelf_mint",
   rot = 0,
+  tier = 1,
 ): { valid: boolean; reasonAr?: string; conflictId?: string } {
-  const footprintCheck = checkRotatedFootprintPlacement(furniture, gridSize, gx, gz, excludeId, kind, rot);
+  const footprintCheck = checkRotatedFootprintPlacement(furniture, gridSize, gx, gz, excludeId, kind, rot, tier);
   if (!footprintCheck.valid) {
     return footprintCheck;
   }
 
-  // Simulate layout with candidate object placed at (gx, gz, rot)
+  // Simulate layout with candidate object placed at (gx, gz, rot, tier)
   const testList: PlacedFurnitureRecord[] = [];
   let replaced = false;
   for (const f of furniture) {
     if (excludeId && f.id === excludeId) {
-      testList.push({ ...f, gx, gz, rot });
+      testList.push({ ...f, gx, gz, rot, tier });
       replaced = true;
     } else {
       testList.push(f);
@@ -251,6 +314,7 @@ export function validateFurniturePlacement(
       gx,
       gz,
       rot,
+      tier,
       productA: "",
       countA: 0,
       productB: "",
@@ -277,7 +341,7 @@ export function validateFurniturePlacement(
       f.id === excludeId && !(f.id === "furn_counter_1" && Math.abs(f.gx - 2) < 0.01 && Math.abs(f.gz - 7) < 0.01)
         ? shopGridToWorld(f.gx, f.gz, gridSize)
         : getFurnitureWorldCenter(f, gridSize);
-    const span = furnitureTileSpan(c.x, c.z, f.kind, f.rot, gridSize, f.id);
+    const span = furnitureTileSpan(c.x, c.z, f.kind, f.rot, gridSize, f.id, f.tier || 1);
     let reachable = false;
     for (let tx = span.minTx; tx <= span.maxTx && !reachable; tx++) {
       for (let tz = span.minTz; tz <= span.maxTz && !reachable; tz++) {

@@ -3,6 +3,7 @@ import {
   applyCouponTotal,
   calcCashierTip,
   calcComboMultiplier,
+  calcStarTipBonusMultiplier,
   clamp,
   validateExactChange,
   validatePosCardAmount,
@@ -33,6 +34,7 @@ export interface CashierRoomContext {
   customersServed: number;
   mistakeCount: number;
   xp: number;
+  starRating?: number;
   reputation: number;
   hype: number;
   cleanliness: number;
@@ -112,7 +114,8 @@ export function handleCompleteCheckout(
   const comboPeak = clamp(Math.round(Number(msg.comboPeak) || 1), 1, 20);
   const comboMult = calcComboMultiplier(comboPeak);
   const mood = (cust.mood || (cust.isVip ? "vip" : "normal")) as CustomerMood;
-  const tipBonus = calcCashierTip(dueTotal, patienceRatio, comboPeak, mood, true);
+  const baseTip = calcCashierTip(dueTotal, patienceRatio, comboPeak, mood, true);
+  const tipBonus = Math.round(baseTip * calcStarTipBonusMultiplier(ctx.starRating ?? 1));
   const totalEarned = Math.round((dueTotal + tipBonus) * 2) / 2;
   const cogsCost = ctx.getCartWholesaleCost(msg.customerId);
 

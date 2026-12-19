@@ -110,4 +110,77 @@ describe("ProjectService auth, 3-project limit & invite co-op routing", () => {
     });
     assert.equal(loggedIn.profile.userId, guest.profile.userId);
   });
+
+  it("keeps city owner on lot_A and locks competitive rivals to their chosen lot across disconnects", async () => {
+    const svc = new ProjectService();
+    const owner = await svc.loginGuest("المالك المركزي", "manager");
+    const rival = await svc.loginGuest("المنافس", "abdelaty");
+
+    const hostProj = svc.createProject({
+      userId: owner.profile.userId,
+      shopName: "سوبر ماركت المركز",
+      role: "manager",
+    });
+    const rivalProj = svc.createProject({
+      userId: rival.profile.userId,
+      shopName: "سوبر ماركت المنافس",
+      role: "manager",
+    });
+
+    // Host stays on lot_A; rival chooses lot_C
+    const hostLot = svc.bindProjectToCityLot({
+      cityRoomKey: hostProj.inviteCode,
+      lotId: "lot_A",
+      projectId: hostProj.id,
+      groupId: hostProj.groupId,
+      ownerId: owner.profile.userId,
+      ownerName: owner.profile.displayName,
+      shopName: hostProj.shopName,
+    });
+    assert.equal(hostLot, "lot_A");
+
+    const rivalLot1 = svc.bindProjectToCityLot({
+      cityRoomKey: hostProj.inviteCode,
+      lotId: "lot_C",
+      projectId: rivalProj.id,
+      groupId: rivalProj.groupId,
+      ownerId: rival.profile.userId,
+      ownerName: rival.profile.displayName,
+      shopName: rivalProj.shopName,
+    });
+    assert.equal(rivalLot1, "lot_C");
+
+    // Rejoining with another preferred lot (lot_B) still keeps the rival permanently locked on lot_C
+    const rivalLotReconnect = svc.bindProjectToCityLot({
+      cityRoomKey: hostProj.inviteCode,
+      lotId: "lot_B",
+      projectId: rivalProj.id,
+      groupId: rivalProj.groupId,
+      ownerId: rival.profile.userId,
+      ownerName: rival.profile.displayName,
+      shopName: rivalProj.shopName,
+    });
+    assert.equal(rivalLotReconnect, "lot_C");
+
+    // Resolving city host returns lot_A owner even if rival connects first
+    const resolvedHost = svc.resolveCityHostProject(hostProj.inviteCode, rivalProj.id, rivalProj.groupId);
+    assert.equal(resolvedHost.projectId, hostProj.id);
+
+    // Directory snapshot includes host (lot_A) + rival (lot_C) and lists lot_B & lot_D as free
+    const dir = svc.getCityRoomDirectorySnapshot(hostProj.inviteCode);
+    assert.ok(dir);
+    assert.equal(dir.stores.find((s) => s.lotId === "lot_A")?.projectId, hostProj.id);
+    assert.equal(dir.stores.find((s) => s.lotId === "lot_C")?.projectId, rivalProj.id);
+    assert.deepEqual(dir.availableLots, ["lot_B", "lot_D"]);
+
+    // Rival's saved project summary remembers cityRoomKey & lotId
+    const rivalList = svc.getProjectsForUser(rival.profile.userId);
+    const savedRival = rivalList.find((p) => p.id === rivalProj.id);
+    assert.equal(savedRival?.cityRoomKey, hostProj.inviteCode);
+    assert.equal(savedRival?.lotId, "lot_C");
+    assert.equal(savedRival?.joinMode, "competitive");
+
+    svc.deleteProject(rivalProj.id, rival.profile.userId);
+    svc.deleteProject(hostProj.id, owner.profile.userId);
+  });
 });

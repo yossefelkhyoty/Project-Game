@@ -1,9 +1,16 @@
 import type { BusinessType, RoleId } from "./types";
+import type { MultiplayerJoinMode, SupermarketLotId } from "./cityAndStores";
 
 export const MAX_PROJECTS_PER_USER = 3;
 export const MAX_PLAYERS_PER_PROJECT = 4;
 
 export type CharacterSkinId =
+  | "mr_hazem"
+  | "abdelaty"
+  | "eyad_elmogy"
+  | "ahmed_magdy"
+  | "marwan_serry"
+  | "abdo_elbalf"
   | "manager"
   | "marketing"
   | "ops"
@@ -22,6 +29,54 @@ export interface CharacterSkinDef {
 }
 
 export const CHARACTER_SKINS: CharacterSkinDef[] = [
+  {
+    id: "mr_hazem",
+    nameAr: "أستاذ حازم (3D)",
+    roleHintAr: "مجسم 3D منحوت بالنظارة والحمّالات",
+    badgeEmoji: "🧥",
+    accentHex: "#1F4B4F",
+    unlockedByDefault: true,
+  },
+  {
+    id: "abdelaty",
+    nameAr: "عبدالعاطي",
+    roleHintAr: "كاب أزرق مقلوب وفلوس كاش (3D)",
+    badgeEmoji: "💵",
+    accentHex: "#48607E",
+    unlockedByDefault: true,
+  },
+  {
+    id: "eyad_elmogy",
+    nameAr: "إياد الموجي",
+    roleHintAr: "قميص مرجاني مفتوح وبنطلون نعناعي (3D)",
+    badgeEmoji: "🎬",
+    accentHex: "#F07A5B",
+    unlockedByDefault: true,
+  },
+  {
+    id: "ahmed_magdy",
+    nameAr: "أحمد مجدي",
+    roleHintAr: "جاكيت بومبر مرجاني ونظارة (3D)",
+    badgeEmoji: "🧥",
+    accentHex: "#1F4B4F",
+    unlockedByDefault: true,
+  },
+  {
+    id: "marwan_serry",
+    nameAr: "مروان سيري",
+    roleHintAr: "مئزر مرجاني وتيشيرت نعناعي وساندوتش (3D)",
+    badgeEmoji: "🥪",
+    accentHex: "#7FBFB0",
+    unlockedByDefault: true,
+  },
+  {
+    id: "abdo_elbalf",
+    nameAr: "عبدو البلف",
+    roleHintAr: "آيس كاب فحمي وعصايا وميكروفون (3D)",
+    badgeEmoji: "🔧",
+    accentHex: "#1F4B4F",
+    unlockedByDefault: true,
+  },
   {
     id: "manager",
     nameAr: "أستاذ حازم",
@@ -86,12 +141,49 @@ export const CHARACTER_SKIN_MAP: Record<string, CharacterSkinDef> = Object.fromE
 
 export interface PlayerProfile {
   userId: string;
+  friendCode?: string;
   displayName: string;
   selectedSkin: CharacterSkinId;
   unlockedSkins: CharacterSkinId[];
   isGuest: boolean;
   email?: string;
   createdAt: string;
+}
+
+export type FriendRelationStatus = "accepted" | "pending_in" | "pending_out";
+
+export interface FriendSummary {
+  userId: string;
+  friendCode: string;
+  displayName: string;
+  selectedSkin: CharacterSkinId;
+  status: FriendRelationStatus;
+  isOnline: boolean;
+  activeShopName?: string;
+  activeInviteCode?: string;
+  cityRoomKey?: string;
+}
+
+export type GlobalLeaderboardSort = "cash" | "rating" | "level";
+
+export interface GlobalProjectLeaderboardEntry {
+  rank: number;
+  projectId: string;
+  groupId: string;
+  ownerId: string;
+  ownerName: string;
+  shopName: string;
+  inviteCode: string;
+  cityRoomKey?: string;
+  lotId?: SupermarketLotId;
+  joinMode?: MultiplayerJoinMode;
+  shopLevel: number;
+  shopXp: number;
+  groupCash: number;
+  starRating: number;
+  teamSize: number;
+  lastPlayedAt: string;
+  isMine?: boolean;
 }
 
 export interface ProjectMemberSummary {
@@ -109,6 +201,9 @@ export interface ProjectSummary {
   shopName: string;
   businessType: Exclude<BusinessType, "empty">;
   inviteCode: string;
+  cityRoomKey?: string;
+  lotId?: SupermarketLotId;
+  joinMode?: MultiplayerJoinMode;
   shopLevel: number;
   shopXp: number;
   groupCash: number;
@@ -145,6 +240,14 @@ const INVITE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 export function generateProjectInviteCode(): string {
   let code = "";
   for (let i = 0; i < 6; i++) {
+    code += INVITE_ALPHABET[Math.floor(Math.random() * INVITE_ALPHABET.length)];
+  }
+  return code;
+}
+
+export function generateFriendCode(): string {
+  let code = "FR";
+  for (let i = 0; i < 4; i++) {
     code += INVITE_ALPHABET[Math.floor(Math.random() * INVITE_ALPHABET.length)];
   }
   return code;

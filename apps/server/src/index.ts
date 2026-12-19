@@ -5,7 +5,7 @@ import express from "express";
 import cors from "cors";
 import { createServer } from "node:http";
 import { StreetRoom } from "./rooms/StreetRoom";
-import { ShopRoom } from "./rooms/ShopRoom";
+import { ShopRoom, lookupCityRoomByCode } from "./rooms/ShopRoom";
 import { gameStore } from "./store";
 import { projectService } from "./services/ProjectService";
 
@@ -166,13 +166,91 @@ app.delete("/api/projects/:projectId", (req, res) => {
   }
 });
 
+// ============================================================
+// Friends & Global Real Projects Leaderboard
+// ============================================================
+
+app.get("/api/friends", (req, res) => {
+  const userId = String(req.query.userId || "");
+  if (!userId) {
+    res.json({ myFriendCode: "", friends: [] });
+    return;
+  }
+  projectService.recordPresence(userId, { online: true });
+  res.json(projectService.getFriendsOverview(userId));
+});
+
+app.post("/api/friends/request", (req, res) => {
+  try {
+    const out = projectService.sendFriendRequest(
+      String(req.body?.userId || ""),
+      String(req.body?.query || ""),
+    );
+    res.json(out);
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+app.post("/api/friends/respond", (req, res) => {
+  try {
+    projectService.respondFriendRequest(
+      String(req.body?.userId || ""),
+      String(req.body?.friendId || ""),
+      (req.body?.action as "accept" | "reject" | "remove") || "accept",
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+app.post("/api/presence", (req, res) => {
+  const userId = String(req.body?.userId || "");
+  if (userId) {
+    projectService.recordPresence(userId, {
+      online: req.body?.online !== false,
+      shopName: req.body?.shopName ? String(req.body.shopName) : undefined,
+      inviteCode: req.body?.inviteCode ? String(req.body.inviteCode) : undefined,
+      cityRoomKey: req.body?.cityRoomKey ? String(req.body.cityRoomKey) : undefined,
+    });
+  }
+  res.json({ ok: true });
+});
+
+app.get("/api/leaderboard/projects", async (req, res) => {
+  try {
+    const rawSort = String(req.query.sort || "cash");
+    const sort = rawSort === "rating" || rawSort === "level" ? rawSort : "cash";
+    const userId = req.query.userId ? String(req.query.userId) : undefined;
+    const entries = await projectService.getGlobalProjectsLeaderboard(sort, userId);
+    res.json({ entries });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message, entries: [] });
+  }
+});
+
+app.get("/api/city-rooms/:code", (req, res) => {
+  const dir = lookupCityRoomByCode(String(req.params.code || ""));
+  if (!dir) {
+    const persisted = projectService.getCityRoomDirectorySnapshot(String(req.params.code || ""));
+    if (!persisted) {
+      res.status(404).json({ error: "لم يتم العثور على مدينة أو كود دعوة نشط بهذا الرمز" });
+      return;
+    }
+    res.json(persisted);
+    return;
+  }
+  res.json(dir);
+});
+
 const httpServer = createServer(app);
 const gameServer = new Server({
   transport: new WebSocketTransport({ server: httpServer }),
 });
 
 gameServer.define("street", StreetRoom);
-gameServer.define("shop", ShopRoom).filterBy(["projectId"]);
+gameServer.define("shop", ShopRoom).filterBy(["cityRoomKey"]);
 
 let listenRetries = 0;
 async function startListening() {

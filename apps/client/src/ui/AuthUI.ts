@@ -10,7 +10,7 @@ export function ensureAuthStyles() {
   style.id = "mashro3-auth-clay-styles";
   style.textContent = `
     .auth-canvas {
-      position: fixed; inset: 0; z-index: 88;
+      position: fixed; inset: 0; z-index: 5000;
       background: radial-gradient(circle at 50% 25%, rgba(242,228,203,0.92), rgba(226,202,167,0.94));
       backdrop-filter: blur(8px);
       display: flex; align-items: center; justify-content: center;
@@ -32,7 +32,7 @@ export function ensureAuthStyles() {
       border-radius: 18px; padding: 14px; display: flex; flex-direction: column; gap: 9px;
     }
     .skin-grid {
-      display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px;
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(76px, 1fr)); gap: 6px;
     }
     @media (max-width: 720px) { .skin-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
     .skin-card {
@@ -147,7 +147,7 @@ export function renderProfileSetupModal(opts: {
 }): string {
   ensureAuthStyles();
   return `
-    <div class="auth-canvas" id="profile-modal-backdrop" style="z-index:95;">
+    <div class="auth-canvas" id="profile-modal-backdrop" style="z-index:5000;">
       <div class="auth-card" style="width:min(660px, 95vw);">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
           <h3 style="margin:0; font-size:18px; font-weight:900;">🎨 تعديل البروفايل والسكين</h3>

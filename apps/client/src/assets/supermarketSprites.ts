@@ -35,6 +35,31 @@ export type SupermarketSpriteKey =
   | "storage_rack"
   | "shopping_cart"
   | "shopping_baskets"
+  | "checkout_bagging_rack"
+  | "checkout_divider"
+  | "checkout_candy_rack"
+  | "checkout_receipt_printer"
+  | "checkout_floor_mat"
+  | "hand_trolley"
+  | "step_ladder"
+  | "mop_bucket"
+  | "fire_extinguisher"
+  | "stock_stool_scanner"
+  | "chalkboard_easel"
+  | "fawry_kiosk"
+  | "outdoor_table_set"
+  | "sanitizer_stand"
+  | "chip_magazine_rack"
+  | "convex_mirror"
+  | "pvc_curtain"
+  | "water_pallet"
+  | "wall_clock"
+  | "mini_counter_fridge"
+  | "street_lamppost"
+  | "utility_box"
+  | "street_cats"
+  | "delivery_tricycle"
+  | "street_bollards"
   | "item_tea"
   | "item_lipton"
   | "item_ghee"
@@ -149,6 +174,12 @@ export type SupermarketSpriteKey =
   | "emote_sleep";
 
 export const ROLE_TO_CHAR_KEY: Record<string, SupermarketSpriteKey> = {
+  mr_hazem: "char_manager",
+  abdelaty: "char_boss",
+  eyad_elmogy: "char_hero",
+  ahmed_magdy: "char_director",
+  marwan_serry: "char_cake",
+  abdo_elbalf: "char_drink",
   manager: "char_manager",
   marketing: "char_hero",
   ops: "char_gamer",
@@ -253,12 +284,43 @@ export const DECOR_TO_SPRITE_KEY: Record<string, SupermarketSpriteKey> = {
   neon_open_sign: "neon_icon",
   pendant_lamps: "pendant_lamps",
   wall_poster: "wall_posters",
+  wall_clock: "wall_clock",
+  fawry_kiosk: "fawry_kiosk",
+  chalkboard_easel: "chalkboard_easel",
+  convex_mirror: "convex_mirror",
+  pvc_curtain: "pvc_curtain",
   fairy_lights: "bunting_flags",
   banner_arch: "bunting_flags",
 };
 
+export const REALISM_ATLAS = {
+  image: "/assets/supermarket_realism_atlas.png",
+  data: "/assets/supermarket_realism_atlas.json",
+  pivot: { x: 0.5, y: 0.85 },
+} as const;
+
 export function spriteUrl(key: SupermarketSpriteKey): string {
   return `/assets/supermarket/${key}.png`;
+}
+
+export const ROTATION_3D_ATLAS = {
+  image: "/assets/supermarket_3d_rotations.png",
+  data: "/assets/supermarket_3d_rotations.json",
+  pivot: { x: 0.5, y: 0.85 },
+} as const;
+
+export function normalizeRotationIndex(rot: number): 0 | 1 | 2 | 3 {
+  const rounded = Math.round(Number(rot) || 0);
+  return (((rounded % 4) + 4) % 4) as 0 | 1 | 2 | 3;
+}
+
+export function directionalSpriteKey(kindOrAsset: string, rot: number): string {
+  const dir = normalizeRotationIndex(rot);
+  return `${kindOrAsset}_dir${dir}`;
+}
+
+export function directionalSpriteUrl(kindOrAsset: string, rot: number): string {
+  return `/assets/supermarket/rotations/${directionalSpriteKey(kindOrAsset, rot)}.png`;
 }
 
 export function productSpriteUrl(productId: string): string {

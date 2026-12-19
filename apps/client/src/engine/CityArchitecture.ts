@@ -780,24 +780,103 @@ export function buildStylizedTree(kind: "palm" | "round", scale = 1): THREE.Grou
 
 export function buildStreetLamp(): THREE.Group {
   const grp = new THREE.Group();
-  const dark = solidMat(0x283234, 0.45, 0.4);
+  const dark = solidMat(0x28565b, 0.45, 0.35);
+  const gold = solidMat(0xe8b04b, 0.35, 0.5);
   const bulb = new THREE.MeshStandardMaterial({
     color: 0xfff3c9,
     emissive: 0xffca6b,
-    emissiveIntensity: 1.1,
+    emissiveIntensity: 1.15,
     roughness: 0.2,
   });
 
-  const base = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.24, 0.45, 10), dark);
-  base.position.y = 0.22;
-  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.09, 3.2, 8), dark);
-  pole.position.y = 1.9;
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.25, 0.52, 10), dark);
+  base.position.y = 0.26;
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.095, 3.2, 8), dark);
+  pole.position.y = 1.92;
   pole.castShadow = true;
-  const lantern = new THREE.Mesh(new THREE.SphereGeometry(0.24, 10, 10), bulb);
-  lantern.position.y = 3.65;
-  const cap = new THREE.Mesh(new THREE.ConeGeometry(0.3, 0.24, 10), dark);
-  cap.position.y = 3.92;
-  grp.add(base, pole, lantern, cap);
+  const crossArm = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.07, 0.07), dark);
+  crossArm.position.y = 3.12;
+  const lantern = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.17, 0.38, 6), bulb);
+  lantern.position.y = 3.68;
+  const cap = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.26, 6), dark);
+  cap.position.y = 3.98;
+  const finial = new THREE.Mesh(new THREE.SphereGeometry(0.06, 8, 8), gold);
+  finial.position.y = 4.14;
+  grp.add(base, pole, crossArm, lantern, cap, finial);
+  return grp;
+}
+
+export function buildUtilityBox(): THREE.Group {
+  const grp = new THREE.Group();
+  const baseMat = solidMat(0x8e8372, 0.78);
+  const bodyMat = solidMat(0xe3cbb0, 0.65);
+  const doorMat = solidMat(0x6eb6aa, 0.55);
+  const rustMat = solidMat(0xd47154, 0.62);
+  const plinth = new THREE.Mesh(new THREE.BoxGeometry(1.06, 0.16, 0.76), baseMat);
+  plinth.position.y = 0.08;
+  const box = new THREE.Mesh(new THREE.BoxGeometry(0.96, 1.24, 0.66), bodyMat);
+  box.position.y = 0.76;
+  box.castShadow = true;
+  const door = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.96, 0.05), doorMat);
+  door.position.set(0, 0.76, 0.33);
+  const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.28, 0.06), rustMat);
+  stripe.position.set(-0.18, 0.56, 0.34);
+  const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.92, 8), solidMat(0x6e7377, 0.45));
+  pipe.position.set(-0.5, 0.48, 0.18);
+  grp.add(plinth, box, door, stripe, pipe);
+  return grp;
+}
+
+export function buildStoneBollards(): THREE.Group {
+  const grp = new THREE.Group();
+  const stoneMat = solidMat(0xc8bfb2, 0.8);
+  const chainMat = solidMat(0x4c5358, 0.45, 0.55);
+  for (const bx of [-0.62, 0.62]) {
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.24, 0.14, 12), stoneMat);
+    base.position.set(bx, 0.07, 0);
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.15, 0.68, 12), stoneMat);
+    post.position.set(bx, 0.48, 0);
+    post.castShadow = true;
+    const cap = new THREE.Mesh(new THREE.SphereGeometry(0.12, 10, 10), stoneMat);
+    cap.position.set(bx, 0.84, 0);
+    grp.add(base, post, cap);
+  }
+  const chain = new THREE.Mesh(new THREE.TorusGeometry(0.54, 0.024, 6, 16, Math.PI), chainMat);
+  chain.rotation.z = Math.PI;
+  chain.position.set(0, 0.76, 0);
+  grp.add(chain);
+  return grp;
+}
+
+export function buildCuteStreetCats(): THREE.Group {
+  const grp = new THREE.Group();
+  const makeCat = (x: number, z: number, primaryHex: number, bellyHex: number, rotY: number) => {
+    const cat = new THREE.Group();
+    cat.position.set(x, 0, z);
+    cat.rotation.y = rotY;
+    const main = solidMat(primaryHex, 0.62);
+    const belly = solidMat(bellyHex, 0.68);
+    const body = new THREE.Mesh(new THREE.SphereGeometry(0.15, 10, 10), main);
+    body.scale.set(0.9, 1.15, 0.95);
+    body.position.y = 0.17;
+    body.castShadow = true;
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.12, 10, 10), main);
+    head.position.set(0, 0.36, 0.04);
+    const bib = new THREE.Mesh(new THREE.SphereGeometry(0.09, 8, 8), belly);
+    bib.position.set(0, 0.19, 0.09);
+    for (const ex of [-0.07, 0.07]) {
+      const ear = new THREE.Mesh(new THREE.ConeGeometry(0.042, 0.09, 4), main);
+      ear.position.set(ex, 0.46, 0.04);
+      cat.add(ear);
+    }
+    const tail = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.02, 0.22, 6), main);
+    tail.rotation.x = -0.8;
+    tail.position.set(0.04, 0.12, -0.16);
+    cat.add(body, head, bib, tail);
+    return cat;
+  };
+  grp.add(makeCat(-0.18, 0, 0xe89c4d, 0xfaf2e4, 0.28));
+  grp.add(makeCat(0.18, 0.04, 0x2f3338, 0xfaf7f2, -0.35));
   return grp;
 }
 
@@ -858,7 +937,7 @@ function makeWheel(radius: number, width: number): THREE.Group {
   return wg;
 }
 
-export function buildStyledVehicle(kind: VehicleKind): VehicleBuildResult {
+export function buildStyledVehicle(kind: VehicleKind, withRider = false): VehicleBuildResult {
   const root = new THREE.Group();
   const body = new THREE.Group();
   root.add(body);
@@ -931,6 +1010,43 @@ export function buildStyledVehicle(kind: VehicleKind): VehicleBuildResult {
     parcel.castShadow = true;
 
     body.add(frame, frontShield, seat, handleBar, hLight, tail, parcel);
+    if (withRider) {
+      const rider = new THREE.Group();
+      const jeans = solidMat(0x284e58, 0.72);
+      const jacket = solidMat(0xf07a5b, 0.52);
+      const skin = solidMat(0xe5b899, 0.6);
+      const helmetMat = solidMat(0x1f4b4f, 0.28, 0.15);
+      const visorMat = solidMat(0x1b262c, 0.15, 0.35);
+
+      const pelvis = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.16, 0.24), jeans);
+      pelvis.position.set(0, 0.74, -0.1);
+      for (const sx of [-0.14, 0.14]) {
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.42, 0.12), jeans);
+        leg.position.set(sx, 0.56, 0.06);
+        leg.rotation.x = -0.38;
+        rider.add(leg);
+      }
+      const torso = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.42, 0.22), jacket);
+      torso.position.set(0, 0.99, -0.05);
+      torso.rotation.x = 0.22;
+      torso.castShadow = true;
+
+      for (const sx of [-0.19, 0.19]) {
+        const arm = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.1, 0.42), jacket);
+        arm.position.set(sx, 1.0, 0.18);
+        arm.rotation.x = 0.26;
+        rider.add(arm);
+      }
+      const head = new THREE.Mesh(new THREE.SphereGeometry(0.14, 12, 12), skin);
+      head.position.set(0, 1.28, 0.02);
+      const helmet = new THREE.Mesh(new THREE.SphereGeometry(0.165, 12, 12), helmetMat);
+      helmet.position.set(0, 1.31, 0.01);
+      const visor = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.08, 0.08), visorMat);
+      visor.position.set(0, 1.29, 0.14);
+
+      rider.add(pelvis, torso, head, helmet, visor);
+      body.add(rider);
+    }
     for (const wz of [-0.46, 0.46]) {
       const w = makeWheel(wheelRadius, 0.14);
       w.position.set(0, wheelRadius, wz);

@@ -1,21 +1,52 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  HAND_TROLLEY_CAPACITY,
+  SHOP_EXPANSIONS,
   SHOP_FLOOR_BOUNDS,
+  calcAmbienceScore,
+  calcRealismDecorBonuses,
   calcWholesaleBoxCost,
   createStarterFurniture,
   evaluatePriceSentiment,
   findGridPath,
+  getShopFloorBoundsForGrid,
   isValidGridPlacement,
   pickCashTendered,
   snapShopWorldPosition,
   validateCardAmount,
   validateCashChange,
-  calcAmbienceScore,
 } from "./supermarket";
+import { getFurnitureTierSpec, getNextFurnitureTierSpec } from "./FurnitureUpgradeSystem";
+import { buildExteriorStaticColliders, getVehicleWorldAABB, resolveSlidingCircleVsBoxes } from "./exteriorCollision";
 import { pickNonRepetitiveTasks, requiredXP } from "./progression";
+import {
+  calcShiftElectricityRates,
+  calcStarTrafficMultiplier,
+  calcStoreStarRating,
+  compactSingleFileQueue,
+} from "./ratingAndPower";
+import {
+  CITY_ISLAND_BOUNDS,
+  CITY_LANDMARKS,
+  CITY_SUPERMARKET_LOTS,
+  buildExpandedCityColliders,
+  pickBestStoreForPedestrian,
+  rankCityStoresLeaderboard,
+  resolveLotDef,
+  storeLocalToWorld,
+} from "./cityAndStores";
+import { computeStoreBuildingFootprint } from "./StoreLotLayout";
 import { calcBagCount, calcCashierTip, calcComboMultiplier, validateExactChange, validatePosCardAmount } from "./cashier";
-import { buildBlockedTilesSet, getFurnitureInteractionAnchor, getWalkableGrid, validateFurniturePlacement } from "./gridValidation";
+import {
+  buildBlockedTilesSet,
+  getDirectionalSpriteKey,
+  getFurnitureFrontTile,
+  getFurnitureInteractionAnchor,
+  getRotatedFootprint,
+  getWalkableGrid,
+  validateFurniturePlacement,
+} from "./gridValidation";
 
 describe("supermarket simulator shared formulas", () => {
   it("computes wholesale box cost safely and clamps invalid box counts", () => {
@@ -141,5 +172,257 @@ describe("supermarket simulator shared formulas", () => {
     const blocked = buildBlockedTilesSet(starter, 10);
     const anchor = getFurnitureInteractionAnchor(starter[1], 10, blocked);
     assert.equal(blocked.has(`${anchor.gx},${anchor.gz}`), false);
+  });
+
+  it("expands 4-tier single-story shop bounds dynamically and resolves exterior sliding collisions", () => {
+    assert.equal(SHOP_EXPANSIONS.length, 4);
+    const b10 = getShopFloorBoundsForGrid(10);
+    const b14 = getShopFloorBoundsForGrid(14);
+    const b24 = getShopFloorBoundsForGrid(24);
+    assert.deepEqual(b10, SHOP_FLOOR_BOUNDS);
+    assert.ok(b14.maxX > b10.maxX && b24.maxX > b14.maxX);
+    assert.ok(b14.minZ < b10.minZ && b24.minZ < b14.minZ);
+    assert.equal(b24.maxZ, SHOP_FLOOR_BOUNDS.maxZ); // front doorway stays flush on North Ave
+
+    const colliders = buildExteriorStaticColliders([{ x: 24.5, z: -8.5 }], 14, true);
+    assert.ok(colliders.some((c) => c.tag === "fountain"));
+    assert.ok(colliders.some((c) => c.tag?.startsWith("parked_")));
+    assert.ok(colliders.some((c) => c.tag === "produce_crates"));
+    assert.ok(colliders.some((c) => c.tag === "street_tree"));
+
+    // Walking into the dumpster must smoothly push player outside instead of overlapping
+    const dumpster = colliders.find((c) => c.tag === "dumpster")!;
+    const resolved = resolveSlidingCircleVsBoxes(-5.7, (dumpster.minZ + dumpster.maxZ) * 0.5, 0.35, [dumpster]);
+    const inside =
+      resolved.x > dumpster.minX &&
+      resolved.x < dumpster.maxX &&
+      resolved.z > dumpster.minZ &&
+      resolved.z < dumpster.maxZ;
+    assert.equal(inside, false);
+
+    // Moving & parked vans/cars orient multi-tile footprint cleanly along yaw
+    const vanEast = getVehicleWorldAABB(0, 2.35, Math.PI / 2, "van_mint", "moving_van_mint");
+    const vanWidthX = vanEast.maxX - vanEast.minX;
+    const vanDepthZ = vanEast.maxZ - vanEast.minZ;
+    assert.ok(vanWidthX > 3.0 && vanDepthZ > 1.5);
+    const carSlide = resolveSlidingCircleVsBoxes(0.3, 2.5, 0.35, [vanEast]);
+    assert.equal(
+      carSlide.x > vanEast.minX && carSlide.x < vanEast.maxX && carSlide.z > vanEast.minZ && carSlide.z < vanEast.maxZ,
+      false,
+    );
+  });
+
+  it("maps 4-direction isometric sprite keys, swaps odd footprints, and updates front interaction tiles", () => {
+    assert.equal(getDirectionalSpriteKey("counter_coral", 0), "counter_coral_dir0");
+    assert.equal(getDirectionalSpriteKey("counter_coral", 3), "counter_coral_dir3");
+    assert.equal(getDirectionalSpriteKey("counter_coral", -1), "counter_coral_dir3");
+
+    const f0 = getRotatedFootprint("counter_coral", 0);
+    const f1 = getRotatedFootprint("counter_coral", 1);
+    assert.deepEqual(f0, { w: 3, d: 1 });
+    assert.deepEqual(f1, { w: 1, d: 3 });
+
+    const shelf = { id: "test_shelf", kind: "shelf_mint" as const, gx: 5, gz: 5, rot: 0 };
+    const front0 = getFurnitureFrontTile({ ...shelf, rot: 0 }, 10);
+    const front1 = getFurnitureFrontTile({ ...shelf, rot: 1 }, 10);
+    const front2 = getFurnitureFrontTile({ ...shelf, rot: 2 }, 10);
+    const front3 = getFurnitureFrontTile({ ...shelf, rot: 3 }, 10);
+    assert.deepEqual([front0.frontDirX, front0.frontDirZ], [0, 1]);
+    assert.deepEqual([front1.frontDirX, front1.frontDirZ], [1, 0]);
+    assert.deepEqual([front2.frontDirX, front2.frontDirZ], [0, -1]);
+    assert.deepEqual([front3.frontDirX, front3.frontDirZ], [-1, 0]);
+    assert.ok(front0.gz > shelf.gz);
+    assert.ok(front1.gx > shelf.gx);
+    assert.ok(front2.gz < shelf.gz);
+    assert.ok(front3.gx < shelf.gx);
+  });
+
+  it("computes MarketOS realism bonuses, trolley capacity, and exterior utility/cat colliders", () => {
+    assert.equal(HAND_TROLLEY_CAPACITY, 3);
+    const bonuses = calcRealismDecorBonuses(["fawry_kiosk", "chalkboard_easel", "convex_mirror", "pvc_curtain"]);
+    assert.equal(bonuses.hypeBonus, 11);
+    assert.equal(bonuses.securityBonus, 0.5);
+    assert.equal(bonuses.cleanlinessBonus, 8);
+    assert.equal(bonuses.passiveIncomePerCheckout, 15);
+
+    const ext = buildExteriorStaticColliders([], 10, false);
+    assert.ok(ext.some((b) => b.tag === "utility_box"));
+    assert.ok(ext.some((b) => b.tag === "street_bollards"));
+    assert.ok(ext.some((b) => b.tag === "street_cats"));
+  });
+
+  it("compacts single-file checkout queues without gaps and preserves FIFO order", () => {
+    const slots = compactSingleFileQueue([
+      { customerId: "c3", counterId: "ctr1", joinedOrder: 30 },
+      { customerId: "c1", counterId: "ctr1", joinedOrder: 10 },
+      { customerId: "c2", counterId: "ctr1", joinedOrder: 20 },
+      { customerId: "c4", counterId: "ctr2", joinedOrder: 15 },
+    ]);
+    assert.equal(slots.get("c1")?.slotIndex, 0);
+    assert.equal(slots.get("c2")?.slotIndex, 1);
+    assert.equal(slots.get("c3")?.slotIndex, 2);
+    assert.equal(slots.get("c4")?.slotIndex, 0);
+  });
+
+  it("computes 5-star store rating from weighted factors and scales traffic boost", () => {
+    const high = calcStoreStarRating({
+      decorCount: 6,
+      uniqueDecorKinds: 5,
+      floorThemeId: "mint_ceramic",
+      wallThemeId: "soft_sage",
+      gridTier: 2,
+      walkableTilesCount: 160,
+      totalTilesCount: 256,
+      crampedTilesCount: 0,
+      hasLightsOn: true,
+      cleanliness: 95,
+      floorEmptyBoxes: 0,
+      activeSpills: 0,
+      stockedProductIds: ["milk", "chips", "cola", "bread", "tea", "cheese", "coffee", "juice"],
+      stockedCategoriesCount: 4,
+      unlockedDepartmentCount: 3,
+    });
+    assert.ok(high.starRating >= 4.5 && high.starRating <= 5.0);
+    assert.ok(calcStarTrafficMultiplier(high.starRating) >= 1.4);
+
+    const low = calcStoreStarRating({
+      decorCount: 0,
+      uniqueDecorKinds: 0,
+      floorThemeId: "terracotta_check",
+      wallThemeId: "warm_cream",
+      gridTier: 1,
+      walkableTilesCount: 30,
+      totalTilesCount: 100,
+      crampedTilesCount: 6,
+      hasLightsOn: false,
+      cleanliness: 40,
+      floorEmptyBoxes: 4,
+      activeSpills: 1,
+      stockedProductIds: [],
+      stockedCategoriesCount: 0,
+      unlockedDepartmentCount: 1,
+    });
+    assert.ok(low.starRating < high.starRating);
+    assert.ok(low.tipsAr.length >= 2);
+  });
+
+  it("calculates appliance electricity shift rates and supports power-saver mode", () => {
+    const full = calcShiftElectricityRates({
+      isOpen: true,
+      nonEssentialPowerOn: true,
+      fridgeCountByTier: { lvl1: 1, lvl2: 0, lvl3: 0 },
+      acCount: 1,
+      hasBakeryOven: true,
+      hasCoffeeSlushie: false,
+      securityActive: true,
+    });
+    assert.equal(full.lightsCost, 15);
+    assert.equal(full.fridgesCost, 25);
+    assert.equal(full.acCost, 35);
+    assert.equal(full.departmentsCost, 30);
+    assert.equal(full.securityCost, 10);
+    assert.equal(full.totalShiftRate, 115);
+
+    const saver = calcShiftElectricityRates({
+      isOpen: false,
+      nonEssentialPowerOn: false,
+      fridgeCountByTier: { lvl1: 1, lvl2: 0, lvl3: 0 },
+      acCount: 1,
+      hasBakeryOven: false,
+      hasCoffeeSlushie: false,
+      securityActive: true,
+    });
+    assert.equal(saver.lightsCost, 0);
+    assert.equal(saver.acCost, 0);
+    assert.equal(saver.totalShiftRate, 35);
+  });
+
+  it("defines 2.5x expanded city bounds, 4 supermarket lots, competitive AI routing, and leaderboard ranking", () => {
+    const area = CITY_ISLAND_BOUNDS.width * CITY_ISLAND_BOUNDS.depth;
+    assert.ok(area >= 14500);
+    assert.equal(CITY_SUPERMARKET_LOTS.length, 4);
+    assert.ok(CITY_LANDMARKS.some((l) => l.kind === "warehouse_depot"));
+    assert.ok(CITY_LANDMARKS.some((l) => l.kind === "residential"));
+    assert.ok(CITY_LANDMARKS.some((l) => l.kind === "park"));
+
+    const colliders = buildExpandedCityColliders(["lot_A", "lot_B", "lot_C", "lot_D"], 10);
+    assert.ok(colliders.some((c) => c.tag === "city_bound_w"));
+    assert.ok(colliders.some((c) => c.tag === "lot_B_body"));
+
+    const storeA = {
+      storeId: "store_lot_A",
+      lotId: "lot_A" as const,
+      projectId: "p1",
+      groupId: "g1",
+      shopName: "سوبر ماركت أ",
+      ownerName: "يوسف",
+      teamTag: "A",
+      cash: 6000,
+      shiftRevenue: 1500,
+      starRating: 4.8,
+      shopLevel: 3,
+      shopXP: 2400,
+      customersServed: 18,
+      shopOpen: true,
+      hype: 30,
+      totalStock: 60,
+      avgPriceRatio: 0.95,
+      playerCount: 2,
+    };
+    const storeB = {
+      ...storeA,
+      storeId: "store_lot_B",
+      lotId: "lot_B" as const,
+      shopName: "سوبر ماركت ب",
+      ownerName: "حازم",
+      cash: 4500,
+      shiftRevenue: 400,
+      starRating: 2.1,
+      shopLevel: 1,
+      customersServed: 5,
+      shopOpen: false,
+    };
+    const picked = pickBestStoreForPedestrian([storeA, storeB], 0.5);
+    assert.equal(picked?.storeId, "store_lot_A");
+
+    const board = rankCityStoresLeaderboard([storeB, storeA]);
+    assert.equal(board[0].storeId, "store_lot_A");
+    assert.equal(board[0].rank, 1);
+    assert.equal(board[1].rank, 2);
+
+    // Spacious backroom & isolated plot spawn transforms across all 4 lots
+    const fpMax = computeStoreBuildingFootprint(24);
+    assert.ok(fpMax.backroomWidth * fpMax.backroomDepth >= 38);
+    assert.ok(fpMax.backroomMinZ >= -20.0);
+    const spawnA = storeLocalToWorld(fpMax.spawnLocalX, fpMax.spawnLocalZ, resolveLotDef("lot_A"));
+    const spawnB = storeLocalToWorld(fpMax.spawnLocalX, fpMax.spawnLocalZ, resolveLotDef("lot_B"));
+    const spawnC = storeLocalToWorld(fpMax.spawnLocalX, fpMax.spawnLocalZ, resolveLotDef("lot_C"));
+    const spawnD = storeLocalToWorld(fpMax.spawnLocalX, fpMax.spawnLocalZ, resolveLotDef("lot_D"));
+    assert.ok(Math.abs(spawnB.x - spawnA.x) > 45);
+    assert.ok(Math.abs(spawnC.x - spawnA.x) > 45);
+    assert.ok(spawnD.z > 28);
+  });
+
+  it("supports Tier 1->2->3 furniture upgrade specs, capacities, costs, and expanded footprint checks", () => {
+    const t1 = getFurnitureTierSpec("shelf_mint", 1)!;
+    const t2 = getNextFurnitureTierSpec("shelf_mint", 1)!;
+    const t3 = getNextFurnitureTierSpec("shelf_mint", 2)!;
+    assert.equal(t1.slotCapacity, 12);
+    assert.equal(t2.slotCapacity, 24);
+    assert.equal(t3.slotCapacity, 40);
+    assert.equal(t2.requiredShopLevel, 2);
+    assert.equal(t3.requiredShopLevel, 4);
+    assert.equal(getNextFurnitureTierSpec("shelf_mint", 3), null);
+    assert.ok(t3.dims.w > t2.dims.w && t2.dims.w > t1.dims.w);
+
+    const fridgeT3 = getFurnitureTierSpec("fridge_double", 3)!;
+    const produceT3 = getFurnitureTierSpec("stand_produce", 3)!;
+    assert.equal(fridgeT3.slotCapacity, 40);
+    assert.equal(produceT3.starBonusPct, 5);
+
+    const starter = createStarterFurniture();
+    // Upgrading shelf in clear center space must validate cleanly at Tier 2 & Tier 3
+    const tier2Check = validateFurniturePlacement(starter, 10, 4, 4, undefined, "shelf_mint", 0, 2);
+    assert.equal(tier2Check.valid, true);
   });
 });

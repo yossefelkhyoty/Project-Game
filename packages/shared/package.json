@@ -15,7 +15,8 @@
     "./cashier": "./src/cashier.ts",
     "./gridValidation": "./src/gridValidation.ts",
     "./supermarket": "./src/supermarket.ts",
-    "./authAndProjects": "./src/authAndProjects.ts"
+    "./authAndProjects": "./src/authAndProjects.ts",
+    "./exteriorCollision": "./src/exteriorCollision.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

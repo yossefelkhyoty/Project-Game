@@ -89,10 +89,26 @@ export function ensureCashierStyles() {
     }
     .cui-item-btn {
       position: relative; z-index: 3;
-      min-width: 66px; border-radius: 11px; padding: 4px 6px;
+      min-width: 82px; border-radius: 13px; padding: 6px 8px;
       font-family: inherit; cursor: pointer;
-      display: flex; flex-direction: column; align-items: center; gap: 1px;
-      border: 2px solid transparent; transition: transform .12s ease, opacity .15s ease;
+      display: flex; flex-direction: column; align-items: center; gap: 2px;
+      border: 2px solid transparent; transition: transform .14s ease, opacity .15s ease, box-shadow .14s ease;
+    }
+    .cui-sprite-stage {
+      position: relative; width: 64px; height: 64px;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .cui-sprite-stage::after {
+      content: ""; position: absolute; bottom: 2px; left: 50%; transform: translateX(-50%);
+      width: 44px; height: 8px; border-radius: 50%;
+      background: radial-gradient(ellipse at center, rgba(0,0,0,0.34), rgba(0,0,0,0));
+      pointer-events: none;
+    }
+    .cui-price-pop {
+      position: absolute; top: -6px; right: -4px;
+      background: #1F4B4F; color: #FFE866; border-radius: 999px;
+      padding: 1px 6px; font-size: 9.5px; font-weight: 900;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.22);
     }
     .cui-item-btn.next {
       background: #FFF9EE; border-color: #F07A5B;
@@ -320,12 +336,16 @@ export function renderCashierUI(opts: CashierUIProps): string {
                           const done = scannedSet.has(idx);
                           const isNext = idx === nextUnscanned;
                           const stateCls = done ? "scanned" : isNext ? "next" : "pending";
+                          const tiltDeg = ((idx * 19) % 11) - 5;
                           return `
                             <button class="cui-item-btn ${stateCls}" data-scan-unit="${idx}" ${done ? "disabled" : ""}>
-                              ${renderSpriteThumb(u.productId, u.emoji, 34, "product")}
-                              <span style="font-size:10.5px; font-weight:800; max-width:74px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${u.labelAr}</span>
+                              <div class="cui-sprite-stage" style="transform:rotate(${done ? 0 : tiltDeg}deg);">
+                                ${renderSpriteThumb(u.productId, u.emoji, 58, "product")}
+                              </div>
+                              ${done ? `<span class="cui-price-pop">+${u.unitPrice}ج</span>` : ""}
+                              <span style="font-size:10.5px; font-weight:800; max-width:80px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${u.labelAr}</span>
                               <span style="font-size:11px; font-weight:900;">${u.unitPrice} ج.م</span>
-                              <span style="font-size:9.5px; font-weight:900;">${done ? "✅ اتسحب" : isNext ? "📍 امسح" : "🔍 امسح"}</span>
+                              <span style="font-size:9.5px; font-weight:900;">${done ? "✅ اتسحب" : isNext ? "📍 امسح بالباركود" : "🔍 امسح"}</span>
                             </button>
                           `;
                         })

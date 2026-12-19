@@ -11,6 +11,7 @@ import {
   calcDepartmentUpgradeCost,
   calcWholesaleBoxCost,
   evaluatePriceSentiment,
+  type ElectricityBreakdown,
 } from "@mashro3/shared";
 import type { DepartmentId, LedgerEntry, ShiftSummary } from "@mashro3/shared/types";
 import type { DeliveryView, ProductStateView, SidewalkBoxView } from "./MarketModals";
@@ -129,6 +130,13 @@ export interface MarketOSProps {
   sidewalkBoxes: SidewalkBoxView[];
   ledger?: LedgerEntry[];
   shiftHistory?: ShiftSummary[];
+  currentElectricityBill?: number;
+  unpaidElectricityBill?: number;
+  electricityShiftRate?: number;
+  electricityGraceWarning?: boolean;
+  electricityCutOff?: boolean;
+  nonEssentialPowerOn?: boolean;
+  electricityBreakdown?: ElectricityBreakdown | null;
 }
 
 export function renderMarketOS(opts: MarketOSProps): string {
@@ -403,6 +411,7 @@ export function renderMarketOS(opts: MarketOSProps): string {
                 <div style="min-width:0;">
                   <div style="font-weight:900; font-size:11.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${dp.titleAr}</div>
                   <div style="font-size:10px; color:#5a7577; font-weight:700;">+${dp.ambienceBonus} راحة · ${dp.cost}ج</div>
+                  <div style="font-size:9.5px; color:#2f6c60; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="${dp.descAr}">${dp.descAr}</div>
                 </div>
               </div>
               ${
@@ -429,7 +438,40 @@ export function renderMarketOS(opts: MarketOSProps): string {
     };
     const netCol = netLifetime >= 0 ? "#1F6E5C" : "#b53d2a";
 
+    const pwr = opts.electricityBreakdown;
+    const curBill = Math.round(opts.currentElectricityBill ?? 0);
+    const unpaidBill = Math.round(opts.unpaidElectricityBill ?? 0);
+    const dueTotal = unpaidBill > 0 ? unpaidBill : curBill;
+    const powerOn = opts.nonEssentialPowerOn !== false;
+
     bodyHtml = `
+      <div class="mos-card" style="margin-bottom:8px; background:${opts.electricityCutOff ? "#fff0eb" : opts.electricityGraceWarning ? "#fff7df" : "#eef8f6"}; border-color:${opts.electricityCutOff ? "#b52d20" : opts.electricityGraceWarning ? "#E8B04B" : "#7FBFB0"};">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+          <div>
+            <b style="font-size:12.5px; color:#1F4B4F;">
+              ⚡ فاتورة الكهرباء الحالية: ${curBill} ج.م
+              ${unpaidBill > 0 ? `<span class="mos-badge mos-deal-red">متأخر: ${unpaidBill} ج.م</span>` : ""}
+              ${opts.electricityCutOff ? `<span class="mos-badge mos-deal-red">🔌 مفصولة!</span>` : opts.electricityGraceWarning ? `<span class="mos-badge mos-deal-yellow">⚠️ إنذار مهلة شيفت</span>` : `<span class="mos-badge mos-deal-green">معدل ${opts.electricityShiftRate ?? 45}ج/شيفت</span>`}
+            </b>
+            <div style="display:flex; gap:5px; flex-wrap:wrap; margin-top:4px; font-size:10.5px; font-weight:800;">
+              <span class="badge">💡 إضاءة: ${pwr?.lightsCost ?? 0}ج</span>
+              <span class="badge">❄️ ثلاجات: ${pwr?.fridgesCost ?? 0}ج</span>
+              <span class="badge">🌡️ تكييف: ${pwr?.acCost ?? 0}ج</span>
+              <span class="badge">🥐 أقسام: ${pwr?.departmentsCost ?? 0}ج</span>
+              <span class="badge">🛡️ أمان: ${pwr?.securityCost ?? 0}ج</span>
+            </div>
+          </div>
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <button class="clay-btn ${powerOn ? "btn-mustard" : "btn-mint"}" id="btn-pc-toggle-power" style="font-size:11px; padding:5px 10px;">
+              ${powerOn ? "🔋 إطفاء الإضاءة والتكييف (توفير)" : "💡 تشغيل الإضاءة والتكييف"}
+            </button>
+            <button class="clay-btn ${dueTotal > 0 ? "btn-coral" : "btn-ghost"}" id="btn-pc-pay-power" style="font-size:11px; padding:5px 12px;" ${dueTotal <= 0 ? "disabled" : ""}>
+              ⚡ سداد (${dueTotal} ج.م)
+            </button>
+          </div>
+        </div>
+      </div>
+
       <div class="mos-grid-3" style="margin-bottom:8px;">
         <div class="mos-card" style="background:#e9f8f2; border-color:#7FBFB0;">
           <div style="font-size:11px; color:#1F6E5C; font-weight:800;">💚 إجمالي الإيرادات</div>

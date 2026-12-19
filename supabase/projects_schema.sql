@@ -7,6 +7,7 @@ create extension if not exists "pgcrypto";
 -- 1) Player Profiles
 create table if not exists public.profiles (
   id uuid primary key references auth.users(id) on delete cascade,
+  friend_code char(6) unique,
   display_name text not null default 'شريك المشروع' check (char_length(display_name) between 1 and 28),
   selected_skin text not null default 'manager',
   unlocked_skins jsonb not null default '["manager","marketing","ops","finance","cake_cap","drink_cap","director"]'::jsonb,
@@ -25,15 +26,36 @@ create table if not exists public.projects (
   shop_level int not null default 1,
   shop_xp int not null default 0,
   group_cash bigint not null default 5000,
+  star_rating numeric(3,1) not null default 3.2,
   reputation int not null default 20,
   hype int not null default 10,
   floor_tier int not null default 1,
   decor_theme jsonb not null default '{"floorTheme":"terracotta_cream","wallTheme":"pastel_cream","decorProps":[],"placedDecor":[]}'::jsonb,
   shelves_state jsonb not null default '{}'::jsonb,
   inventory_boxes jsonb not null default '{}'::jsonb,
+  city_room_key text,
+  lot_id text not null default 'lot_A',
+  join_mode text not null default 'coop',
   last_played_at timestamptz not null default now(),
   created_at timestamptz not null default now()
 );
+
+alter table public.projects add column if not exists city_room_key text;
+alter table public.projects add column if not exists lot_id text not null default 'lot_A';
+alter table public.projects add column if not exists join_mode text not null default 'coop';
+
+-- 2b) Friends & Friend Requests
+create table if not exists public.friends (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  friend_id uuid not null references public.profiles(id) on delete cascade,
+  status text not null default 'pending' check (status in ('pending', 'accepted')),
+  created_at timestamptz not null default now(),
+  unique (user_id, friend_id)
+);
+
+create index if not exists idx_friends_user on public.friends(user_id);
+create index if not exists idx_friends_friend on public.friends(friend_id);
 
 -- 3) Co-op Team Membership Link (Up to 4 players per project)
 create table if not exists public.project_members (
@@ -271,3 +293,37 @@ drop policy if exists "members_delete_self" on public.project_members;
 create policy "members_delete_self"
 on public.project_members for delete
 using (user_id = auth.uid());
+
+-- Global Leaderboard public read access for project rankings & friend lookup
+drop policy if exists "projects_select_leaderboard" on public.projects;
+create policy "projects_select_leaderboard"
+on public.projects for select
+using (true);
+
+drop policy if exists "profiles_select_public_summary" on public.profiles;
+create policy "profiles_select_public_summary"
+on public.profiles for select
+using (true);
+
+-- Friends RLS
+alter table public.friends enable row level security;
+
+drop policy if exists "friends_select_own" on public.friends;
+create policy "friends_select_own"
+on public.friends for select
+using (auth.uid() = user_id or auth.uid() = friend_id);
+
+drop policy if exists "friends_insert_own" on public.friends;
+create policy "friends_insert_own"
+on public.friends for insert
+with check (auth.uid() = user_id);
+
+drop policy if exists "friends_update_own" on public.friends;
+create policy "friends_update_own"
+on public.friends for update
+using (auth.uid() = user_id or auth.uid() = friend_id);
+
+drop policy if exists "friends_delete_own" on public.friends;
+create policy "friends_delete_own"
+on public.friends for delete
+using (auth.uid() = user_id or auth.uid() = friend_id);

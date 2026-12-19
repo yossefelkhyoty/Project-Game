@@ -1,0 +1,619 @@
+{
+  "frames": {
+    "chalkboard_easel": {
+      "frame": {
+        "x": 6,
+        "y": 6,
+        "w": 229,
+        "h": 280
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 229,
+        "h": 280
+      },
+      "sourceSize": {
+        "w": 229,
+        "h": 280
+      },
+      "anchor": {
+        "x": 0.5,
+        "y": 0.85
+      }
+    },
+    "checkout_bagging_rack": {
+      "frame": {
+        "x": 241,
+        "y": 6,
+        "w": 199,
+        "h": 226
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 199,
+        "h": 226
+      },
+      "sourceSize": {
+        "w": 199,
+        "h": 226
+      },
+      "anchor": {
+        "x": 0.5,
+        "y": 0.85
+      }
+    },
+    "checkout_candy_rack": {
+      "frame": {
+        "x": 446,
+        "y": 6,
+        "w": 248,
+        "h": 229
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 248,
+        "h": 229
+      },
+      "sourceSize": {
+        "w": 248,
+        "h": 229
+      },
+      "anchor": {
+        "x": 0.5,
+        "y": 0.85
+      }
+    },
+    "checkout_divider": {
+      "frame": {
+        "x": 700,
+        "y": 6,
+        "w": 214,
+        "h": 148
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 214,
+        "h": 148
+      },
+      "sourceSize": {
+        "w": 214,
+        "h": 148
+      },
+      "anchor": {
+        "x": 0.5,
+        "y": 0.85
+      }
+    },
+    "checkout_floor_mat": {
+      "frame": {
+        "x": 920,
+        "y": 6,
+        "w": 232,
+        "h": 130
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 232,
+        "h": 130
+      },
+      "sourceSize": {
+        "w": 232,
+        "h": 130
+      },
+      "anchor": {
+        "x": 0.5,
+        "y": 0.85
+      }
+    },
+    "checkout_receipt_printer": {
+      "frame": {
+        "x": 1158,
+        "y": 6,
+        "w": 233,
+        "h": 184
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 233,
+        "h": 184
+      },
+      "sourceSize": {
+        "w": 233,
+        "h": 184
+      },
+      "anchor": {
+        "x": 0.5,
+        "y": 0.85
+      }
+    },
+    "chip_magazine_rack": {
+      "frame": {
+        "x": 1397,
+        "y": 6,
+        "w": 268,
+        "h": 280
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 268,
+        "h": 280
+      },
+      "sourceSize": {
+        "w": 268,
+        "h": 280
+      },
+      "anchor": {
+        "x": 0.5,
+        "y": 0.85
+      }
+    },
+    "convex_mirror": {
+      "frame": {
+        "x": 1671,
+        "y": 6,
+        "w": 226,
+        "h": 246
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 226,
+        "h": 246
+      },
+      "sourceSize": {
+        "w": 226,
+        "h": 246
+      },
+      "anchor": {
+        "x": 0.5,
+        "y": 0.85
+      }
+    },
+    "delivery_tricycle": {
+      "frame": {
+        "x": 6,
+        "y": 292,
+        "w": 255,
+        "h": 219
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 255,
+        "h": 219
+      },
+      "sourceSize": {
+        "w": 255,
+        "h": 219
+      },
+      "anchor": {
+        "x": 0.5,
+        "y": 0.85
+      }
+    },
+    "fawry_kiosk": {
+      "frame": {
+        "x": 267,
+        "y": 292,
+        "w": 170,
+        "h": 280
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 170,
+        "h": 280
+      },
+      "sourceSize": {
+        "w": 170,
+        "h": 280
+      },
+      "anchor": {
+        "x": 0.5,
+        "y": 0.85
+      }
+    },
+    "fire_extinguisher": {
+      "frame": {
+        "x": 443,
+        "y": 292,
+        "w": 140,
+        "h": 263
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 140,
+        "h": 263
+      },
+      "sourceSize": {
+        "w": 140,
+        "h": 263
+      },
+      "anchor": {
+        "x": 0.5,
+        "y": 0.85
+      }
+    },
+    "hand_trolley": {
+      "frame": {
+        "x": 589,
+        "y": 292,
+        "w": 230,
+        "h": 280
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 230,
+        "h": 280
+      },
+      "sourceSize": {
+        "w": 230,
+        "h": 280
+      },
+      "anchor": {
+        "x": 0.5,
+        "y": 0.85
+      }
+    },
+    "mini_counter_fridge": {
+      "frame": {
+        "x": 825,
+        "y": 292,
+        "w": 263,
+        "h": 271
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 263,
+        "h": 271
+      },
+      "sourceSize": {
+        "w": 263,
+        "h": 271
+      },
+      "anchor": {
+        "x": 0.5,
+        "y": 0.85
+      }
+    },
+    "mop_bucket": {
+      "frame": {
+        "x": 1094,
+        "y": 292,
+        "w": 187,
+        "h": 280
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 187,
+        "h": 280
+      },
+      "sourceSize": {
+        "w": 187,
+        "h": 280
+      },
+      "anchor": {
+        "x": 0.5,
+        "y": 0.85
+      }
+    },
+    "outdoor_table_set": {
+      "frame": {
+        "x": 1287,
+        "y": 292,
+        "w": 280,
+        "h": 184
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 280,
+        "h": 184
+      },
+      "sourceSize": {
+        "w": 280,
+        "h": 184
+      },
+      "anchor": {
+        "x": 0.5,
+        "y": 0.85
+      }
+    },
+    "pvc_curtain": {
+      "frame": {
+        "x": 1573,
+        "y": 292,
+        "w": 191,
+        "h": 280
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 191,
+        "h": 280
+      },
+      "sourceSize": {
+        "w": 191,
+        "h": 280
+      },
+      "anchor": {
+        "x": 0.5,
+        "y": 0.85
+      }
+    },
+    "sanitizer_stand": {
+      "frame": {
+        "x": 1770,
+        "y": 292,
+        "w": 69,
+        "h": 280
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 69,
+        "h": 280
+      },
+      "sourceSize": {
+        "w": 69,
+        "h": 280
+      },
+      "anchor": {
+        "x": 0.5,
+        "y": 0.85
+      }
+    },
+    "step_ladder": {
+      "frame": {
+        "x": 6,
+        "y": 578,
+        "w": 201,
+        "h": 280
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 201,
+        "h": 280
+      },
+      "sourceSize": {
+        "w": 201,
+        "h": 280
+      },
+      "anchor": {
+        "x": 0.5,
+        "y": 0.85
+      }
+    },
+    "stock_stool_scanner": {
+      "frame": {
+        "x": 213,
+        "y": 578,
+        "w": 262,
+        "h": 210
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 262,
+        "h": 210
+      },
+      "sourceSize": {
+        "w": 262,
+        "h": 210
+      },
+      "anchor": {
+        "x": 0.5,
+        "y": 0.85
+      }
+    },
+    "street_bollards": {
+      "frame": {
+        "x": 481,
+        "y": 578,
+        "w": 205,
+        "h": 177
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 205,
+        "h": 177
+      },
+      "sourceSize": {
+        "w": 205,
+        "h": 177
+      },
+      "anchor": {
+        "x": 0.5,
+        "y": 0.85
+      }
+    },
+    "street_cats": {
+      "frame": {
+        "x": 692,
+        "y": 578,
+        "w": 250,
+        "h": 147
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 250,
+        "h": 147
+      },
+      "sourceSize": {
+        "w": 250,
+        "h": 147
+      },
+      "anchor": {
+        "x": 0.5,
+        "y": 0.85
+      }
+    },
+    "street_lamppost": {
+      "frame": {
+        "x": 948,
+        "y": 578,
+        "w": 184,
+        "h": 280
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 184,
+        "h": 280
+      },
+      "sourceSize": {
+        "w": 184,
+        "h": 280
+      },
+      "anchor": {
+        "x": 0.5,
+        "y": 0.85
+      }
+    },
+    "utility_box": {
+      "frame": {
+        "x": 1138,
+        "y": 578,
+        "w": 177,
+        "h": 235
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 177,
+        "h": 235
+      },
+      "sourceSize": {
+        "w": 177,
+        "h": 235
+      },
+      "anchor": {
+        "x": 0.5,
+        "y": 0.85
+      }
+    },
+    "wall_clock": {
+      "frame": {
+        "x": 1321,
+        "y": 578,
+        "w": 174,
+        "h": 202
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 174,
+        "h": 202
+      },
+      "sourceSize": {
+        "w": 174,
+        "h": 202
+      },
+      "anchor": {
+        "x": 0.5,
+        "y": 0.85
+      }
+    },
+    "water_pallet": {
+      "frame": {
+        "x": 1501,
+        "y": 578,
+        "w": 280,
+        "h": 260
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 280,
+        "h": 260
+      },
+      "sourceSize": {
+        "w": 280,
+        "h": 260
+      },
+      "anchor": {
+        "x": 0.5,
+        "y": 0.85
+      }
+    }
+  },
+  "meta": {
+    "app": "El-Mashro3 Realism Props Slicer",
+    "version": "1.0",
+    "image": "supermarket_realism_atlas.png",
+    "format": "RGBA8888",
+    "size": {
+      "w": 1903,
+      "h": 864
+    },
+    "scale": "1",
+    "pivot": {
+      "x": 0.5,
+      "y": 0.85
+    }
+  }
+}

@@ -25,7 +25,7 @@ const DATA_DIR = path.resolve(__dirname, "../../data");
 const STATE_FILE = path.join(DATA_DIR, "mashro3-state.json");
 
 export interface PersistedSupermarketData {
-  gridTier: 1 | 2 | 3;
+  gridTier: number;
   retailPrices: Record<string, number>;
   storageBoxes: Record<string, number>;
   furniture: PlacedFurnitureRecord[];
@@ -44,6 +44,15 @@ export interface PersistedSupermarketData {
   shiftHistory?: ShiftSummary[];
   liveTasks?: LiveTaskRecord[];
   completedTaskIds?: string[];
+  onboardingSteps?: Record<string, boolean>;
+  onboardingClaimed?: boolean;
+  onboardingSkipped?: boolean;
+  currentElectricityBill?: number;
+  unpaidElectricityBill?: number;
+  electricityGraceWarning?: boolean;
+  electricityCutOff?: boolean;
+  nonEssentialPowerOn?: boolean;
+  starRating?: number;
 }
 
 export interface GroupRecord {
@@ -94,6 +103,9 @@ export function createDefaultSupermarketData(): PersistedSupermarketData {
     shiftHistory: [],
     liveTasks: pickNonRepetitiveTasks(3),
     completedTaskIds: [],
+    onboardingSteps: { order: false, pickup: false, stock: false, open: false, checkout: false },
+    onboardingClaimed: false,
+    onboardingSkipped: false,
   };
 }
 
@@ -106,6 +118,11 @@ export function ensureSupermarketData(group: GroupRecord): PersistedSupermarketD
   if (!Array.isArray(group.supermarket.decorProps)) group.supermarket.decorProps = [];
   if (!Array.isArray(group.supermarket.placedDecor)) group.supermarket.placedDecor = [];
   if (!Array.isArray(group.supermarket.completedTaskIds)) group.supermarket.completedTaskIds = [];
+  if (!group.supermarket.onboardingSteps || typeof group.supermarket.onboardingSteps !== "object") {
+    group.supermarket.onboardingSteps = { order: false, pickup: false, stock: false, open: false, checkout: false };
+  }
+  if (typeof group.supermarket.onboardingClaimed !== "boolean") group.supermarket.onboardingClaimed = false;
+  if (typeof group.supermarket.onboardingSkipped !== "boolean") group.supermarket.onboardingSkipped = false;
   if (typeof group.supermarket.warehousePorterHired !== "boolean") group.supermarket.warehousePorterHired = false;
   if (typeof group.supermarket.antiTheftGatesInstalled !== "boolean") group.supermarket.antiTheftGatesInstalled = false;
   if (typeof group.supermarket.acUnitInstalled !== "boolean") group.supermarket.acUnitInstalled = false;

@@ -1,7 +1,7 @@
 import colyseus, { type Client } from "colyseus";
 const { Room } = colyseus;
 import { Schema, type, MapSchema } from "@colyseus/schema";
-import { BUSINESSES, clampToGrid } from "@mashro3/shared";
+import { BUSINESSES } from "@mashro3/shared";
 import type { BusinessType, RoleId } from "@mashro3/shared/types";
 import { gameStore } from "../store";
 
@@ -105,13 +105,13 @@ export class StreetRoom extends Room<StreetState> {
     this.onMessage("move", (client, msg: { x: number; y: number }) => {
       const p = this.state.players.get(client.sessionId);
       if (!p) return;
-      const target = clampToGrid(msg.x, msg.y, 40, 40);
-      // Anti-teleport sanity check: allow smooth step or click-to-walk target within reasonable range
-      const dx = Math.abs(target.x - p.x);
-      const dy = Math.abs(target.y - p.y);
-      if (dx + dy <= 12) {
-        p.x = target.x;
-        p.y = target.y;
+      const nx = Math.max(-70, Math.min(70, Number(msg.x) || 0));
+      const ny = Math.max(-42, Math.min(70, Number(msg.y) || 0));
+      const dx = Math.abs(nx - p.x);
+      const dy = Math.abs(ny - p.y);
+      if (dx + dy <= 24) {
+        p.x = nx;
+        p.y = ny;
       }
     });
 
@@ -120,6 +120,11 @@ export class StreetRoom extends Room<StreetState> {
       if (!p) return;
       if (["manager", "marketing", "ops", "finance"].includes(msg.role)) {
         p.role = msg.role;
+        this.broadcast("player_role_changed", {
+          sessionId: client.sessionId,
+          name: p.name,
+          role: p.role,
+        });
       }
     });
 
@@ -306,9 +311,22 @@ export class StreetRoom extends Room<StreetState> {
 
     this.state.players.set(client.sessionId, p);
     client.send("group_sync", group);
+    this.broadcast(
+      "player_joined",
+      { sessionId: client.sessionId, name: p.name, role: p.role },
+      { except: client },
+    );
   }
 
   onLeave(client: Client) {
+    const leaving = this.state.players.get(client.sessionId);
     this.state.players.delete(client.sessionId);
+    if (leaving) {
+      this.broadcast(
+        "player_left",
+        { sessionId: client.sessionId, name: leaving.name },
+        { except: client },
+      );
+    }
   }
 }

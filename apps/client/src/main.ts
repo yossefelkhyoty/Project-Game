@@ -1,5 +1,10 @@
 import "./styles/theme.css";
 import type {
+  CityStoreLeaderboardEntry,
+  CityStoreSummary,
+  SupermarketLotId,
+} from "@mashro3/shared";
+import type {
   CustomerCartItem,
   CustomerOrder,
   CustomerSimSnapshot,
@@ -23,10 +28,12 @@ import type {
   SidewalkBoxView,
 } from "./ui/MarketModals";
 import { HudLayer } from "./ui/HudLayer";
+import { bindMultiplayerNotifications } from "./ui/MultiplayerNotifications";
 import { createTouchControls, type TouchControls } from "./engine/input/TouchControls";
 import { isMobileDevice } from "./engine/config";
 import { net, type GroupInfo } from "./net";
 import { sfx } from "./audio/sfx";
+import { buildProjectCacheEntry } from "./services/ProjectPersistence";
 
 const SESSION_KEY = "mashro3_session_v1";
 
@@ -38,6 +45,9 @@ interface SavedSession {
   mode: "street" | "shop";
   plotId?: string;
   projectId?: string;
+  cityRoomKey?: string;
+  joinMode?: "coop" | "competitive";
+  lotId?: SupermarketLotId;
 }
 
 function saveSession(patch: Partial<SavedSession>) {
@@ -76,6 +86,8 @@ const container = document.getElementById("game-container")!;
 let ui: GameUiController;
 let touch: TouchControls | null = null;
 let shopPollTimer: number | undefined;
+let autoSaveLocalTimer: number | undefined;
+let lastLocalCacheSaveAt = 0;
 let cachedPlots: Record<string, PlotSnapshot> = {};
 
 const hud = new HudLayer();
@@ -89,20 +101,23 @@ const world = new World3D(container, {
     const plot = cachedPlots[plotId];
     if (plot) ui.setSelectedPlot(plot);
   },
-  onEnterShop() {
-    if (world.mode === "shop") return;
+  onEnterShop(storeId) {
+    if (world.mode === "shop" && !storeId) return;
     const myPlot =
       Object.values(cachedPlots).find((p) => p.groupId === net.group?.id) ||
       cachedPlots["p_006"] ||
       Object.values(cachedPlots)[0];
     if (myPlot && net.group) {
-      enterShopFlow(myPlot);
+      enterShopFlow(myPlot, storeId);
+    } else if (net.shopRoom && storeId) {
+      enterShopFlow(undefined, storeId);
     } else {
       ui.showToast("سجل الدخول أولًا للدخول إلى السوبر ماركت!", "info");
     }
   },
   async onExitShop() {
     if (world.mode === "street") return;
+    net.shopRoom?.send("set_location_mode", { mode: "street" });
     world.setMode("street");
     net.syncPlots();
     ui.setMode("street");
@@ -111,9 +126,10 @@ const world = new World3D(container, {
   },
   onMoveSync(gridX, gridY, worldX, worldZ) {
     if (world.mode === "shop") {
-      net.shopRoom?.send("move", { x: worldX ?? 0, z: worldZ ?? -7.2 });
+      net.shopRoom?.send("move", { x: worldX ?? 0, z: worldZ ?? -7.2, inStreet: false });
     } else {
       net.sendMove(gridX, gridY);
+      net.shopRoom?.send("move", { x: worldX ?? 0, z: worldZ ?? 0, inStreet: true });
     }
   },
   onServeOrder(orderId, itemId) {
@@ -131,27 +147,61 @@ const world = new World3D(container, {
     net.shopRoom?.send("resolve_event");
   },
   onOpenMarketPC() {
+    if (world.isVisitorMode) {
+      ui.showToast("👀 وضع الزيارة — للمشاهدة فقط! ارجع لمحلك لفتح MarketOS.", "info");
+      return;
+    }
     ui.openMarketOs("orders");
   },
   onToggleShopOpen() {
+    if (world.isVisitorMode) {
+      ui.showToast("👀 وضع الزيارة — للمشاهدة فقط!", "info");
+      return;
+    }
     net.shopRoom?.send("toggle_open");
   },
   onPickupSidewalkBox(boxId) {
+    if (world.isVisitorMode) {
+      ui.showToast("👀 وضع الزيارة — لا يمكنك أخذ كراتين من محل منافس!", "info");
+      return;
+    }
     net.shopRoom?.send("pickup_sidewalk_box", { boxId });
   },
   onDisposeDumpster() {
+    if (world.isVisitorMode) {
+      ui.showToast("👀 وضع الزيارة — للمشاهدة فقط!", "info");
+      return;
+    }
     world.animateDumpster();
     net.shopRoom?.send("dispose_empty_box", { method: "dumpster" });
   },
+  onToggleHandTrolley() {
+    if (world.isVisitorMode) {
+      ui.showToast("👀 وضع الزيارة — للمشاهدة فقط!", "info");
+      return;
+    }
+    net.shopRoom?.send("toggle_hand_trolley");
+  },
   onInteractFurniture(furnitureId, furnitureKind) {
     if (furnitureKind === "counter_coral") {
+      if (world.isVisitorMode) {
+        ui.showToast("👀 وضع الزيارة — لا يمكنك استخدام كاشير محل منافس!", "info");
+        return;
+      }
       ui.openCashier();
     } else {
       ui.openFurnitureModal(furnitureId);
     }
   },
   onOpenCashier(customerId) {
+    if (world.isVisitorMode) {
+      ui.showToast("👀 وضع الزيارة — للمشاهدة فقط!", "info");
+      return;
+    }
     ui.openCashier(customerId);
+  },
+  onVisitorBlocked() {
+    ui?.showToast("👀 وضع الزيارة — للمشاهدة فقط! ارجع لمحلك عشان تعدّل أو تبيع.", "info");
   },
   onCatchShoplifter(customerId) {
     net.shopRoom?.send("catch_shoplifter", { customerId });
@@ -246,10 +296,60 @@ function extractStreetState() {
 function extractShopState() {
   const room = net.shopRoom;
   if (!room) return;
-  const s = room.state;
+  const rootState = room.state;
+  const selfPlayerSchema = rootState.players?.get?.(room.sessionId) as Record<string, unknown> | undefined;
+  const myStoreId = String(selfPlayerSchema?.storeId || rootState.primaryStoreId || "store_lot_A");
+  const viewingStoreId = String(selfPlayerSchema?.viewingStoreId || myStoreId);
+  const s = (
+    rootState.stores?.get?.(viewingStoreId) ||
+    rootState.stores?.get?.(myStoreId) ||
+    rootState.stores?.get?.(rootState.primaryStoreId)
+  ) as Record<string, unknown> | undefined;
+  if (!s) return;
+
+  const cityStores: CityStoreSummary[] = [];
+  rootState.stores?.forEach((st: Record<string, unknown>) => {
+    const stm = (st.meta || {}) as Record<string, unknown>;
+    let playerCount = 0;
+    rootState.players?.forEach((pl: Record<string, unknown>) => {
+      if (String(pl.storeId || "") === String(st.storeId || "")) playerCount += 1;
+    });
+    cityStores.push({
+      storeId: String(st.storeId),
+      lotId: String(st.lotId || "lot_A") as SupermarketLotId,
+      projectId: String(st.projectId || ""),
+      groupId: String(st.groupId || ""),
+      shopName: String(st.shopName || "سوبر ماركت"),
+      ownerName: String(st.ownerName || "شريك"),
+      teamTag: String(st.teamTag || st.groupName || "فريق"),
+      cash: Number(st.cash || 0),
+      shiftRevenue: Number(st.shiftRevenue || 0),
+      starRating: Number(stm.starRating || 3.2),
+      shopLevel: Number(st.level || 1),
+      gridTier: Number(st.gridTier || 1),
+      gridSize: Number(st.gridSize || 10),
+      shopXP: Number(st.xp || 0),
+      customersServed: Number(st.customersServed || 0),
+      shopOpen: Boolean(st.shopOpen),
+      hype: Number(st.hype || 15),
+      totalStock: Number(st.stock || 0),
+      avgPriceRatio: Number(st.priceMultiplier || 1),
+      playerCount,
+    });
+  });
+
+  let leaderboard: CityStoreLeaderboardEntry[] = [];
+  try {
+    leaderboard = JSON.parse(String(rootState.leaderboardJson || "[]")) as CityStoreLeaderboardEntry[];
+  } catch {
+    leaderboard = [];
+  }
+  hud.setCityStores(cityStores, myStoreId, String(s.shopName || "سوبر ماركت"));
+  world.syncCityStores(cityStores, myStoreId, viewingStoreId);
+  ui.updateCityCompetitionState({ leaderboard, myStoreId, viewingStoreId });
 
   const orders: CustomerOrder[] = [];
-  s.orders.forEach((o: Record<string, unknown>) => {
+  (s.orders as { forEach?: (cb: (v: Record<string, unknown>) => void) => void } | undefined)?.forEach?.((o) => {
     orders.push({
       id: String(o.id),
       nameAr: String(o.nameAr),
@@ -265,10 +365,10 @@ function extractShopState() {
   });
 
   const logs: string[] = [];
-  s.logFeed.forEach((line: string) => logs.push(line));
+  (s.logFeed as { forEach?: (cb: (line: string) => void) => void } | undefined)?.forEach?.((line) => logs.push(line));
 
   const votes: Array<{ playerName: string; role: string; choice: string }> = [];
-  s.votes.forEach((v: Record<string, unknown>) => {
+  (s.votes as { forEach?: (cb: (v: Record<string, unknown>) => void) => void } | undefined)?.forEach?.((v) => {
     votes.push({
       playerName: String(v.playerName),
       role: String(v.role),
@@ -277,7 +377,7 @@ function extractShopState() {
   });
 
   const products: ProductStateView[] = [];
-  s.products?.forEach((p: Record<string, unknown>) => {
+  (s.products as { forEach?: (cb: (v: Record<string, unknown>) => void) => void } | undefined)?.forEach?.((p) => {
     products.push({
       id: String(p.id),
       labelAr: String(p.labelAr),
@@ -295,7 +395,7 @@ function extractShopState() {
   });
 
   const deliveries: DeliveryView[] = [];
-  s.deliveries?.forEach((d: Record<string, unknown>) => {
+  (s.deliveries as { forEach?: (cb: (v: Record<string, unknown>) => void) => void } | undefined)?.forEach?.((d) => {
     deliveries.push({
       id: String(d.id),
       productId: String(d.productId),
@@ -307,7 +407,7 @@ function extractShopState() {
   });
 
   const sidewalkBoxes: SidewalkBoxView[] = [];
-  s.sidewalkBoxes?.forEach((b: Record<string, unknown>) => {
+  (s.sidewalkBoxes as { forEach?: (cb: (v: Record<string, unknown>) => void) => void } | undefined)?.forEach?.((b) => {
     sidewalkBoxes.push({
       id: String(b.id),
       productId: String(b.productId),
@@ -318,7 +418,17 @@ function extractShopState() {
     });
   });
 
-  const heldSchema = s.heldBoxes?.get?.(room.sessionId) as Record<string, unknown> | undefined;
+  const heldMap = s.heldBoxes as { get?: (k: string) => Record<string, unknown> | undefined } | undefined;
+  const heldSchema = heldMap?.get?.(room.sessionId);
+  const playerHoldingTrolley = Boolean(selfPlayerSchema?.holdingTrolley);
+  let extraBoxes: Array<{ productId: string; labelAr: string; emoji: string; units: number }> = [];
+  if (heldSchema?.extraBoxesJson) {
+    try {
+      extraBoxes = JSON.parse(String(heldSchema.extraBoxesJson || "[]"));
+    } catch {
+      extraBoxes = [];
+    }
+  }
   const heldBox: HeldBoxView | null = heldSchema
     ? {
         productId: String(heldSchema.productId),
@@ -326,11 +436,13 @@ function extractShopState() {
         emoji: String(heldSchema.emoji),
         units: Number(heldSchema.units),
         maxUnits: Number(heldSchema.maxUnits),
+        boxCount: Number(heldSchema.boxCount || 1 + extraBoxes.length),
+        extraBoxes,
       }
     : null;
 
   const furniture: PlacedFurnitureRecord[] = [];
-  s.furniture?.forEach((f: Record<string, unknown>) => {
+  (s.furniture as { forEach?: (cb: (v: Record<string, unknown>) => void) => void } | undefined)?.forEach?.((f) => {
     let parsedSlots: ShelfSlotRecord[] = [];
     try {
       parsedSlots = JSON.parse(String(f.slotsJson || "[]")) as ShelfSlotRecord[];
@@ -343,6 +455,7 @@ function extractShopState() {
       gx: Number(f.gx),
       gz: Number(f.gz),
       rot: Number(f.rot),
+      tier: Number(f.tier || 1),
       productA: String(f.productA || ""),
       countA: Number(f.countA),
       productB: String(f.productB || ""),
@@ -352,7 +465,7 @@ function extractShopState() {
   });
 
   const simCustomers: CustomerSimSnapshot[] = [];
-  s.customers?.forEach((c: Record<string, unknown>) => {
+  (s.customers as { forEach?: (cb: (v: Record<string, unknown>) => void) => void } | undefined)?.forEach?.((c) => {
     let parsedCart: CustomerCartItem[] = [];
     try {
       parsedCart = JSON.parse(String(c.cartItemsJson || "[]")) as CustomerCartItem[];
@@ -392,14 +505,16 @@ function extractShopState() {
     holdingBox: boolean;
     selectedSkin: string;
   }> = [];
-  s.players?.forEach((pl: Record<string, unknown>) => {
+  rootState.players?.forEach((pl: Record<string, unknown>) => {
     const sid = String(pl.sessionId);
+    const pViewStore = String(pl.viewingStoreId || pl.storeId || "store_lot_A");
+    if (Boolean(pl.inStreet) || pViewStore !== viewingStoreId) return;
     shopPlayers.push({
       sessionId: sid,
       name: String(pl.name || "شريك"),
       x: Number(pl.x || 0),
       y: Number(pl.z || -7.2),
-      holdingBox: Boolean(s.heldBoxes?.get?.(sid)),
+      holdingBox: Boolean(heldMap?.get?.(sid)),
       selectedSkin: String(pl.selectedSkin || pl.role || "manager"),
     });
   });
@@ -453,9 +568,39 @@ function extractShopState() {
     floorTheme: m.floorTheme || "terracotta_cream",
     wallTheme: m.wallTheme || "pastel_cream",
     ambienceScore: Number(m.ambienceScore || 38),
+    holdingTrolley: playerHoldingTrolley,
     tipsEarned: Number(m.tipsEarned || 0),
     mistakeCount: Number(m.mistakeCount || 0),
+    starRating: Number(m.starRating || 3.2),
+    ratingBreakdown: (() => {
+      try {
+        return JSON.parse(String(m.ratingBreakdownJson || "null"));
+      } catch {
+        return null;
+      }
+    })(),
+    currentElectricityBill: Number(m.currentElectricityBill || 0),
+    unpaidElectricityBill: Number(m.unpaidElectricityBill || 0),
+    electricityShiftRate: Number(m.electricityShiftRate || 45),
+    electricityGraceWarning: Boolean(m.electricityGraceWarning),
+    electricityCutOff: Boolean(m.electricityCutOff),
+    nonEssentialPowerOn: m.nonEssentialPowerOn !== false,
+    electricityBreakdown: (() => {
+      try {
+        return JSON.parse(String(m.electricityBreakdownJson || "null"));
+      } catch {
+        return null;
+      }
+    })(),
     onboardingClaimed: Boolean(m.onboardingClaimed),
+    onboardingSkipped: Boolean(m.onboardingSkipped),
+    onboardingSteps: (() => {
+      try {
+        return JSON.parse(String(m.onboardingStepsJson || "{}")) as Record<string, boolean>;
+      } catch {
+        return {};
+      }
+    })(),
     ledger: (() => {
       try {
         return JSON.parse(String(m.ledgerJson || "[]")) as LedgerEntry[];
@@ -493,14 +638,15 @@ function extractShopState() {
     voteEndsAt: s.voteEndsAt,
   };
 
-  if (net.group && net.group.id === s.groupId) {
-    net.group.cash = Number(s.cash);
-    net.group.debt = Number(s.debt);
-    net.group.reputation = Number(s.reputation);
-    net.group.hype = Number(s.hype);
-    net.group.xp = Number(s.xp);
-    net.group.chapter = Number(s.chapter);
-    net.group.name = String(s.groupName || net.group.name);
+  const myStore = (rootState.stores?.get?.(myStoreId) || s) as Record<string, unknown>;
+  if (net.group && net.group.id === myStore.groupId) {
+    net.group.cash = Number(myStore.cash);
+    net.group.debt = Number(myStore.debt);
+    net.group.reputation = Number(myStore.reputation);
+    net.group.hype = Number(myStore.hype);
+    net.group.xp = Number(myStore.xp);
+    net.group.chapter = Number(myStore.chapter);
+    net.group.name = String(myStore.groupName || net.group.name);
     ui.setGroup(net.group);
   }
 
@@ -516,6 +662,45 @@ function extractShopState() {
   for (const prod of products) prices[prod.id] = prod.retailPrice;
 
   const placedDecor = snapshot.placedDecor || [];
+  const shelfStockMap: Record<string, number> = {};
+  const retailPricesMap: Record<string, number> = {};
+  const storageBoxesMap: Record<string, number> = {};
+  for (const p of products) {
+    shelfStockMap[p.id] = p.shelfStock;
+    retailPricesMap[p.id] = p.retailPrice;
+    storageBoxesMap[p.id] = p.storageBoxes;
+  }
+  const nowMs = Date.now();
+  if (viewingStoreId === myStoreId && nowMs - lastLocalCacheSaveAt >= 2000) {
+    lastLocalCacheSaveAt = nowMs;
+    net.cacheActiveShopSnapshot(
+      buildProjectCacheEntry({
+        project: net.activeProject,
+        groupId: String(myStore.groupId || "grp_demo01"),
+        shopName: String(myStore.shopName || net.activeProject?.shopName || "سوبر ماركت الصحاب"),
+        inviteCode: net.activeProject?.inviteCode || net.group?.inviteCode || "MASH33",
+        ownerId: net.profile?.userId || "guest",
+        shopLevel: Number(myStore.level || 1),
+        shopXP: Number(myStore.xp || 0),
+        groupCash: Number(myStore.cash || 0),
+        reputation: Number(myStore.reputation || 20),
+        hype: Number(myStore.hype || 10),
+        floorTier: Number(myStore.gridTier || 1),
+        myRole: net.role,
+        snapshot: {
+          furniture,
+          placedDecor,
+          retailPrices: retailPricesMap,
+          storageBoxes: storageBoxesMap,
+          shelfStockMap,
+          liveTasks: snapshot.liveTasks,
+          onboardingSteps: snapshot.onboardingSteps,
+          floorTheme: String(m.floorTheme || "terracotta_cream"),
+          wallTheme: String(m.wallTheme || "pastel_cream"),
+        },
+      }),
+    );
+  }
   world.syncMarketState({
     stock: Number(s.stock),
     cleanliness: Number(s.cleanliness),
@@ -523,6 +708,8 @@ function extractShopState() {
     antiTheftGatesInstalled: Boolean(m.antiTheftGatesInstalled),
     acUnitInstalled: Boolean(m.acUnitInstalled),
     powerOutage: s.activeEventId === "power_outage" && !s.eventResolved,
+    electricityCutOff: Boolean(m.electricityCutOff),
+    nonEssentialPowerOn: m.nonEssentialPowerOn !== false,
     orders,
     shopOpen: Boolean(s.shopOpen),
     emptyBoxesOnFloor: Number(m.emptyBoxesOnFloor || 0),
@@ -531,10 +718,12 @@ function extractShopState() {
     gridTier: Number(s.gridTier || 1),
     shopLevel: Number(s.level || 1),
     shopName: String(s.shopName || ""),
-    rating: Number((3.5 + (Number(s.reputation || 50) / 100) * 1.5).toFixed(1)),
+    rating: Number(m.starRating || 3.2),
     customers: simCustomers,
     sidewalkBoxes,
     playerHoldingBox: Boolean(heldBox),
+    playerHoldingTrolley,
+    playerBoxCount: heldBox?.boxCount ?? 0,
     prices,
     floorTheme: String(m.floorTheme || "terracotta_cream"),
     wallTheme: String(m.wallTheme || "pastel_cream"),
@@ -547,10 +736,28 @@ function extractShopState() {
   });
 }
 
-async function ensureShopRoomConnected(plotId?: string, projectId?: string) {
+async function ensureShopRoomConnected(
+  plotId?: string,
+  projectId?: string,
+  cityOpts?: {
+    cityRoomKey?: string;
+    joinMode?: "coop" | "competitive";
+    lotId?: SupermarketLotId;
+    targetStoreId?: string;
+    shopName?: string;
+  },
+) {
   if (!net.group && !projectId) return null;
   if (net.shopRoom) return net.shopRoom;
-  const shopRoom = await net.connectShop(net.group?.id || projectId || "grp_demo01", plotId, projectId);
+  const shopRoom = await net.connectShop(
+    net.group?.id || projectId || "grp_demo01",
+    plotId,
+    projectId,
+    cityOpts,
+  );
+  shopRoom.onMessage("leaderboard_update", () => {
+    extractShopState();
+  });
   shopRoom.onMessage("project_reset", () => {
     try {
       localStorage.removeItem("mashro3_onboard_steps");
@@ -565,10 +772,20 @@ async function ensureShopRoomConnected(plotId?: string, projectId?: string) {
   shopRoom.onMessage("toast", (msg: { type: "info" | "success" | "error"; text: string }) => {
     ui.showToast(msg.text, msg.type);
   });
+  bindMultiplayerNotifications(shopRoom, {
+    showToast: (text, type) => ui.showToast(text, type),
+    locationLabelAr: "السوبر ماركت",
+    onPlayerRemoved: (sid) => {
+      world.despawnRemotePlayer(sid);
+      extractShopState();
+    },
+  });
   shopRoom.onMessage("cashier_error", () => {
     ui.triggerCashierError();
   });
   shopRoom.onMessage("shift_summary", (summary: ShiftSummary) => {
+    lastLocalCacheSaveAt = 0;
+    extractShopState();
     ui.showShiftSummary(summary);
   });
   shopRoom.onMessage("level_up", (info: { level: number; xp: number }) => {
@@ -582,6 +799,24 @@ async function ensureShopRoomConnected(plotId?: string, projectId?: string) {
   shopRoom.onMessage("task_claimed", () => {
     world.triggerTaskClaimedEmote();
   });
+  shopRoom.onMessage("furniture_upgraded", (msg: { x?: number; z?: number; tier?: number }) => {
+    world.triggerFurnitureUpgradeEffect(Number(msg.x || 0), Number(msg.z || -10), Number(msg.tier || 2));
+  });
+  shopRoom.onMessage(
+    "lot_assigned",
+    (msg: { storeId?: string; lotId?: SupermarketLotId; cityRoomKey?: string; joinMode?: "coop" | "competitive" }) => {
+      if (net.activeProject) {
+        if (msg.cityRoomKey) net.activeProject.cityRoomKey = msg.cityRoomKey;
+        if (msg.lotId) net.activeProject.lotId = msg.lotId;
+        if (msg.joinMode) net.activeProject.joinMode = msg.joinMode;
+      }
+      saveSession({
+        cityRoomKey: msg.cityRoomKey,
+        lotId: msg.lotId,
+        joinMode: msg.joinMode,
+      });
+    },
+  );
   shopRoom.onMessage("post_result", (res: { score: number; hypeGain: number }) => {
     ui.setMarketingFeedback(`🔥 الترند سكور: ${res.score}/100 (+${res.hypeGain} هايب ⚡)`, "");
   });
@@ -603,17 +838,29 @@ async function ensureShopRoomConnected(plotId?: string, projectId?: string) {
   shopPollTimer = window.setInterval(() => {
     if (net.shopRoom?.state?.voteId) extractShopState();
   }, 1000);
+  if (autoSaveLocalTimer) window.clearInterval(autoSaveLocalTimer);
+  autoSaveLocalTimer = window.setInterval(() => {
+    if (net.shopRoom?.state) {
+      lastLocalCacheSaveAt = 0;
+      extractShopState();
+    }
+  }, 30000);
   setTimeout(() => extractShopState(), 120);
   return shopRoom;
 }
 
-async function enterShopFlow(plot: PlotSnapshot) {
-  if (!net.group) return;
+async function enterShopFlow(plot?: PlotSnapshot, storeId?: string) {
+  if (!net.group && !net.shopRoom) return;
   try {
-    await ensureShopRoomConnected(plot.id);
+    await ensureShopRoomConnected(plot?.id);
+    if (storeId && net.shopRoom) {
+      net.shopRoom.send("switch_viewing_store", { storeId });
+    }
+    net.shopRoom?.send("set_location_mode", { mode: "shop" });
     world.setMode("shop");
     ui.setMode("shop");
-    saveSession({ mode: "shop", plotId: plot.id });
+    if (plot) saveSession({ mode: "shop", plotId: plot.id });
+    else saveSession({ mode: "shop" });
     extractShopState();
   } catch (err) {
     console.error(err);
@@ -644,6 +891,14 @@ async function connectStreetRoom(opts: {
   room.onMessage("toast", (msg: { type: "info" | "success" | "error"; text: string }) => {
     ui.showToast(msg.text, msg.type);
   });
+  bindMultiplayerNotifications(room, {
+    showToast: (text, type) => ui.showToast(text, type),
+    locationLabelAr: "شارع النصر",
+    onPlayerRemoved: (sid) => {
+      world.despawnRemotePlayer(sid);
+      extractStreetState();
+    },
+  });
   room.onStateChange(() => {
     extractStreetState();
   });
@@ -667,6 +922,7 @@ ui = new GameUiController({
     net.role = role;
     world.setPlayerRole(role);
     net.streetRoom?.send("set_role", { role });
+    net.shopRoom?.send("set_role", { role });
     saveSession({ role });
   },
 
@@ -778,9 +1034,30 @@ ui = new GameUiController({
     world.sellHeldFurniture();
   },
 
-  onLogoutToMenu() {
+  onSelectBuildFurniture(furnitureId: string | null) {
+    world.selectBuildFurniture(furnitureId);
+  },
+
+  async onLogoutToMenu() {
+    if (shopPollTimer) {
+      window.clearInterval(shopPollTimer);
+      shopPollTimer = undefined;
+    }
+    if (autoSaveLocalTimer) {
+      window.clearInterval(autoSaveLocalTimer);
+      autoSaveLocalTimer = undefined;
+    }
     clearSession();
-    window.location.href = window.location.pathname;
+    try {
+      await net.leaveAllRooms();
+    } catch {
+      // ignore disconnect errors
+    }
+    void net.reportPresence({ online: true });
+    world.resetToMainMenu();
+    hud.setVisible(false);
+    touch?.setVisible(false);
+    ui.returnToMainMenu();
   },
 
   onMenuViewChange(view) {
@@ -808,44 +1085,120 @@ ui = new GameUiController({
     world.setPlayerSkin(skin);
   },
 
-  async onLaunchProject(project) {
-    try {
-      net.activeProject = project;
-      net.role = project.myRole || net.role;
-      world.setPlayerSkin(net.profile?.selectedSkin || net.selectedSkin);
-      world.setPlayerRole(net.role);
-      await connectStreetRoom({
-        playerName: net.profile?.displayName || net.playerName,
-        role: net.role,
-        groupId: project.groupId,
-        inviteCode: project.inviteCode,
-      });
-      await net.leaveShop();
-      await ensureShopRoomConnected(undefined, project.id);
-      ui.setJoined(true);
-      hud.setVisible(true);
-      touch?.setVisible(true);
-      world.setMenuView("none");
-      world.setMode("shop");
-      ui.setMode("shop");
-      saveSession({
-        joined: true,
-        playerName: net.profile?.displayName || net.playerName,
-        role: net.role,
-        inviteCode: project.inviteCode,
-        projectId: project.id,
-        mode: "shop",
-      });
-      setTimeout(() => {
-        extractStreetState();
-        extractShopState();
-      }, 140);
-    } catch (err) {
-      console.error(err);
-      ui.showToast("تعذر فتح غرفة المشروع — تأكد من تشغيل السيرفر!", "error");
-    }
+  onSkipCinematic() {
+    world.skipGrandOpening();
+    ui.setCinematicActive(false);
+    hud.setVisible(true);
+    touch?.setVisible(true);
+  },
+
+  async onLaunchProject(project, isNewProject = false) {
+    const isSavedCompetitive = Boolean(project.cityRoomKey && project.lotId && project.lotId !== "lot_A");
+    await launchCityFlow({
+      cityRoomKey: project.cityRoomKey || project.inviteCode,
+      joinMode: isSavedCompetitive ? "competitive" : "coop",
+      role: project.myRole || net.role,
+      lotId: project.lotId,
+      project,
+      isNewProject,
+    });
+  },
+
+  async onLaunchCityJoin(req) {
+    await launchCityFlow({
+      cityRoomKey: req.cityRoomKey,
+      joinMode: req.joinMode,
+      role: req.role,
+      targetStoreId: req.targetStoreId,
+      lotId: req.lotId,
+      project: req.project,
+      isNewProject: req.isNewProject,
+    });
+  },
+
+  onVisitStore(storeId) {
+    enterShopFlow(undefined, storeId);
   },
 });
+
+async function launchCityFlow(opts: {
+  cityRoomKey: string;
+  joinMode: "coop" | "competitive";
+  role: RoleId;
+  targetStoreId?: string;
+  lotId?: SupermarketLotId;
+  project: NonNullable<typeof net.activeProject>;
+  isNewProject: boolean;
+}) {
+  try {
+    const { project, isNewProject } = opts;
+    if (opts.joinMode === "competitive" && opts.cityRoomKey) {
+      project.cityRoomKey = opts.cityRoomKey;
+      project.joinMode = "competitive";
+      if (opts.lotId) project.lotId = opts.lotId;
+    }
+    net.activeProject = project;
+    net.role = opts.role || project.myRole || net.role;
+    world.setPlayerSkin(net.profile?.selectedSkin || net.selectedSkin);
+    world.setPlayerRole(net.role);
+    await connectStreetRoom({
+      playerName: net.profile?.displayName || net.playerName,
+      role: net.role,
+      groupId: project.groupId,
+      inviteCode: opts.cityRoomKey || project.inviteCode,
+    });
+    await net.leaveShop();
+    ui.resetOnboardingLocal();
+    await ensureShopRoomConnected(undefined, project.id, {
+      cityRoomKey: opts.cityRoomKey || project.inviteCode,
+      joinMode: opts.joinMode,
+      lotId: opts.lotId,
+      targetStoreId: opts.targetStoreId,
+      shopName: project.shopName,
+    });
+    void net.reportPresence({
+      online: true,
+      shopName: project.shopName,
+      inviteCode: opts.cityRoomKey || project.inviteCode,
+      cityRoomKey: opts.cityRoomKey || project.inviteCode,
+    });
+    ui.setJoined(true);
+    world.setMenuView("none");
+    world.setMode("shop");
+    ui.setMode("shop");
+    saveSession({
+      joined: true,
+      playerName: net.profile?.displayName || net.playerName,
+      role: net.role,
+      inviteCode: opts.cityRoomKey || project.inviteCode,
+      cityRoomKey: opts.cityRoomKey || project.inviteCode,
+      joinMode: opts.joinMode,
+      lotId: opts.lotId,
+      projectId: project.id,
+      mode: "shop",
+    });
+    setTimeout(() => {
+      extractStreetState();
+      extractShopState();
+    }, 140);
+    if (isNewProject) {
+      ui.setCinematicActive(true);
+      hud.setVisible(false);
+      touch?.setVisible(false);
+      world.startGrandOpening(() => {
+        ui.setCinematicActive(false);
+        hud.setVisible(true);
+        touch?.setVisible(true);
+      });
+    } else {
+      hud.setVisible(true);
+      touch?.setVisible(true);
+    }
+  } catch (err) {
+    console.error(err);
+    ui.showToast("تعذر فتح غرفة المشروع — تأكد من تشغيل السيرفر!", "error");
+  }
+}
 
 // Touch layer: created once, invisible until the player enters the world.
 // `isMobileDevice()` also honours ?touch=1 so the whole UI can be QA'd on a
@@ -877,12 +1230,14 @@ void (async () => {
   const restoredAuth = await net.restoreAuthSession();
   if (restoredAuth) {
     world.setPlayerSkin(restoredAuth.profile.selectedSkin);
+    ui.refreshLobby();
   }
+  void ui.refreshMainMenuSocialData();
   if (urlInviteParam) {
     ui.openAuthOrHub(true, urlInviteParam);
     return;
   }
-  if (savedSession?.joined) {
+  if (savedSession?.joined && net.projects.length === 0) {
     net.playerName = restoredAuth?.profile.displayName || savedSession.playerName || "يوسف";
     net.role = savedSession.role || "manager";
     if (savedSession.projectId && restoredAuth) {
@@ -904,7 +1259,11 @@ void (async () => {
         (savedSession.plotId && cachedPlots[savedSession.plotId]) ||
         Object.values(cachedPlots).find((p) => p.groupId === net.group?.id) ||
         cachedPlots["p_006"];
-      await ensureShopRoomConnected(myPlot?.id, savedSession.projectId);
+      await ensureShopRoomConnected(myPlot?.id, savedSession.projectId, {
+        cityRoomKey: savedSession.cityRoomKey || savedSession.inviteCode,
+        joinMode: savedSession.joinMode,
+        lotId: savedSession.lotId,
+      });
 
       if (savedSession.mode === "shop") {
         world.setMode("shop");

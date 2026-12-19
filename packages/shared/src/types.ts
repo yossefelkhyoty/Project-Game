@@ -270,6 +270,7 @@ export interface PlacedFurnitureRecord {
   gx: number;
   gz: number;
   rot: number; // 0..3 (90 deg steps)
+  tier?: number; // 1..3 for upgradeable display units
   productA: string;
   countA: number;
   productB: string;

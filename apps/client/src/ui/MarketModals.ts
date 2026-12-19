@@ -10,6 +10,7 @@ import type {
   PlacedFurnitureRecord,
 } from "@mashro3/shared/types";
 import { FURNITURE_TO_SPRITE_KEY, renderSpriteThumb, shelfSpriteForRatio, spriteUrl } from "../assets/supermarketSprites";
+import { renderInlineShelfUpgradeBanner } from "../engine/FurnitureUpgradeSystem";
 
 export interface ProductStateView {
   id: string;
@@ -50,6 +51,8 @@ export interface HeldBoxView {
   emoji: string;
   units: number;
   maxUnits: number;
+  boxCount?: number;
+  extraBoxes?: Array<{ productId: string; labelAr: string; emoji: string; units: number }>;
 }
 
 export function formatDayClock(minutes: number): string {
@@ -374,6 +377,9 @@ export function renderShelfInspectModal(opts: {
   products: ProductStateView[];
   heldBox: HeldBoxView | null;
   sidewalkBoxes?: SidewalkBoxView[];
+  readOnly?: boolean;
+  cash?: number;
+  shopLevel?: number;
 }): string {
   const f = opts.furniture;
 
@@ -479,7 +485,21 @@ export function renderShelfInspectModal(opts: {
         </div>
 
         ${
-          canStock
+          !opts.readOnly
+            ? renderInlineShelfUpgradeBanner({
+                furniture: f,
+                cash: opts.cash ?? 0,
+                shopLevel: opts.shopLevel ?? 1,
+              })
+            : ""
+        }
+
+        ${
+          opts.readOnly
+            ? `<div class="saber-tip" style="margin-bottom:8px; padding:7px 10px; background:#e7f6f3; border-color:#1F4B4F; color:#1F4B4F; font-size:12px;">
+                 👀 <b>وضع الزيارة (للمشاهدة فقط)</b> — بتتفرج على أسعار ومنتجات المحل بدون تعديل.
+               </div>`
+            : canStock
             ? `<div class="saber-tip" style="margin-bottom:8px; padding:7px 10px; display:flex; align-items:center; gap:8px; ${!heldCompatible ? "border-color:#d63c2f; background:#ffe7e4;" : ""}">
                  ${renderSpriteThumb(opts.heldBox!.productId, opts.heldBox!.emoji, 30, "product")}
                  <span style="font-size:12px;">
@@ -544,7 +564,13 @@ export function renderShelfInspectModal(opts: {
                   ${unitBars}
                 </div>
                 ${
-                  canStock
+                  opts.readOnly
+                    ? prod
+                      ? `<div style="display:flex; align-items:center; justify-content:center;">
+                           <b style="font-size:11px; color:#1F4B4F; background:#eef8f5; padding:2px 8px; border-radius:999px;">💰 السعر: ${prod.retailPrice} ج.م</b>
+                         </div>`
+                      : `<div style="font-size:10px; color:#8ba1a3; text-align:center;">خانة فاضية</div>`
+                    : canStock
                     ? canPlaceHere
                       ? `<div style="display:flex; gap:3px;">
                            <button class="clay-btn btn-primary" style="flex:1; font-size:10.5px; padding:3px 4px;" data-stock-slot="${idx}:1">+1</button>

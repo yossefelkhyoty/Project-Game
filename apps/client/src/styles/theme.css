@@ -324,10 +324,10 @@ body,
 /* Bottom-Center Floating Clay Action Dock */
 .bottom-action-dock {
   position: fixed;
-  bottom: 36px;
+  bottom: 32px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 15;
+  z-index: 25;
   pointer-events: auto;
   display: flex;
   align-items: center;
@@ -338,6 +338,37 @@ body,
   border: 2.5px solid rgba(178, 134, 92, 0.32);
   border-radius: 22px;
   box-shadow: 0 5px 0 rgba(168, 122, 80, 0.2), 0 14px 28px rgba(18, 41, 43, 0.2), inset 0 2px 0 rgba(255,255,255,0.95);
+}
+
+.contextual-action-banner {
+  position: fixed;
+  bottom: 118px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 40;
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  white-space: nowrap;
+  max-width: 90vw;
+  padding: 8px 18px;
+  border-radius: 999px;
+  color: #FFF9EE;
+  background: linear-gradient(135deg, #1F4B4F, #2D6C72);
+  border: 2px solid rgba(255, 248, 235, 0.72);
+  box-shadow: 0 8px 22px rgba(15, 34, 36, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+  font-size: 12.5px;
+  font-weight: 800;
+}
+.contextual-action-banner.is-box {
+  background: linear-gradient(135deg, #9a5f32, #c9864c);
+}
+.contextual-action-banner .clay-btn {
+  flex-shrink: 0;
+  padding: 4px 12px;
+  font-size: 11.5px;
 }
 
 .dock-tile-btn {
@@ -367,8 +398,9 @@ body,
 @media (max-width: 820px) {
   .top-hud { flex-wrap: wrap; }
   .left-tasks-dock { display: none; }
-  .bottom-action-dock { bottom: 32px; gap: 5px; padding: 5px 7px; }
+  .bottom-action-dock { bottom: 30px; gap: 5px; padding: 5px 7px; }
   .dock-tile-btn { width: 54px; height: 50px; font-size: 9.5px; }
+  .contextual-action-banner { bottom: 102px; font-size: 11px; gap: 8px; padding: 6px 12px; max-width: 94vw; }
 }
 
 .stat-pill {
@@ -444,7 +476,7 @@ body,
   inset: 0;
   background: rgba(31, 75, 79, 0.56);
   backdrop-filter: blur(5px);
-  z-index: 50;
+  z-index: 5000;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -576,42 +608,77 @@ body,
   background: var(--coral);
 }
 
-/* Toast notifications */
+/* Top-level toast notification layer (never blocked by bottom dock or HUD modals) */
+#toast-layer,
 .toast-container {
   position: fixed;
   top: 76px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 60;
+  z-index: 9999;
   display: flex;
   flex-direction: column;
+  align-items: center;
   gap: 8px;
   pointer-events: none;
+  width: min(92vw, 460px);
 }
 
 .toast-item {
-  background: var(--teal);
-  color: #fff;
-  padding: 9px 18px;
-  border-radius: 999px;
+  pointer-events: auto;
+  background: #f2e4cb;
+  color: #1f4b4f;
+  border: 2.5px solid rgba(31, 75, 79, 0.25);
+  padding: 9px 14px 9px 12px;
+  border-radius: 18px;
   font-weight: 800;
   font-size: 13px;
-  box-shadow: var(--shadow);
-  animation: popIn 0.2s ease;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  box-shadow: 0 12px 26px rgba(18, 41, 43, 0.22), inset 0 2px rgba(255, 255, 255, 0.78);
+  animation: toastSlideDown 0.22s ease-out;
+  max-width: 100%;
 }
 
 .toast-item.error {
-  background: #b53d2a;
+  background: #fdeae5;
+  color: #9b2617;
+  border-color: #f07a5b;
 }
 
 .toast-item.success {
-  background: #2f7a68;
+  background: #e6f7f2;
+  color: #165e4d;
+  border-color: #7fbfb0;
 }
 
-@keyframes popIn {
+.toast-close-btn {
+  pointer-events: auto;
+  border: none;
+  background: rgba(31, 75, 79, 0.1);
+  color: inherit;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  font-size: 11px;
+  font-weight: 900;
+  cursor: pointer;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.toast-close-btn:hover {
+  background: rgba(31, 75, 79, 0.2);
+}
+
+@keyframes toastSlideDown {
   from {
     opacity: 0;
-    transform: translateY(-8px) scale(0.96);
+    transform: translateY(-12px) scale(0.96);
   }
   to {
     opacity: 1;
@@ -766,7 +833,12 @@ body,
 }
 
 .hover-prompt {
-  bottom: 114px;
+  bottom: 118px;
+  max-width: 90vw;
+  z-index: 38;
+}
+body.has-context-banner .hover-prompt {
+  bottom: 170px;
 }
 
 /* ---------- 3D HUD layer: minimap, keycaps, big map ---------- */
@@ -902,7 +974,7 @@ body.fps-mode #hud3d .xhair {
 .bigmap {
   position: fixed;
   inset: 0;
-  z-index: 40;
+  z-index: 5000;
   background: rgba(15, 32, 34, 0.72);
   backdrop-filter: blur(6px);
   display: flex;
@@ -2122,6 +2194,168 @@ body.touch-ui-on.hud-panel-open #touch-pad .tc-actions {
    opens the full map instead. */
 @media (max-width: 760px) {
   body.touch-ui-on #mini-wrap {
+    display: none;
+  }
+}
+
+/* Hide floating HUD widgets, minimap & world prompts cleanly whenever ANY modal is open */
+body.modal-open #mini-wrap,
+body.modal-open .keycap-row,
+body.modal-open .hover-prompt,
+body.modal-open .contextual-action-banner,
+body.modal-open .controls-hint,
+body.modal-open .bottom-action-dock,
+body.modal-open .left-tasks-dock,
+body.modal-open .right-drawer-wrap,
+body.modal-open #hud3d .xhair {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+/* Centered City Competition Leaderboard Modal */
+.competition-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 5000;
+  background: rgba(18, 38, 40, 0.56);
+  backdrop-filter: blur(6px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  direction: rtl;
+  pointer-events: auto;
+}
+
+.competition-modal {
+  width: min(760px, 92vw);
+  max-height: 75vh;
+  background: #FFF8EB;
+  border: 3px solid #E8B04B;
+  border-radius: 24px;
+  padding: 14px 16px;
+  color: #1F4B4F;
+  box-shadow: 0 24px 60px rgba(15, 32, 34, 0.42), inset 0 2px 0 rgba(255, 255, 255, 0.9);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow: hidden;
+}
+
+.competition-modal-head {
+  background: linear-gradient(135deg, #1F4B4F, #2B676D);
+  color: #FFF8EB;
+  border-radius: 16px;
+  padding: 11px 14px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+.competition-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+  padding-left: 2px;
+}
+
+.competition-row {
+  display: grid;
+  grid-template-columns: 48px minmax(185px, 1.55fr) 102px 66px 66px 62px 92px;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 16px;
+  background: #FFFDF8;
+  border: 2.5px solid rgba(31, 75, 79, 0.14);
+}
+
+.competition-row.is-me {
+  background: #FFF4DF;
+  border-color: #E8B04B;
+}
+
+.competition-rank {
+  font-size: 20px;
+  font-weight: 900;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.competition-store-cell {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.competition-store-title-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+
+.competition-store-name {
+  font-size: 13.5px;
+  font-weight: 900;
+  color: #1F4B4F;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.competition-badge {
+  font-size: 10px;
+  padding: 2px 7px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.competition-store-sub {
+  font-size: 11px;
+  color: #5a7577;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.competition-metric {
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  white-space: nowrap;
+}
+
+.competition-metric span {
+  font-size: 10px;
+  color: #6b8486;
+  font-weight: 800;
+}
+
+.competition-metric b {
+  font-size: 13px;
+  font-weight: 900;
+}
+
+.competition-metric small {
+  font-size: 10px;
+  color: #5a7577;
+  font-weight: 700;
+}
+
+@media (max-width: 720px) {
+  .competition-row {
+    grid-template-columns: 40px 1fr auto;
+    gap: 6px;
+  }
+  .competition-metric {
     display: none;
   }
 }

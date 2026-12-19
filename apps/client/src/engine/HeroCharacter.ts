@@ -37,7 +37,7 @@ interface CharacterStyleDef {
   capColor?: number;
   glasses?: "none" | "round" | "square";
   neckAccessory?: "none" | "tie_suspenders" | "headphones";
-  prop: "selfie" | "clipboard" | "gamepad" | "cash" | "cake" | "cup" | "camera";
+  prop: "none" | "selfie" | "clipboard" | "gamepad" | "cash" | "cake" | "cup" | "camera";
 }
 
 const CHARACTER_PRESETS: Record<CharacterPresetId, CharacterStyleDef> = {
@@ -68,7 +68,7 @@ const CHARACTER_PRESETS: Record<CharacterPresetId, CharacterStyleDef> = {
     beard: "trimmed",
     glasses: "none",
     neckAccessory: "none",
-    prop: "selfie",
+    prop: "none",
   },
   // Image 2 (aa1363c7): Ops Gamer — spiky brown hair, square black glasses, neck headphones, mint & coral raglan hoodie, gamepad
   ops: {
@@ -146,7 +146,7 @@ const CHARACTER_PRESETS: Record<CharacterPresetId, CharacterStyleDef> = {
     beard: "trimmed",
     glasses: "square",
     neckAccessory: "none",
-    prop: "camera",
+    prop: "none",
   },
 };
 
@@ -338,12 +338,15 @@ export class HeroCharacterRig extends THREE.Group {
         capMat,
       );
       dome.position.set(0, 0.03, -0.01);
-      // Backwards baseball visor pointing behind (-z)
-      const visor = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 0.028, 12, 1, false, -0.9, 1.8), capMat);
-      visor.rotation.x = 0.25;
-      visor.position.set(0, 0.045, -0.22);
+      // Backwards baseball visor pointing behind (-z) sloping cleanly downward
+      const visor = new THREE.Mesh(new THREE.CylinderGeometry(0.145, 0.165, 0.024, 14, 1, false, -0.95, 1.9), capMat);
+      visor.rotation.order = "YXZ";
       visor.rotation.y = Math.PI;
-      this.headGroup.add(dome, visor);
+      visor.rotation.x = 0.28;
+      visor.position.set(0, 0.024, -0.195);
+      const capBtn = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.01, 10), capMat);
+      capBtn.position.set(0, 0.252, -0.01);
+      this.headGroup.add(dome, visor, capBtn);
     }
 
     // Beard / Mustache

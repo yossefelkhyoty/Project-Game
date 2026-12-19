@@ -1,4 +1,5 @@
 import { clamp, safeInt } from "./economy";
+import { getFurnitureTierSpec } from "./FurnitureUpgradeSystem";
 import { pickNonRepetitiveTasks } from "./progression";
 import type {
   DepartmentDef,
@@ -428,8 +429,9 @@ export function pickFreshLiveTasks(count = 3, excludeTitles: string[] = []): Liv
 
 export const SHOP_EXPANSIONS = [
   { tier: 1, gridSize: 10, labelAr: "مساحة 10×10 (الأساسية)", cost: 0 },
-  { tier: 2, gridSize: 16, labelAr: "توسعة 16×16 (متوسط)", cost: 1600 },
-  { tier: 3, gridSize: 24, labelAr: "توسعة 24×24 (هايبر ماركت)", cost: 3200 },
+  { tier: 2, gridSize: 14, labelAr: "توسعة 14×14 (سوبر ماركت)", cost: 1600 },
+  { tier: 3, gridSize: 18, labelAr: "توسعة 18×18 (ماركت كبير)", cost: 2600 },
+  { tier: 4, gridSize: 24, labelAr: "توسعة 24×24 (هايبر ماركت)", cost: 4200 },
 ] as const;
 
 export function getGridSizeForTier(tier: number): number {
@@ -550,9 +552,26 @@ export function validateCardAmount(totalDue: number, enteredAmount: number): boo
 export const SHOP_FLOOR_BOUNDS = {
   minX: -6.85,
   maxX: 6.85,
-  minZ: -17.86,
-  maxZ: -6.38,
+  minZ: -15.6,
+  maxZ: -4.82,
 } as const;
+
+export function getShopFloorBoundsForGrid(gridSize: number): {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+} {
+  const extra = Math.max(0, Math.round(gridSize) - 10);
+  const expandX = extra * 0.14;
+  const expandZ = extra * 0.03;
+  return {
+    minX: Math.round((SHOP_FLOOR_BOUNDS.minX - expandX) * 100) / 100,
+    maxX: Math.round((SHOP_FLOOR_BOUNDS.maxX + expandX) * 100) / 100,
+    minZ: Math.round((SHOP_FLOOR_BOUNDS.minZ - expandZ) * 100) / 100,
+    maxZ: SHOP_FLOOR_BOUNDS.maxZ,
+  };
+}
 
 export const FURNITURE_PHYSICAL_DIMS: Record<FurnitureKind, { w: number; d: number; h: number }> = {
   shelf_mint: { w: 1.71, d: 0.96, h: 1.65 },
@@ -566,51 +585,66 @@ export const FURNITURE_PHYSICAL_DIMS: Record<FurnitureKind, { w: number; d: numb
   dept_coffee_slushie: { w: 2.05, d: 1.12, h: 1.52 },
 };
 
-export const SHOP_EXCLUSION_ZONES: Array<{
+export function getShopExclusionZonesForGrid(gridSize: number): Array<{
   id: string;
   labelAr: string;
   minX: number;
   maxX: number;
   minZ: number;
   maxZ: number;
-}> = [
-  { id: "front_door", labelAr: "باب المحل الرئيسي", minX: -1.85, maxX: 1.85, minZ: -7.75, maxZ: -6.38 },
-  { id: "backroom_door", labelAr: "باب غرفة المخزن", minX: 3.05, maxX: 5.15, minZ: -17.86, maxZ: -16.85 },
-  { id: "pc_desk", labelAr: "مكتب كمبيوتر MarketOS", minX: -6.5, maxX: -5.45, minZ: -14.85, maxZ: -13.15 },
-];
+}> {
+  const bounds = getShopFloorBoundsForGrid(gridSize);
+  return [
+    { id: "front_door", labelAr: "باب المحل الرئيسي", minX: -1.85, maxX: 1.85, minZ: bounds.maxZ - 1.37, maxZ: bounds.maxZ },
+    { id: "backroom_door", labelAr: "باب غرفة المخزن", minX: 3.05, maxX: 5.15, minZ: bounds.minZ, maxZ: bounds.minZ + 1.01 },
+    { id: "pc_desk", labelAr: "مكتب كمبيوتر MarketOS", minX: bounds.minX + 0.35, maxX: bounds.minX + 1.4, minZ: -13.65, maxZ: -11.95 },
+  ];
+}
+
+export const SHOP_EXCLUSION_ZONES = getShopExclusionZonesForGrid(10);
 
 export function getBlueprintGridCounts(gridSize: number): { cols: number; rows: number; cellW: number; cellD: number } {
-  const gs = Math.max(4, gridSize);
-  const cols = gs <= 10 ? 24 : gs <= 16 ? 32 : 40;
-  const rows = gs <= 10 ? 20 : gs <= 16 ? 26 : 34;
-  const totalW = SHOP_FLOOR_BOUNDS.maxX - SHOP_FLOOR_BOUNDS.minX;
-  const totalD = SHOP_FLOOR_BOUNDS.maxZ - SHOP_FLOOR_BOUNDS.minZ;
+  const bounds = getShopFloorBoundsForGrid(gridSize);
+  const totalW = bounds.maxX - bounds.minX;
+  const totalD = bounds.maxZ - bounds.minZ;
+  const cols = Math.max(16, Math.round(totalW / 0.57));
+  const rows = Math.max(14, Math.round(totalD / 0.574));
   return { cols, rows, cellW: totalW / cols, cellD: totalD / rows };
 }
 
-export function getFurniturePhysicalDims(kind: FurnitureKind | string, furnitureId?: string): { w: number; d: number; h: number } {
+export function getFurniturePhysicalDims(
+  kind: FurnitureKind | string,
+  furnitureId?: string,
+  tier = 1,
+): { w: number; d: number; h: number } {
   if (furnitureId === "furn_counter_1" && kind === "counter_coral") {
     return { w: 3.85, d: 1.14, h: 1.05 };
+  }
+  const tierSpec = getFurnitureTierSpec(kind, tier);
+  if (tierSpec) {
+    return tierSpec.dims;
   }
   return FURNITURE_PHYSICAL_DIMS[kind as FurnitureKind] ?? { w: 1.4, d: 0.85, h: 1.5 };
 }
 
 export function shopGridToWorld(gx: number, gz: number, gridSize: number): { x: number; z: number } {
   const gs = Math.max(4, gridSize);
-  const totalW = SHOP_FLOOR_BOUNDS.maxX - SHOP_FLOOR_BOUNDS.minX;
-  const totalD = SHOP_FLOOR_BOUNDS.maxZ - SHOP_FLOOR_BOUNDS.minZ;
+  const bounds = getShopFloorBoundsForGrid(gs);
+  const totalW = bounds.maxX - bounds.minX;
+  const totalD = bounds.maxZ - bounds.minZ;
   return {
-    x: SHOP_FLOOR_BOUNDS.minX + ((gx + 0.5) / gs) * totalW,
-    z: SHOP_FLOOR_BOUNDS.minZ + ((gz + 0.5) / gs) * totalD,
+    x: bounds.minX + ((gx + 0.5) / gs) * totalW,
+    z: bounds.minZ + ((gz + 0.5) / gs) * totalD,
   };
 }
 
 export function worldToShopGrid(wx: number, wz: number, gridSize: number): { gx: number; gz: number } {
   const gs = Math.max(4, gridSize);
-  const totalW = SHOP_FLOOR_BOUNDS.maxX - SHOP_FLOOR_BOUNDS.minX;
-  const totalD = SHOP_FLOOR_BOUNDS.maxZ - SHOP_FLOOR_BOUNDS.minZ;
-  const gx = ((wx - SHOP_FLOOR_BOUNDS.minX) / totalW) * gs - 0.5;
-  const gz = ((wz - SHOP_FLOOR_BOUNDS.minZ) / totalD) * gs - 0.5;
+  const bounds = getShopFloorBoundsForGrid(gs);
+  const totalW = bounds.maxX - bounds.minX;
+  const totalD = bounds.maxZ - bounds.minZ;
+  const gx = ((wx - bounds.minX) / totalW) * gs - 0.5;
+  const gz = ((wz - bounds.minZ) / totalD) * gs - 0.5;
   return {
     gx: Math.round(clamp(gx, -0.5, gs - 0.5) * 1000) / 1000,
     gz: Math.round(clamp(gz, -0.5, gs - 0.5) * 1000) / 1000,
@@ -618,8 +652,8 @@ export function worldToShopGrid(wx: number, wz: number, gridSize: number): { gx:
 }
 
 export function getFurnitureWorldCenter(f: Pick<PlacedFurnitureRecord, "id" | "gx" | "gz">, gridSize: number): { x: number; z: number } {
-  if (f.id === "furn_counter_1" && Math.abs(f.gx - 2) < 0.01 && Math.abs(f.gz - 7) < 0.01) {
-    return { x: -4.2, z: -9.2 };
+  if (gridSize === 10 && f.id === "furn_counter_1" && Math.abs(f.gx - 2) < 0.01 && Math.abs(f.gz - 7) < 0.01) {
+    return { x: -4.2, z: -8.0 };
   }
   return shopGridToWorld(f.gx, f.gz, gridSize);
 }
@@ -628,8 +662,9 @@ export function getFurnitureRotatedAABB(
   kind: FurnitureKind | string,
   rot: number,
   furnitureId?: string,
+  tier = 1,
 ): { w: number; d: number; halfX: number; halfZ: number; theta: number } {
-  const dims = getFurniturePhysicalDims(kind, furnitureId);
+  const dims = getFurniturePhysicalDims(kind, furnitureId, tier);
   const theta = (((rot % 4) + 4) % 4) * (Math.PI / 2);
   const c = Math.abs(Math.cos(theta));
   const s = Math.abs(Math.sin(theta));
@@ -653,6 +688,7 @@ export function snapShopWorldPosition(
   rot: number,
   gridSize: number,
   furnitureId?: string,
+  tier = 1,
 ): {
   cx: number;
   cz: number;
@@ -663,12 +699,13 @@ export function snapShopWorldPosition(
   wallFlush: { left: boolean; right: boolean; back: boolean; front: boolean };
   cellSpan: { cols: number; rows: number };
 } {
-  const { halfX, halfZ } = getFurnitureRotatedAABB(kind, rot, furnitureId);
+  const bounds = getShopFloorBoundsForGrid(gridSize);
+  const { halfX, halfZ } = getFurnitureRotatedAABB(kind, rot, furnitureId, tier);
   const { cellW, cellD } = getBlueprintGridCounts(gridSize);
-  const minCx = SHOP_FLOOR_BOUNDS.minX + halfX;
-  const maxCx = SHOP_FLOOR_BOUNDS.maxX - halfX;
-  const minCz = SHOP_FLOOR_BOUNDS.minZ + halfZ;
-  const maxCz = SHOP_FLOOR_BOUNDS.maxZ - halfZ;
+  const minCx = bounds.minX + halfX;
+  const maxCx = bounds.maxX - halfX;
+  const minCz = bounds.minZ + halfZ;
+  const maxCz = bounds.maxZ - halfZ;
 
   const snapThreshold = 0.36;
   let cx = clamp(wx, minCx, maxCx);
@@ -680,7 +717,7 @@ export function snapShopWorldPosition(
     cx = maxCx;
   } else {
     // Snap outer left edge to graph-paper column line
-    const snappedLeft = SHOP_FLOOR_BOUNDS.minX + Math.round((cx - halfX - SHOP_FLOOR_BOUNDS.minX) / cellW) * cellW;
+    const snappedLeft = bounds.minX + Math.round((cx - halfX - bounds.minX) / cellW) * cellW;
     cx = clamp(snappedLeft + halfX, minCx, maxCx);
   }
 
@@ -690,7 +727,7 @@ export function snapShopWorldPosition(
     cz = maxCz;
   } else {
     // Snap outer back edge to graph-paper row line
-    const snappedBack = SHOP_FLOOR_BOUNDS.minZ + Math.round((cz - halfZ - SHOP_FLOOR_BOUNDS.minZ) / cellD) * cellD;
+    const snappedBack = bounds.minZ + Math.round((cz - halfZ - bounds.minZ) / cellD) * cellD;
     cz = clamp(snappedBack + halfZ, minCz, maxCz);
   }
 
@@ -749,27 +786,29 @@ export function checkRotatedFootprintPlacement(
   excludeId?: string,
   kind: FurnitureKind | string = "shelf_mint",
   rot = 0,
+  tier = 1,
 ): { valid: boolean; reasonAr?: string; conflictId?: string } {
   if (!Number.isFinite(gx) || !Number.isFinite(gz)) {
     return { valid: false, reasonAr: "إحداثيات غير صالحة!" };
   }
+  const bounds = getShopFloorBoundsForGrid(gridSize);
   const candCenter =
-    excludeId === "furn_counter_1" && Math.abs(gx - 2) < 0.01 && Math.abs(gz - 7) < 0.01
+    gridSize === 10 && excludeId === "furn_counter_1" && Math.abs(gx - 2) < 0.01 && Math.abs(gz - 7) < 0.01
       ? { x: -4.2, z: -9.2 }
       : shopGridToWorld(gx, gz, gridSize);
-  const candBox = getFurnitureRotatedAABB(kind, rot, excludeId);
+  const candBox = getFurnitureRotatedAABB(kind, rot, excludeId, tier);
 
   const wallTol = 0.03;
   if (
-    candCenter.x - candBox.halfX < SHOP_FLOOR_BOUNDS.minX - wallTol ||
-    candCenter.x + candBox.halfX > SHOP_FLOOR_BOUNDS.maxX + wallTol ||
-    candCenter.z - candBox.halfZ < SHOP_FLOOR_BOUNDS.minZ - wallTol ||
-    candCenter.z + candBox.halfZ > SHOP_FLOOR_BOUNDS.maxZ + wallTol
+    candCenter.x - candBox.halfX < bounds.minX - wallTol ||
+    candCenter.x + candBox.halfX > bounds.maxX + wallTol ||
+    candCenter.z - candBox.halfZ < bounds.minZ - wallTol ||
+    candCenter.z + candBox.halfZ > bounds.maxZ + wallTol
   ) {
     return { valid: false, reasonAr: "القطعة خارجة بره حيطان المحل!" };
   }
 
-  for (const zone of SHOP_EXCLUSION_ZONES) {
+  for (const zone of getShopExclusionZonesForGrid(gridSize)) {
     if (
       candCenter.x + candBox.halfX > zone.minX + 0.04 &&
       candCenter.x - candBox.halfX < zone.maxX - 0.04 &&
@@ -792,7 +831,7 @@ export function checkRotatedFootprintPlacement(
   for (const f of furniture) {
     if (excludeId && f.id === excludeId) continue;
     const fc = getFurnitureWorldCenter(f, gridSize);
-    const fb = getFurnitureRotatedAABB(f.kind, f.rot, f.id);
+    const fb = getFurnitureRotatedAABB(f.kind, f.rot, f.id, f.tier || 1);
     const b = {
       cx: fc.x,
       cz: fc.z,
@@ -820,8 +859,9 @@ export function isValidGridPlacement(
   excludeId?: string,
   kind: FurnitureKind | string = "shelf_mint",
   rot = 0,
+  tier = 1,
 ): boolean {
-  return checkRotatedFootprintPlacement(furniture, gridSize, gx, gz, excludeId, kind, rot).valid;
+  return checkRotatedFootprintPlacement(furniture, gridSize, gx, gz, excludeId, kind, rot, tier).valid;
 }
 
 /**
@@ -944,6 +984,8 @@ export const WALL_THEMES: WallThemeDef[] = [
   { id: "exposed_brick", titleAr: "طوب أحمر عصري", emoji: "🏛️", wallHex: "#C87358", trimHex: "#4B352A", cost: 640, ambienceBonus: 19 },
 ];
 
+export const HAND_TROLLEY_CAPACITY = 3;
+
 export const DECOR_PROPS_CATALOG: DecorPropDef[] = [
   { id: "potted_plant", titleAr: "نباتات زينة داخلية", emoji: "🪴", cost: 220, ambienceBonus: 8, descAr: "أصص زرع طبيعية تحركها وتلفها بحرية." },
   { id: "neon_open_sign", titleAr: "لافتة نيون مضيئة", emoji: "✨", cost: 320, ambienceBonus: 10, descAr: "لافتة نيون جذابة تحطها في أي مكان." },
@@ -952,7 +994,26 @@ export const DECOR_PROPS_CATALOG: DecorPropDef[] = [
   { id: "fairy_lights", titleAr: "إضاءة زينة دافئة", emoji: "💡", cost: 290, ambienceBonus: 9, descAr: "حبل أنوار دافئ فوق الممرات." },
   { id: "pendant_lamps", titleAr: "نجف إضاءة مودرن", emoji: "🛋️", cost: 450, ambienceBonus: 14, descAr: "إضاءة احترافية للمنتجات." },
   { id: "wall_poster", titleAr: "بوسترات عروض الحي", emoji: "🖼️", cost: 180, ambienceBonus: 6, descAr: "لوحات دعائية أنيقة على الحوائط." },
+  { id: "fawry_kiosk", titleAr: "ماكينة دفع فواتير (فوري)", emoji: "💳", cost: 380, ambienceBonus: 8, descAr: "+6 هايب · +15 ج.م عمولة فواتير مع كل زبون" },
+  { id: "chalkboard_easel", titleAr: "سبورة عروض الشارع", emoji: "🪧", cost: 140, ambienceBonus: 6, descAr: "+5 هايب · بتجذب المارة لمدخل المحل" },
+  { id: "convex_mirror", titleAr: "مرآة أمان محدبة للزوايا", emoji: "🪞", cost: 220, ambienceBonus: 5, descAr: "+حماية 50% · تكشف الحرامية قبل الهروب" },
+  { id: "pvc_curtain", titleAr: "ستارة عزل للمخزن PVC", emoji: "🧊", cost: 190, ambienceBonus: 9, descAr: "+8 نظافة · تقلل الأتربة وتحافظ على برودة المحل" },
 ];
+
+export function calcRealismDecorBonuses(ownedDecorIds: string[]): {
+  hypeBonus: number;
+  securityBonus: number;
+  cleanlinessBonus: number;
+  passiveIncomePerCheckout: number;
+} {
+  const has = (id: string) => ownedDecorIds.includes(id);
+  return {
+    hypeBonus: (has("fawry_kiosk") ? 6 : 0) + (has("chalkboard_easel") ? 5 : 0),
+    securityBonus: has("convex_mirror") ? 0.5 : 0,
+    cleanlinessBonus: has("pvc_curtain") ? 8 : 0,
+    passiveIncomePerCheckout: has("fawry_kiosk") ? 15 : 0,
+  };
+}
 
 export function calcAmbienceScore(
   floorThemeId: string,

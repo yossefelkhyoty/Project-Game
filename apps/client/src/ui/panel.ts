@@ -13,9 +13,17 @@ import {
   calcSafePurchaseCost,
   getChapterForXp,
   getShopLevelInfo,
+  isRivalLotId,
   normalizeInviteCode,
   type CharacterSkinId,
+  type CityStoreLeaderboardEntry,
+  type CityStoreSummary,
+  type ElectricityBreakdown,
+  type GlobalLeaderboardSort,
+  type MultiplayerJoinMode,
   type ProjectSummary,
+  type StoreRatingBreakdown,
+  type SupermarketLotId,
 } from "@mashro3/shared";
 import districtJson from "@mashro3/shared/district";
 import type {
@@ -33,6 +41,8 @@ import type {
   ShiftSummary,
 } from "@mashro3/shared/types";
 import { net, type GroupInfo } from "../net";
+import { audioManager } from "../audio/AudioManager";
+import { hudModalManager } from "./HUDModalManager";
 import { sfx } from "../audio/sfx";
 import {
   renderEmptyPlotPreviewSvg,
@@ -46,11 +56,21 @@ import {
   type ProductStateView,
   type SidewalkBoxView,
 } from "./MarketModals";
-import { characterSpriteUrl, renderCurrencyThumb, spriteUrl } from "../assets/supermarketSprites";
+import {
+  characterSpriteUrl,
+  directionalSpriteUrl,
+  normalizeRotationIndex,
+  renderCurrencyThumb,
+  spriteUrl,
+} from "../assets/supermarketSprites";
 import { renderMarketOS } from "./MarketOS";
 import { renderCashierUI } from "./CashierUI";
 import { renderAuthScreen, renderProfileSetupModal } from "./AuthUI";
 import { renderProjectHub } from "./ProjectHubUI";
+import { renderMainMenuUI } from "./MainMenuUI";
+import { renderBuildModeUpgradeCard } from "../engine/FurnitureUpgradeSystem";
+import { renderJoinModeSelectorModal } from "./LobbyUI";
+import { renderCompetitionLeaderboardModal, renderCompetitionPill } from "./CompetitionBoard";
 
 const district = districtJson as DistrictDefinition;
 
@@ -61,6 +81,16 @@ export interface StreetPlayerSummary {
   role: RoleId;
   x: number;
   y: number;
+}
+
+export interface CityJoinRequest {
+  cityRoomKey: string;
+  joinMode: MultiplayerJoinMode;
+  role: RoleId;
+  targetStoreId?: string;
+  lotId?: SupermarketLotId;
+  project: ProjectSummary;
+  isNewProject: boolean;
 }
 
 export interface UiHandlers {
@@ -91,11 +121,15 @@ export interface UiHandlers {
   onFocusCheckout?: (active: boolean) => void;
   onCashierScanEffect?: (scannedMask?: number[]) => void;
   onToggleBuildMode?: () => void;
+  onSelectBuildFurniture?: (furnitureId: string | null) => void;
   onRotatePlacement?: (deltaStep: number) => void;
   onCancelPlacement?: () => void;
   onSellHeldFurniture?: () => void;
   onLogoutToMenu?: () => void;
-  onLaunchProject?: (project: ProjectSummary) => Promise<void>;
+  onLaunchProject?: (project: ProjectSummary, isNewProject?: boolean) => Promise<void>;
+  onLaunchCityJoin?: (req: CityJoinRequest) => Promise<void>;
+  onVisitStore?: (storeId: string) => void;
+  onSkipCinematic?: () => void;
   onSkinChange?: (skin: CharacterSkinId) => void;
 }
 
@@ -116,6 +150,13 @@ export class GameUiController {
   private hubCreatingSlotIdx: number | null = null;
   private hubNewShopName = "";
   private hubConfirmDeleteId: string | null = null;
+  private startCreatingNew = false;
+  private startError = "";
+  private mmMobileTab: "projects" | "friends" | "leaderboard" = "projects";
+  private mmLeaderboardSort: GlobalLeaderboardSort = "cash";
+  private mmFriendSearchDraft = "";
+  private mmFriendMsg = "";
+  private mmSocialLoading = false;
   private profileModalOpen = false;
   private profileDraftName = "";
   private profileDraftSkin: CharacterSkinId = "manager";
@@ -131,6 +172,42 @@ export class GameUiController {
   private tasksCollapsed = false;
   private hudSettingsOpen = false;
   private helpOpen = false;
+  private ratingPopoverOpen = false;
+  private competitionBoardOpen = false;
+  private cityLeaderboard: CityStoreLeaderboardEntry[] = [];
+  private myStoreId = "store_lot_A";
+  private viewingStoreId = "store_lot_A";
+  private lobbyModeModal: {
+    open: boolean;
+    inviteCode: string;
+    cityRoomKey: string;
+    cityName: string;
+    stores: CityStoreSummary[];
+    availableLots: SupermarketLotId[];
+    joinMode: MultiplayerJoinMode;
+    targetStoreId: string;
+    selectedLotId: SupermarketLotId;
+    lockedRivalLotId?: SupermarketLotId;
+    competitiveProjectId: string;
+    competitiveShopName: string;
+    loading: boolean;
+    errorMsg: string;
+  } = {
+    open: false,
+    inviteCode: "",
+    cityRoomKey: "",
+    cityName: "الحي التجاري الكبير",
+    stores: [],
+    availableLots: ["lot_B", "lot_C", "lot_D"],
+    joinMode: "coop",
+    targetStoreId: "",
+    selectedLotId: "lot_B",
+    lockedRivalLotId: undefined,
+    competitiveProjectId: "__new__",
+    competitiveShopName: "",
+    loading: false,
+    errorMsg: "",
+  };
   private activeTab: RoleId = "manager";
   private selectedPlot: PlotSnapshot | null = null;
   private plots: Record<string, PlotSnapshot> = {};
@@ -166,6 +243,7 @@ export class GameUiController {
   private cashierCashStack: number[] = [];
   private cashierCardStr = "";
   private cashierShake = false;
+  private cinematicActive = false;
   private buildModeActive = false;
   private buildPlacementInfo: {
     active: boolean;
@@ -175,6 +253,8 @@ export class GameUiController {
     rotDeg: number;
     valid: boolean;
     moving?: boolean;
+    selectedFurnitureId?: string | null;
+    selectedFurnitureTier?: number;
   } = {
     active: false,
     kind: null,
@@ -183,18 +263,14 @@ export class GameUiController {
     rotDeg: 0,
     valid: true,
     moving: false,
+    selectedFurnitureId: null,
+    selectedFurnitureTier: 1,
   };
   private activeFurnitureId: string | null = null;
   private draftPrices: Record<string, number> = {};
-  private onboardingSkipped = localStorage.getItem("mashro3_onboard_skip") === "1";
+  private onboardingSkipped = false;
   private onboardingCollapsed = false;
-  private onboardingSteps: Record<string, boolean> = (() => {
-    try {
-      return JSON.parse(localStorage.getItem("mashro3_onboard_steps") || "{}");
-    } catch {
-      return {};
-    }
-  })();
+  private onboardingSteps: Record<string, boolean> = {};
 
   // Render stability guards so live 250ms server ticks never break button clicks or inputs
   private isPointerDown = false;
@@ -226,6 +302,7 @@ export class GameUiController {
     this.handlers = handlers;
     this.root = document.getElementById("ui-root")!;
     this.toastContainer = document.createElement("div");
+    this.toastContainer.id = "toast-layer";
     this.toastContainer.className = "toast-container";
     document.body.appendChild(this.toastContainer);
     this.hoverEl = document.createElement("div");
@@ -326,9 +403,40 @@ export class GameUiController {
         this.helpOpen = !this.helpOpen;
         this.render();
       }
-      if (e.code === "Escape" && this.helpOpen) {
-        this.helpOpen = false;
-        this.render();
+      if (e.code === "Escape" && this.joined) {
+        let closed = false;
+        if (this.activeFurnitureId) {
+          this.activeFurnitureId = null;
+          closed = true;
+        }
+        if (this.marketOsOpen) {
+          this.marketOsOpen = false;
+          closed = true;
+        }
+        if (this.hudSettingsOpen) {
+          this.hudSettingsOpen = false;
+          closed = true;
+        }
+        if (this.levelUnlocksOpen) {
+          this.levelUnlocksOpen = false;
+          closed = true;
+        }
+        if (this.ratingPopoverOpen) {
+          this.ratingPopoverOpen = false;
+          closed = true;
+        }
+        if (this.competitionBoardOpen) {
+          this.competitionBoardOpen = false;
+          closed = true;
+        }
+        if (this.helpOpen) {
+          this.helpOpen = false;
+          closed = true;
+        }
+        if (closed) {
+          this.render();
+          return;
+        }
       }
     });
     window.addEventListener("pointerdown", () => {
@@ -404,16 +512,37 @@ export class GameUiController {
   public showToast(text: string, type: "info" | "success" | "error" = "info") {
     const el = document.createElement("div");
     el.className = `toast-item ${type}`;
-    el.textContent = text;
+    const span = document.createElement("span");
+    span.textContent = text;
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "toast-close-btn";
+    closeBtn.textContent = "✕";
+    closeBtn.title = "إغلاق";
+    closeBtn.onclick = () => el.remove();
+    el.append(span, closeBtn);
     this.toastContainer.appendChild(el);
     if (type === "error") sfx.playAlert();
     else if (type === "success") sfx.playSuccess();
-    setTimeout(() => el.remove(), 3500);
+    setTimeout(() => {
+      if (el.isConnected) el.remove();
+    }, 3500);
+  }
+
+  public refreshLobby() {
+    if (!this.joined) {
+      this.renderLobby();
+    }
   }
 
   public setJoined(joined: boolean) {
     this.joined = joined;
     this.activeTab = net.role;
+    this.render();
+  }
+
+  public setCinematicActive(active: boolean) {
+    this.cinematicActive = active;
     this.render();
   }
 
@@ -490,6 +619,17 @@ export class GameUiController {
     });
   }
 
+  public updateCityCompetitionState(opts: {
+    leaderboard: CityStoreLeaderboardEntry[];
+    myStoreId: string;
+    viewingStoreId: string;
+  }) {
+    this.cityLeaderboard = opts.leaderboard;
+    this.myStoreId = opts.myStoreId || "store_lot_A";
+    this.viewingStoreId = opts.viewingStoreId || this.myStoreId;
+    this.scheduleStateRender();
+  }
+
   public updateShopSnapshot(
     snapshot: Record<string, unknown>,
     _orders: CustomerOrder[],
@@ -524,30 +664,16 @@ export class GameUiController {
   }
 
   private updateOnboardingProgress() {
-    let changed = false;
-    const mark = (k: string, cond: boolean) => {
-      if (cond && !this.onboardingSteps[k]) {
-        this.onboardingSteps[k] = true;
-        changed = true;
-      }
+    const serverSteps = (this.shopState.onboardingSteps as Record<string, boolean> | undefined) || {};
+    this.onboardingSteps = {
+      order: Boolean(serverSteps.order),
+      pickup: Boolean(serverSteps.pickup),
+      stock: Boolean(serverSteps.stock),
+      open: Boolean(serverSteps.open),
+      checkout: Boolean(serverSteps.checkout),
     };
-    const totalShelfUnits = this.furniture.reduce((sum, f) => {
-      if (f.slots && f.slots.length > 0) {
-        return sum + f.slots.reduce((s, slot) => s + slot.count, 0);
-      }
-      return sum + f.countA + f.countB;
-    }, 0);
-    mark("order", this.deliveries.length > 0 || this.sidewalkBoxes.length > 0 || Boolean(this.heldBox) || Number(this.shopState.shiftCosts || 0) > 0);
-    mark("pickup", Boolean(this.heldBox));
-    mark("stock", totalShelfUnits > 22);
-    mark("open", Boolean(this.shopState.shopOpen));
-    mark("checkout", Number(this.shopState.customersServed || 0) > 0);
-    if (changed) {
-      try {
-        localStorage.setItem("mashro3_onboard_steps", JSON.stringify(this.onboardingSteps));
-      } catch {
-        // ignore storage quota errors
-      }
+    if (typeof this.shopState.onboardingSkipped === "boolean") {
+      this.onboardingSkipped = this.shopState.onboardingSkipped;
     }
   }
 
@@ -576,15 +702,52 @@ export class GameUiController {
     rotDeg: number;
     valid: boolean;
     moving?: boolean;
+    selectedFurnitureId?: string | null;
+    selectedFurnitureTier?: number;
   }) {
     const changed =
       this.buildPlacementInfo.active !== info.active ||
       this.buildPlacementInfo.kind !== info.kind ||
       this.buildPlacementInfo.rotDeg !== info.rotDeg ||
       this.buildPlacementInfo.valid !== info.valid ||
-      Boolean(this.buildPlacementInfo.moving) !== Boolean(info.moving);
+      Boolean(this.buildPlacementInfo.moving) !== Boolean(info.moving) ||
+      this.buildPlacementInfo.selectedFurnitureId !== info.selectedFurnitureId ||
+      this.buildPlacementInfo.selectedFurnitureTier !== info.selectedFurnitureTier;
     this.buildPlacementInfo = info;
     if (changed) this.scheduleStateRender();
+  }
+
+  public async refreshMainMenuSocialData(force = false) {
+    if (this.mmSocialLoading && !force) return;
+    this.mmSocialLoading = true;
+    try {
+      await net.ensureAuthenticated();
+      await Promise.all([
+        net.fetchFriends(),
+        net.fetchGlobalLeaderboard(this.mmLeaderboardSort),
+      ]);
+      if (!this.joined && this.lobbyScreen === "main") {
+        this.renderLobby();
+      }
+    } finally {
+      this.mmSocialLoading = false;
+    }
+  }
+
+  public returnToMainMenu() {
+    this.joined = false;
+    this.mode = "street";
+    this.lobbyScreen = "main";
+    this.cashierCustomerId = null;
+    this.marketOsOpen = false;
+    this.activeFurnitureId = null;
+    this.shiftSummary = null;
+    this.buildModeActive = false;
+    this.competitionBoardOpen = false;
+    this.hudSettingsOpen = false;
+    this.helpOpen = false;
+    this.render();
+    void this.refreshMainMenuSocialData(true);
   }
 
   public triggerCashierError() {
@@ -597,7 +760,18 @@ export class GameUiController {
     }, 420);
   }
 
+  private isVisitorMode(): boolean {
+    return (
+      this.mode === "shop" &&
+      Boolean(this.viewingStoreId && this.myStoreId && this.viewingStoreId !== this.myStoreId)
+    );
+  }
+
   public openMarketOs(tab?: "orders" | "pricing" | "furniture" | "decor" | "finance") {
+    if (this.isVisitorMode()) {
+      this.showToast("👀 وضع الزيارة — للمشاهدة فقط! ارجع لمحلك لفتح MarketOS.", "info");
+      return;
+    }
     if (tab) this.marketOsTab = tab;
     this.marketOsOpen = true;
     this.render();
@@ -611,6 +785,10 @@ export class GameUiController {
   }
 
   public openCashier(customerId?: string) {
+    if (this.isVisitorMode()) {
+      this.showToast("👀 وضع الزيارة — للمشاهدة فقط! لا يمكنك استخدام كاشير المنافس.", "info");
+      return;
+    }
     const requested = customerId
       ? this.simCustomers.find((c) => c.id === customerId && c.cartItems.length > 0)
       : undefined;
@@ -663,8 +841,37 @@ export class GameUiController {
 
   private render() {
     if (!this.joined) {
+      audioManager.setShopMusicActive(false);
+      audioManager.setDucked(false);
       document.body.classList.remove("hud-panel-open");
+      hudModalManager.setOpen("panel_modal", false);
       this.renderLobby();
+      return;
+    }
+
+    audioManager.setShopMusicActive(this.mode === "shop" && Boolean(this.shopState.shopOpen) && !this.cinematicActive);
+    audioManager.setDucked(Boolean(this.cashierCustomerId || this.marketOsOpen));
+
+    if (this.cinematicActive) {
+      document.body.classList.remove("hud-panel-open");
+      hudModalManager.setOpen("panel_modal", false);
+      this.root.innerHTML = `
+        <div style="position:fixed; inset:0; pointer-events:none; display:flex; flex-direction:column; justify-content:space-between; align-items:center; padding:26px 28px; z-index:45;">
+          <div class="clay-card" style="pointer-events:auto; background:linear-gradient(135deg, rgba(255,248,232,0.96), rgba(242,228,203,0.96)); border:2.5px solid #E8B04B; padding:12px 26px; border-radius:22px; text-align:center; box-shadow:0 16px 36px rgba(31,75,79,0.22);">
+            <div style="font-size:20px; font-weight:900; color:#1F4B4F;">🎉 افتتاح رسمي! مبروك مشروعكم الجديد 🎉</div>
+            <div style="font-size:12.5px; font-weight:800; color:#C4623F; margin-top:3px;">${this.group?.name || "سوبر ماركت الصحاب"} — جولة الافتتاح الكبير</div>
+          </div>
+          <div style="width:100%; display:flex; justify-content:flex-end;">
+            <button class="clay-btn btn-coral interactive" id="btn-skip-cinematic" style="pointer-events:auto; font-size:13.5px; padding:9px 20px; border-radius:16px; box-shadow:0 8px 20px rgba(0,0,0,0.18);">
+              ⏭️ تخطي العرض (Skip)
+            </button>
+          </div>
+        </div>
+      `;
+      document.getElementById("btn-skip-cinematic")?.addEventListener("click", () => {
+        audioManager.playClick();
+        this.handlers.onSkipCinematic?.();
+      });
       return;
     }
     // Lets the touch-control CSS hide the action buttons while the shop panel
@@ -712,10 +919,19 @@ export class GameUiController {
             <span>⭐</span>
             <b>${rep}</b>
           </div>
+          ${
+            this.mode === "shop"
+              ? `<button class="hud-clay-pill interactive" id="btn-star-rating" title="تقييم تنسيق وديكور المحل — اضغط للتفاصيل" style="cursor:pointer; background:#FFF8E3; border-color:rgba(232,176,75,0.55);">
+                   <span>🌟</span>
+                   <b style="color:#8a5209;">${Number(this.shopState.starRating || 3.2).toFixed(1)} / 5.0</b>
+                 </button>`
+              : ""
+          }
           <div class="hud-clay-pill" title="الهايب والحماس">
             <span>⚡</span>
             <b style="color:#b53d2a;">${hype}</b>
           </div>
+          ${renderCompetitionPill(this.cityLeaderboard, this.myStoreId)}
           ${
             this.mode === "shop"
               ? `<button class="hud-open-switch ${this.shopState.shopOpen ? "is-open" : "is-closed"}" id="btn-toggle-open" title="تبديل مفتوح / مغلق">
@@ -737,6 +953,8 @@ export class GameUiController {
           </button>
 
           <button class="hud-circle-btn" id="btn-open-hub" title="مشاريعي (تبديل المشروع)">📂</button>
+          <button class="hud-circle-btn" id="btn-quick-sfx" title="كتم / تشغيل المؤثرات الصوتية (SFX)" style="opacity:${audioManager.sfxMuted ? "0.6" : "1"};">${audioManager.sfxMuted ? "🔇" : "🔊"}</button>
+          <button class="hud-circle-btn" id="btn-quick-music" title="كتم / تشغيل الموسيقى" style="opacity:${audioManager.musicMuted ? "0.6" : "1"};">${audioManager.musicMuted ? "🎵✕" : "🎵"}</button>
           <button class="hud-circle-btn" id="btn-hud-settings" title="الإعدادات والكاميرا والصوت">⚙️</button>
           <button class="hud-circle-btn" id="btn-help" title="المساعدة (F1)">❔</button>
         </div>
@@ -744,10 +962,21 @@ export class GameUiController {
 
       ${
         this.hudSettingsOpen
-          ? `<div class="hud-settings-popover interactive" id="hud-settings-popover">
+          ? `<div class="hud-settings-popover interactive" id="hud-settings-popover" style="min-width:236px;">
                <button class="clay-btn btn-ghost" id="btn-toggle-cam" style="justify-content:flex-start; font-size:12px; padding:6px 10px;">📷 تبديل الكاميرا [V]</button>
                <button class="clay-btn btn-ghost" id="btn-fps-lock" style="justify-content:flex-start; font-size:12px; padding:6px 10px;">🖱️ تحكم حر بالماوس [L]</button>
-               <button class="clay-btn btn-ghost" id="btn-mute" style="justify-content:flex-start; font-size:12px; padding:6px 10px;">${sfx.muted ? "🔇 الصوت مكتوم (تشغيل)" : "🔊 الصوت شغال (كتم)"}</button>
+               <div style="padding:6px 8px; border-radius:12px; background:rgba(31,75,79,0.06); display:flex; flex-direction:column; gap:6px; margin:2px 0;">
+                 <div style="display:flex; justify-content:space-between; align-items:center; font-size:11.5px; font-weight:800; color:#1F4B4F;">
+                   <span>🔊 المؤثرات (SFX)</span>
+                   <button class="clay-btn btn-ghost" id="btn-mute" style="padding:2px 8px; font-size:11px;">${audioManager.sfxMuted ? "🔇 مكتوم" : "🔊 شغال"}</button>
+                 </div>
+                 <input type="range" id="range-sfx-vol" min="0" max="100" value="${Math.round(audioManager.sfxVolume * 100)}" style="width:100%; accent-color:#C4623F;" />
+                 <div style="display:flex; justify-content:space-between; align-items:center; font-size:11.5px; font-weight:800; color:#1F4B4F;">
+                   <span>🎵 موسيقى المحل</span>
+                   <button class="clay-btn btn-ghost" id="btn-mute-music" style="padding:2px 8px; font-size:11px;">${audioManager.musicMuted ? "🔇 مكتوم" : "🎶 شغال"}</button>
+                 </div>
+                 <input type="range" id="range-music-vol" min="0" max="100" value="${Math.round(audioManager.musicVolume * 100)}" style="width:100%; accent-color:#7FBFB0;" />
+               </div>
                <button class="clay-btn btn-ghost" id="btn-copy-code" style="justify-content:flex-start; font-size:12px; padding:6px 10px;">🔑 نسخ كود (${inviteCode})</button>
                <button class="clay-btn btn-ghost" id="btn-logout-menu" style="justify-content:flex-start; font-size:12px; padding:6px 10px; color:#b53d2a;">🚪 قائمة البداية</button>
              </div>`
@@ -757,17 +986,22 @@ export class GameUiController {
       ${
         this.buildModeActive && this.mode === "shop"
           ? `<div class="build-toolbar interactive">
+               ${
+                 this.buildPlacementInfo.active && this.buildPlacementInfo.kind
+                   ? `<img src="${directionalSpriteUrl(this.buildPlacementInfo.kind, Math.round(this.buildPlacementInfo.rotDeg / 90))}" alt="rot" style="width:36px; height:36px; object-fit:contain; background:#F2E4CB; border-radius:10px; padding:2px; border:1.5px solid #E8B04B;" />`
+                   : ""
+               }
                <span style="font-weight:900; font-size:12.5px; color:#FFF9EE;">
                  ${
                    this.buildPlacementInfo.active
-                     ? `📐 ماسك قطعة · زاوية ${this.buildPlacementInfo.rotDeg}°`
+                     ? `📐 زاوية ${this.buildPlacementInfo.rotDeg}° (اتجاه ${normalizeRotationIndex(Math.round(this.buildPlacementInfo.rotDeg / 90))})`
                      : "🏗️ وضع التعديل من فوق — اسحب أي قطعة بالماوس لتحريكها"
                  }
                </span>
                ${
                  this.buildPlacementInfo.active
-                   ? `<button class="clay-btn btn-mustard" id="btn-build-rot-left" style="padding:5px 10px; font-size:11.5px;">⟲ لف -45° [Q]</button>
-                      <button class="clay-btn btn-mustard" id="btn-build-rot-right" style="padding:5px 10px; font-size:11.5px;">⟳ لف +45° [R]</button>
+                   ? `<button class="clay-btn btn-mustard" id="btn-build-rot-left" style="padding:5px 10px; font-size:11.5px;">⟲ لف -90° [Q]</button>
+                      <button class="clay-btn btn-mustard" id="btn-build-rot-right" style="padding:5px 10px; font-size:11.5px;">⟳ لف +90° [R]</button>
                       ${
                         this.buildPlacementInfo.decorPropId
                           ? `<button class="clay-btn ${this.buildPlacementInfo.gridSnap ? "btn-mint" : "btn-ghost"}" id="btn-build-grid-snap" style="padding:5px 10px; font-size:11.5px;">🧲 شبكة [G]: ${this.buildPlacementInfo.gridSnap ? "مفعل" : "حر"}</button>`
@@ -783,15 +1017,38 @@ export class GameUiController {
       }
 
       ${
-        this.heldBox
-          ? `<div class="chaos-banner" style="margin-top:8px; background:linear-gradient(135deg,#9a5f32,#c9864c);">
-               <div>
-                 <b>📦 في إيدك كرتونة ${this.heldBox.emoji} ${this.heldBox.labelAr} (${this.heldBox.units}/${this.heldBox.maxUnits})</b>
-                 <div style="font-size:11.5px;">${this.heldBox.units > 0 ? "ادخل المحل واضغط على الرف المناسب لرص البضاعة!" : "الكرتونة فضيت! اخرج ارميها في صندوق الزبالة 🗑️"}</div>
-               </div>
-               <div style="display:flex; gap:6px;">
-                 ${this.heldBox.units === 0 ? `<button class="clay-btn btn-mustard" id="btn-dump-floor">سيبها عالأرض</button>` : ""}
-               </div>
+        this.buildModeActive && this.mode === "shop" && this.buildPlacementInfo.selectedFurnitureId
+          ? renderBuildModeUpgradeCard({
+              furniture: this.furniture.find((f) => f.id === this.buildPlacementInfo.selectedFurnitureId) ?? null,
+              cash,
+              shopLevel,
+            })
+          : ""
+      }
+
+      ${
+        this.heldBox || this.shopState.holdingTrolley
+          ? `<div id="contextual-action-banner" class="contextual-action-banner ${this.shopState.holdingTrolley ? "" : "is-box"}">
+               <span>
+                 ${
+                   this.heldBox
+                     ? this.shopState.holdingTrolley
+                       ? `🛒 ترولي المخزن (${this.heldBox.boxCount || 1}/3 كراتين) · ${this.heldBox.emoji} ${this.heldBox.labelAr} (${this.heldBox.units}/${this.heldBox.maxUnits})`
+                       : `📦 شايل كرتونة ${this.heldBox.emoji} ${this.heldBox.labelAr} (${this.heldBox.units}/${this.heldBox.maxUnits}) — اضغط على الرف للرص`
+                     : `🛒 ماسك ترولي — اطلع بره خد لحد 3 كراتين`
+                 }
+               </span>
+               ${this.heldBox?.units === 0 ? `<button class="clay-btn btn-mustard" id="btn-dump-floor">سيبها عالأرض</button>` : ""}
+               ${!this.heldBox && this.shopState.holdingTrolley ? `<button class="clay-btn btn-mustard" id="btn-park-trolley">اركن الترولي [E]</button>` : ""}
+             </div>`
+          : ""
+      }
+
+      ${
+        this.isVisitorMode()
+          ? `<div style="position:fixed; top:66px; left:50%; transform:translateX(-50%); z-index:45; background:linear-gradient(135deg,#1F4B4F,#2B676D); color:#FFF8EB; border:2.5px solid #E8B04B; border-radius:999px; padding:6px 16px; display:flex; align-items:center; gap:10px; font-size:12.5px; font-weight:900; box-shadow:0 8px 20px rgba(0,0,0,0.22); white-space:nowrap;">
+               <span>👀 وضع الزيارة — تتجول داخل «${String(this.shopState.shopName || "محل منافس")}» (للمشاهدة فقط)</span>
+               <button type="button" id="btn-return-my-store" class="clay-btn btn-mustard" style="padding:4px 10px; font-size:11.5px;">ارجع لمحلي 🏠</button>
              </div>`
           : ""
       }
@@ -822,7 +1079,18 @@ export class GameUiController {
       <!-- BOTTOM-CENTER FLOATING CLAY ACTION DOCK -->
       ${
         this.mode === "shop"
-          ? `<div class="bottom-action-dock">
+          ? this.isVisitorMode()
+            ? `<div class="bottom-action-dock">
+                 <button class="dock-tile-btn highlight" id="btn-dock-return-own" title="العودة إلى محلك">
+                   <span style="font-size:21px; line-height:1;">🏠</span>
+                   <span>ارجع لمحلي</span>
+                 </button>
+                 <button class="dock-tile-btn" id="btn-back-street" title="العودة للشارع">
+                   <span style="font-size:21px; line-height:1;">🗺️</span>
+                   <span>الشارع</span>
+                 </button>
+               </div>`
+            : `<div class="bottom-action-dock">
                <button class="dock-tile-btn" id="btn-open-pc" title="MarketOS والطلبات والديكور">
                  <img src="${spriteUrl("util_pc_desk")}" alt="MarketOS" style="width:28px; height:28px; object-fit:contain;" />
                  <span>MarketOS</span>
@@ -877,6 +1145,13 @@ export class GameUiController {
               wallTheme: String(this.shopState.wallTheme || "pastel_cream"),
               decorProps: Array.isArray(this.shopState.decorProps) ? (this.shopState.decorProps as string[]) : [],
               ambienceScore: Number(this.shopState.ambienceScore || 38),
+              currentElectricityBill: Number(this.shopState.currentElectricityBill || 0),
+              unpaidElectricityBill: Number(this.shopState.unpaidElectricityBill || 0),
+              electricityShiftRate: Number(this.shopState.electricityShiftRate || 45),
+              electricityGraceWarning: Boolean(this.shopState.electricityGraceWarning),
+              electricityCutOff: Boolean(this.shopState.electricityCutOff),
+              nonEssentialPowerOn: this.shopState.nonEssentialPowerOn !== false,
+              electricityBreakdown: (this.shopState.electricityBreakdown as ElectricityBreakdown | null | undefined) ?? null,
               products: this.products.map((p) =>
                 this.draftPrices[p.id] !== undefined ? { ...p, retailPrice: this.draftPrices[p.id] } : p,
               ),
@@ -928,11 +1203,16 @@ export class GameUiController {
               products: this.products,
               heldBox: this.heldBox,
               sidewalkBoxes: this.sidewalkBoxes,
+              readOnly: this.isVisitorMode(),
+              cash,
+              shopLevel,
             })
           : ""
       }
       ${this.shiftSummary ? this.renderShiftSummaryModal(this.shiftSummary) : ""}
       ${this.levelUnlocksOpen ? this.renderLevelUnlocksModal(shopLevel, xp) : ""}
+      ${this.ratingPopoverOpen && this.mode === "shop" ? this.renderStarRatingModal() : ""}
+      ${this.competitionBoardOpen ? renderCompetitionLeaderboardModal(this.cityLeaderboard, this.myStoreId) : ""}
       ${
         this.levelUpBannerLevel
           ? `<div style="position:fixed; top:76px; left:50%; transform:translateX(-50%); z-index:96; pointer-events:none; background:linear-gradient(135deg,#E8B04B,#C4623F); color:#FFF9EE; border:3px solid #FFF9EE; border-radius:999px; padding:10px 24px; font-weight:900; font-size:15px; box-shadow:0 14px 32px rgba(0,0,0,0.32); display:flex; align-items:center; gap:10px;">
@@ -944,6 +1224,30 @@ export class GameUiController {
       ${this.helpOpen ? this.renderHelpModal() : ""}
     `;
 
+    document.body.classList.toggle(
+      "has-context-banner",
+      Boolean(this.joined && (this.heldBox || this.shopState.holdingTrolley)),
+    );
+    const hasCashierModal = Boolean(
+      this.cashierCustomerId && this.simCustomers.find((c) => c.id === this.cashierCustomerId),
+    );
+    const hasShelfModal = Boolean(
+      this.activeFurnitureId &&
+        (this.activeFurnitureId === "__backroom__" ||
+          this.furniture.find((f) => f.id === this.activeFurnitureId)),
+    );
+    const anyPanelModalOpen = Boolean(
+      this.marketOsOpen ||
+        hasCashierModal ||
+        hasShelfModal ||
+        this.shiftSummary ||
+        this.levelUnlocksOpen ||
+        this.ratingPopoverOpen ||
+        this.competitionBoardOpen ||
+        this.hudSettingsOpen ||
+        this.helpOpen,
+    );
+    hudModalManager.setOpen("panel_modal", anyPanelModalOpen);
     if (this.setRootHtml(html)) {
       this.bindEvents(myOwnedPlot);
     }
@@ -1095,7 +1399,28 @@ export class GameUiController {
           errorMsg: this.profileModalError,
         })
       : "";
-    if (!this.setRootHtml(`${hubHtml}${modalHtml}`)) return;
+    const modeHtml = this.lobbyModeModal.open
+      ? renderJoinModeSelectorModal({
+          inviteCode: this.lobbyModeModal.inviteCode,
+          cityName: this.lobbyModeModal.cityName,
+          stores: this.lobbyModeModal.stores,
+          availableLots: this.lobbyModeModal.availableLots,
+          savedProjects: net.projects,
+          joinMode: this.lobbyModeModal.joinMode,
+          selectedRole: net.role,
+          targetStoreId: this.lobbyModeModal.targetStoreId,
+          selectedLotId: this.lobbyModeModal.selectedLotId,
+          lockedRivalLotId: this.lobbyModeModal.lockedRivalLotId,
+          competitiveProjectId: this.lobbyModeModal.competitiveProjectId,
+          competitiveShopName: this.lobbyModeModal.competitiveShopName,
+          loading: this.lobbyModeModal.loading,
+          errorMsg: this.lobbyModeModal.errorMsg,
+        })
+      : "";
+    if (!this.setRootHtml(`${hubHtml}${modalHtml}${modeHtml}`)) return;
+    if (this.lobbyModeModal.open) {
+      this.bindLobbyModeModalEvents();
+    }
 
     document.getElementById("hub-join-code")?.addEventListener("input", (e) => {
       this.lobbyInviteCode = normalizeInviteCode((e.target as HTMLInputElement).value);
@@ -1115,15 +1440,7 @@ export class GameUiController {
     document.getElementById("btn-hub-join-code")?.addEventListener("click", async () => {
       const code = normalizeInviteCode((document.getElementById("hub-join-code") as HTMLInputElement | null)?.value || this.lobbyInviteCode);
       this.hubError = "";
-      try {
-        const proj = await net.joinProjectByCode(code, net.role);
-        sfx.playSuccess();
-        await this.handlers.onLaunchProject?.(proj);
-      } catch (err) {
-        this.hubError = (err as Error).message || "كود الدعوة غير صحيح";
-        sfx.playAlert();
-        this.renderLobby();
-      }
+      await this.openCityJoinModeSelector(code, "hub");
     });
 
     this.root.querySelectorAll<HTMLElement>("[data-continue-project]").forEach((btn) => {
@@ -1132,7 +1449,7 @@ export class GameUiController {
         const proj = net.projects.find((p) => p.id === pid);
         if (!proj) return;
         sfx.playSuccess();
-        await this.handlers.onLaunchProject?.(proj);
+        await this.handlers.onLaunchProject?.(proj, false);
       };
     });
 
@@ -1171,7 +1488,7 @@ export class GameUiController {
         this.hubCreatingSlotIdx = null;
         this.hubNewShopName = "";
         sfx.playSuccess();
-        await this.handlers.onLaunchProject?.(proj);
+        await this.handlers.onLaunchProject?.(proj, true);
       } catch (err) {
         this.hubError = (err as Error).message || "تعذر إنشاء المشروع";
         sfx.playAlert();
@@ -1281,6 +1598,11 @@ export class GameUiController {
   }
 
   private renderLobby() {
+    document.body.classList.remove("has-context-banner");
+    hudModalManager.setOpen(
+      "panel_modal",
+      this.lobbyScreen !== "main" || this.lobbyDrawer !== "none" || this.profileModalOpen,
+    );
     if (this.lobbyScreen === "auth") {
       this.renderAuthLobby();
       return;
@@ -1305,16 +1627,6 @@ export class GameUiController {
       this.renderRentPlaceScreen();
       return;
     }
-
-    const roleInfo = ROLES[net.role];
-    const profileSvg = `<svg width="26" height="26" viewBox="0 0 24 24" fill="#9c6844"><circle cx="12" cy="8" r="4.2"/><path d="M4.5 20.2c0-4.1 3.4-6.7 7.5-6.7s7.5 2.6 7.5 6.7c0 .8-.6 1.3-1.4 1.3H5.9c-.8 0-1.4-.5-1.4-1.3z"/></svg>`;
-    const gearSvg = `<svg width="28" height="28" viewBox="0 0 24 24" fill="#9c6844"><path d="M19.4 13a7.7 7.7 0 0 0 .1-1 7.7 7.7 0 0 0-.1-1l2.1-1.6a.5.5 0 0 0 .1-.6l-2-3.5a.5.5 0 0 0-.6-.2l-2.5 1a7.4 7.4 0 0 0-1.7-1l-.4-2.6a.5.5 0 0 0-.5-.4h-4a.5.5 0 0 0-.5.4l-.4 2.6a7.4 7.4 0 0 0-1.7 1l-2.5-1a.5.5 0 0 0-.6.2l-2 3.5a.5.5 0 0 0 .1.6L4.6 11a7.7 7.7 0 0 0-.1 1c0 .3 0 .7.1 1l-2.1 1.6a.5.5 0 0 0-.1.6l2 3.5a.5.5 0 0 0 .6.2l2.5-1c.5.4 1.1.7 1.7 1l.4 2.6a.5.5 0 0 0 .5.4h4a.5.5 0 0 0 .5-.4l.4-2.6c.6-.3 1.2-.6 1.7-1l2.5 1a.5.5 0 0 0 .6-.2l2-3.5a.5.5 0 0 0-.1-.6L19.4 13zM12 15.6a3.6 3.6 0 1 1 0-7.2 3.6 3.6 0 0 1 0 7.2z"/></svg>`;
-    const speakerSvg = sfx.muted
-      ? `<svg width="28" height="28" viewBox="0 0 24 24" fill="#9c6844"><path d="M11 5L6 9H3v6h3l5 4V5z"/><path d="M21 9l-5 6m0-6l5 6" stroke="#9c6844" stroke-width="2.4" stroke-linecap="round"/></svg>`
-      : `<svg width="28" height="28" viewBox="0 0 24 24" fill="#9c6844"><path d="M11 5L6 9H3v6h3l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="#9c6844" stroke-width="2.3" stroke-linecap="round"/></svg>`;
-    const playSvg = `<svg width="28" height="28" viewBox="0 0 24 24" fill="#fbf0dc"><path d="M7 4.8c0-1.1 1.2-1.8 2.2-1.2l10.5 6.8c.9.6.9 1.9 0 2.5L9.2 19.7c-1 .6-2.2-.1-2.2-1.2V4.8z"/></svg>`;
-    const coopSvg = `<svg width="30" height="30" viewBox="0 0 24 24" fill="#fbf0dc"><circle cx="9" cy="8.5" r="3.2"/><path d="M3 19c0-3 2.7-5 6-5s6 2 6 5H3z"/><circle cx="16.5" cy="9.5" r="2.5"/><path d="M15.5 14.3c2.8.3 5 2 5 4.7h-4.2"/></svg>`;
-    const mapPinSvg = `<svg width="28" height="28" viewBox="0 0 24 24" fill="#fbf0dc"><path d="M12 2.5c-3.3 0-6 2.6-6 5.9 0 4.3 5.2 9.9 5.5 10.2.3.3.8.3 1 0 .3-.3 5.5-5.9 5.5-10.2 0-3.3-2.7-5.9-6-5.9zm0 8.2a2.3 2.3 0 1 1 0-4.6 2.3 2.3 0 0 1 0 4.6z"/><path d="M4 18.5l4-1.5 4 1.5 4-1.5 4 1.5v2.8l-4-1.5-4 1.5-4-1.5-4 1.5v-2.8z" opacity="0.88"/></svg>`;
 
     const drawerHtml =
       this.lobbyDrawer !== "none"
@@ -1368,74 +1680,213 @@ export class GameUiController {
         : "";
 
     const html = `
-      <div class="menu-top-bar">
-        <button class="clay-pill-profile" id="btn-menu-profile" title="تعديل الاسم والدور">
-          ${profileSvg}
-          <div class="profile-meta">
-            <span class="profile-name">${net.playerName || "يوسف"}</span>
-            <span class="profile-role">${roleInfo.emoji} ${roleInfo.titleAr}</span>
-          </div>
-        </button>
-
-        <div class="clay-square-group">
-          <button class="clay-square-btn" id="btn-menu-settings" title="إعدادات الدور والغرفة">
-            ${gearSvg}
-          </button>
-          <button class="clay-square-btn" id="btn-menu-mute" title="كتم / تشغيل الصوت">
-            ${speakerSvg}
-          </button>
-        </div>
-      </div>
-
-      <div class="menu-stage ${this.lobbyDioramaPreview ? "diorama-mode" : ""}">
-        ${
-          this.lobbyDioramaPreview
-            ? `
+      ${
+        this.lobbyDioramaPreview
+          ? `
+            <div class="menu-stage diorama-mode">
               <div class="diorama-bar">
                 <span style="font-weight:900; color:#6a3d20; font-size:13px; padding:0 6px;">🏙️ اسحب لتدوير مجسم حي المشاريع</span>
                 <button class="clay-btn btn-coral" id="btn-diorama-play">ابدأ اللعب الآن ▶️</button>
                 <button class="clay-btn btn-ghost" id="btn-diorama-back">رجوع للقائمة ↩️</button>
               </div>
-            `
-            : `
-              <div class="menu-center-stack">
-                <div class="wood-plaque">
-                  <div class="wood-plaque-crest">
-                    <span class="wood-carve-wing"></span>
-                    <span class="wood-carve-dot"></span>
-                    <span class="wood-carve-wing"></span>
-                  </div>
-                  <span class="wood-rivet tl"></span>
-                  <span class="wood-rivet tr"></span>
-                  <span class="wood-rivet bl"></span>
-                  <span class="wood-rivet br"></span>
-                  <div class="wood-title">المشروع</div>
-                  <div class="wood-subtitle-pill">حي المشاريع · EL-MASHRO3</div>
-                </div>
-
-                <button class="clay-menu-btn clay-coral" id="btn-menu-play">
-                  <span class="btn-icon-box">${playSvg}</span>
-                  <span class="btn-label-slot">ابدأ اللعب</span>
-                </button>
-
-                <button class="clay-menu-btn clay-mint" id="btn-menu-coop">
-                  <span class="btn-icon-box">${coopSvg}</span>
-                  <span class="btn-label-slot">لعب جماعي مع صحابك</span>
-                </button>
-
-                <button class="clay-menu-btn clay-mustard" id="btn-menu-explore">
-                  <span class="btn-icon-box">${mapPinSvg}</span>
-                  <span class="btn-label-slot">استعراض الحي 3D</span>
-                </button>
-              </div>
-            `
-        }
-      </div>
+            </div>
+          `
+          : renderMainMenuUI({
+              playerName: net.profile?.displayName || net.playerName || "يوسف",
+              selectedSkin: net.profile?.selectedSkin || net.selectedSkin || "manager",
+              friendCode: net.myFriendCode || net.profile?.friendCode || "FR1001",
+              isGuest: net.profile ? net.profile.isGuest : true,
+              projects: net.projects,
+              friends: net.friends,
+              leaderboard: net.globalLeaderboard,
+              leaderboardSort: this.mmLeaderboardSort,
+              activeMobileTab: this.mmMobileTab,
+              creatingNew: this.startCreatingNew,
+              newShopNameDraft: this.hubNewShopName,
+              selectedRole: net.role,
+              joinCodeDraft: this.lobbyInviteCode === "MASH33" ? "" : this.lobbyInviteCode,
+              friendSearchDraft: this.mmFriendSearchDraft,
+              confirmDeleteId: this.hubConfirmDeleteId,
+              sfxMuted: sfx.muted,
+              errorMsg: this.startError,
+              friendMsg: this.mmFriendMsg,
+            })
+      }
 
       ${drawerHtml}
+      ${
+        this.profileModalOpen && net.profile
+          ? renderProfileSetupModal({
+              profile: net.profile,
+              draftName: this.profileDraftName || net.profile.displayName,
+              draftSkin: this.profileDraftSkin || net.profile.selectedSkin,
+              errorMsg: this.profileModalError,
+            })
+          : ""
+      }
+      ${
+        this.lobbyModeModal.open
+          ? renderJoinModeSelectorModal({
+              inviteCode: this.lobbyModeModal.inviteCode,
+              cityName: this.lobbyModeModal.cityName,
+              stores: this.lobbyModeModal.stores,
+              availableLots: this.lobbyModeModal.availableLots,
+              savedProjects: net.projects,
+              joinMode: this.lobbyModeModal.joinMode,
+              selectedRole: net.role,
+              targetStoreId: this.lobbyModeModal.targetStoreId,
+              selectedLotId: this.lobbyModeModal.selectedLotId,
+              lockedRivalLotId: this.lobbyModeModal.lockedRivalLotId,
+              competitiveProjectId: this.lobbyModeModal.competitiveProjectId,
+              competitiveShopName: this.lobbyModeModal.competitiveShopName,
+              loading: this.lobbyModeModal.loading,
+              errorMsg: this.lobbyModeModal.errorMsg,
+            })
+          : ""
+      }
     `;
 
     if (!this.setRootHtml(html)) return;
+    if (this.lobbyModeModal.open) {
+      this.bindLobbyModeModalEvents();
+    }
+
+    this.root.querySelectorAll<HTMLElement>("[data-mm-tab]").forEach((btn) => {
+      btn.onclick = () => {
+        this.mmMobileTab = (btn.dataset.mmTab as "projects" | "friends" | "leaderboard") || "projects";
+        sfx.playPop();
+        this.renderLobby();
+      };
+    });
+    document.getElementById("btn-mm-profile")?.addEventListener("click", async () => {
+      sfx.playPop();
+      const prof = await net.ensureAuthenticated();
+      this.profileModalOpen = true;
+      this.profileDraftName = prof.displayName;
+      this.profileDraftSkin = prof.selectedSkin;
+      this.profileModalError = "";
+      this.renderLobby();
+    });
+    document.getElementById("btn-profile-modal-close")?.addEventListener("click", () => {
+      this.profileModalOpen = false;
+      this.renderLobby();
+    });
+    document.getElementById("profile-edit-name")?.addEventListener("input", (e) => {
+      this.profileDraftName = (e.target as HTMLInputElement).value;
+    });
+    this.root.querySelectorAll<HTMLElement>("[data-profile-skin]").forEach((btn) => {
+      btn.onclick = () => {
+        this.profileDraftSkin = (btn.dataset.profileSkin as CharacterSkinId) || "manager";
+        sfx.playPop();
+        this.renderLobby();
+      };
+    });
+    document.getElementById("btn-profile-save")?.addEventListener("click", async () => {
+      const nameVal = (document.getElementById("profile-edit-name") as HTMLInputElement | null)?.value.trim() || this.profileDraftName;
+      try {
+        const updated = await net.updateProfile(nameVal || net.playerName || "يوسف", this.profileDraftSkin);
+        this.handlers.onSkinChange?.(updated.selectedSkin);
+        this.profileModalOpen = false;
+        sfx.playSuccess();
+        this.showToast("✅ تم حفظ الاسم والسكين!", "success");
+        this.renderLobby();
+      } catch (err) {
+        this.profileModalError = (err as Error).message;
+        this.renderLobby();
+      }
+    });
+    document.getElementById("btn-link-guest-submit")?.addEventListener("click", async () => {
+      const email = (document.getElementById("link-guest-email") as HTMLInputElement | null)?.value.trim() || "";
+      const pass = (document.getElementById("link-guest-pass") as HTMLInputElement | null)?.value || "";
+      try {
+        await net.linkGuestAccount(email, pass);
+        sfx.playSuccess();
+        this.showToast("🔒 تم ربط الحساب بنجاح!", "success");
+        this.renderLobby();
+      } catch (err) {
+        this.profileModalError = (err as Error).message;
+        sfx.playAlert();
+        this.renderLobby();
+      }
+    });
+    document.getElementById("btn-mm-copy-friend-code")?.addEventListener("click", async () => {
+      await net.ensureAuthenticated();
+      const code = net.myFriendCode || net.profile?.friendCode || "FR1001";
+      navigator.clipboard?.writeText(code).catch(() => {});
+      sfx.playSuccess();
+      this.showToast(`🪪 تم نسخ كود الصداقة الخاص بك: ${code}`, "success");
+    });
+    document.getElementById("mm-friend-input")?.addEventListener("input", (e) => {
+      this.mmFriendSearchDraft = (e.target as HTMLInputElement).value;
+    });
+    document.getElementById("btn-mm-add-friend")?.addEventListener("click", async () => {
+      const q = (document.getElementById("mm-friend-input") as HTMLInputElement | null)?.value.trim() || this.mmFriendSearchDraft.trim();
+      if (!q) {
+        this.mmFriendMsg = "اكتب كود الصديق أو اسمه الأول!";
+        sfx.playAlert();
+        this.renderLobby();
+        return;
+      }
+      try {
+        const res = await net.sendFriendRequest(q);
+        this.mmFriendSearchDraft = "";
+        this.mmFriendMsg =
+          res.status === "accepted"
+            ? `🤝 بقيتوا أصدقاء أنت و ${res.friend.displayName}!`
+            : `📩 تم إرسال طلب صداقة إلى ${res.friend.displayName}`;
+        sfx.playSuccess();
+        this.renderLobby();
+      } catch (err) {
+        this.mmFriendMsg = (err as Error).message || "تعذر إرسال طلب الصداقة";
+        sfx.playAlert();
+        this.renderLobby();
+      }
+    });
+    this.root.querySelectorAll<HTMLElement>("[data-friend-respond]").forEach((btn) => {
+      btn.onclick = async () => {
+        const [action, friendId] = (btn.dataset.friendRespond || "").split(":");
+        if (!action || !friendId) return;
+        sfx.playPop();
+        await net.respondFriendRequest(friendId, action as "accept" | "reject" | "remove");
+        this.mmFriendMsg = action === "accept" ? "✅ تم قبول طلب الصداقة!" : "";
+        this.renderLobby();
+      };
+    });
+    this.root.querySelectorAll<HTMLElement>("[data-friend-join]").forEach((btn) => {
+      btn.onclick = async () => {
+        const code = btn.dataset.friendJoin;
+        if (!code) return;
+        await this.openCityJoinModeSelector(code, "main");
+      };
+    });
+    this.root.querySelectorAll<HTMLElement>("[data-friend-invite]").forEach((btn) => {
+      btn.onclick = () => {
+        const firstProj = net.projects[0];
+        const code = firstProj?.inviteCode || net.group?.inviteCode || "";
+        if (!code) {
+          this.showToast("أنشئ مشروعاً أولاً عشان تبعت كود الدعوة لصاحبك!", "info");
+          return;
+        }
+        const url = `${window.location.origin}${window.location.pathname}?join=${encodeURIComponent(code)}`;
+        navigator.clipboard?.writeText(url).catch(() => {});
+        sfx.playSuccess();
+        this.showToast(`📩 تم نسخ رابط دعوة «${firstProj?.shopName || "المشروع"}» (${code}) لـ ${btn.dataset.friendInvite}!`, "success");
+      };
+    });
+    this.root.querySelectorAll<HTMLElement>("[data-lb-sort]").forEach((btn) => {
+      btn.onclick = async () => {
+        this.mmLeaderboardSort = (btn.dataset.lbSort as GlobalLeaderboardSort) || "cash";
+        sfx.playPop();
+        await net.fetchGlobalLeaderboard(this.mmLeaderboardSort);
+        this.renderLobby();
+      };
+    });
+    document.getElementById("btn-mm-refresh-lb")?.addEventListener("click", async () => {
+      sfx.playPop();
+      await net.fetchGlobalLeaderboard(this.mmLeaderboardSort);
+      await net.fetchFriends();
+      this.renderLobby();
+    });
 
     // Top bar actions
     document.getElementById("btn-menu-profile")?.addEventListener("click", () => {
@@ -1453,7 +1904,122 @@ export class GameUiController {
       this.renderLobby();
     });
 
-    // Main 3 tactile clay buttons
+    // Start Menu Launcher controls (Continue Saved Project vs. New Project vs. Join Friend)
+    document.getElementById("start-new-shop-name")?.addEventListener("input", (e) => {
+      this.hubNewShopName = (e.target as HTMLInputElement).value;
+    });
+    document.getElementById("start-join-code")?.addEventListener("input", (e) => {
+      this.lobbyInviteCode = normalizeInviteCode((e.target as HTMLInputElement).value) || "MASH33";
+    });
+    document.getElementById("btn-start-open-new")?.addEventListener("click", () => {
+      sfx.playPop();
+      this.startCreatingNew = true;
+      this.hubNewShopName = "";
+      this.startError = "";
+      this.renderLobby();
+    });
+    this.root.querySelectorAll<HTMLElement>("[data-start-new-slot]").forEach((btn) => {
+      btn.onclick = () => {
+        sfx.playPop();
+        this.startCreatingNew = true;
+        this.hubNewShopName = "";
+        this.startError = "";
+        this.renderLobby();
+      };
+    });
+    document.getElementById("btn-start-cancel-new")?.addEventListener("click", () => {
+      sfx.playPop();
+      this.startCreatingNew = false;
+      this.startError = "";
+      this.renderLobby();
+    });
+    this.root.querySelectorAll<HTMLElement>("[data-start-role]").forEach((btn) => {
+      btn.onclick = () => {
+        net.role = (btn.dataset.startRole as RoleId) || "manager";
+        sfx.playPop();
+        this.renderLobby();
+      };
+    });
+    document.getElementById("btn-start-confirm-new")?.addEventListener("click", async () => {
+      const name =
+        (document.getElementById("start-new-shop-name") as HTMLInputElement | null)?.value.trim() ||
+        this.hubNewShopName.trim() ||
+        `سوبر ماركت ${net.playerName || "الصحاب"}`;
+      this.startError = "";
+      try {
+        await net.ensureAuthenticated();
+        const proj = await net.createProject(name, net.role, "supermarket");
+        this.startCreatingNew = false;
+        this.hubNewShopName = "";
+        sfx.playSuccess();
+        await this.handlers.onLaunchProject?.(proj, true);
+      } catch (err) {
+        this.startError = (err as Error).message || "تعذر إنشاء المشروع الجديد";
+        sfx.playAlert();
+        this.renderLobby();
+      }
+    });
+    this.root.querySelectorAll<HTMLElement>("[data-start-continue]").forEach((btn) => {
+      btn.onclick = async () => {
+        const pid = btn.dataset.startContinue;
+        const proj = net.projects.find((p) => p.id === pid);
+        if (!proj) return;
+        this.startError = "";
+        try {
+          await net.ensureAuthenticated();
+          // Ensure project exists on server if restoring from offline localStorage fallback
+          const serverProj =
+            net.projects.find((p) => p.id === proj.id) ||
+            (await net.createProject(proj.shopName, proj.myRole || net.role, "supermarket"));
+          sfx.playSuccess();
+          await this.handlers.onLaunchProject?.(serverProj, false);
+        } catch (err) {
+          this.startError = (err as Error).message || "تعذر استكمال المشروع";
+          sfx.playAlert();
+          this.renderLobby();
+        }
+      };
+    });
+    this.root.querySelectorAll<HTMLElement>("[data-copy-invite]").forEach((btn) => {
+      btn.onclick = () => {
+        const code = btn.dataset.copyInvite || "";
+        const url = `${window.location.origin}${window.location.pathname}?join=${encodeURIComponent(code)}`;
+        navigator.clipboard?.writeText(url).catch(() => {});
+        sfx.playSuccess();
+        this.showToast(`📋 تم نسخ كود الدعوة: ${code}`, "success");
+      };
+    });
+    this.root.querySelectorAll<HTMLElement>("[data-start-ask-del]").forEach((btn) => {
+      btn.onclick = () => {
+        this.hubConfirmDeleteId = btn.dataset.startAskDel || null;
+        sfx.playPop();
+        this.renderLobby();
+      };
+    });
+    document.getElementById("btn-start-cancel-del")?.addEventListener("click", () => {
+      this.hubConfirmDeleteId = null;
+      this.renderLobby();
+    });
+    this.root.querySelectorAll<HTMLElement>("[data-start-confirm-del]").forEach((btn) => {
+      btn.onclick = async () => {
+        const pid = btn.dataset.startConfirmDel;
+        if (!pid) return;
+        await net.deleteProject(pid);
+        this.hubConfirmDeleteId = null;
+        sfx.playPop();
+        this.showToast("🗑️ تم حذف المشروع وتفريغ الخانة!", "info");
+        this.renderLobby();
+      };
+    });
+    document.getElementById("btn-start-join-code")?.addEventListener("click", async () => {
+      const code = normalizeInviteCode(
+        (document.getElementById("start-join-code") as HTMLInputElement | null)?.value || this.lobbyInviteCode,
+      );
+      this.startError = "";
+      await this.openCityJoinModeSelector(code, "main");
+    });
+
+    // Main 3 tactile clay buttons (kept as fallback hooks)
     document.getElementById("btn-menu-play")?.addEventListener("click", () => {
       sfx.playPop();
       this.openAuthOrHub(true);
@@ -2466,7 +3032,7 @@ export class GameUiController {
                </div>
                ${
                  allDone
-                   ? `<button class="clay-btn btn-mint" id="btn-onboard-claim" style="width:100%; margin-top:6px; padding:5px; font-size:11.5px;">🎁 مكافأة +200 ج</button>`
+                   ? `<button class="clay-btn btn-mint" id="btn-onboard-claim" style="width:100%; margin-top:6px; padding:5px; font-size:11px;">🎁 +200 ج.م • ⚡ +150 XP</button>`
                    : ""
                }`
         }
@@ -2503,8 +3069,8 @@ export class GameUiController {
                            </div>
                            ${
                              t.completed
-                               ? `<button class="clay-btn btn-coral" style="padding:2px 7px; font-size:9.5px; flex-shrink:0;" data-claim-live-task="${t.id}">🎁 +${t.rewardCash}ج</button>`
-                               : `<span style="font-size:9px; font-weight:900; color:#9c660c; flex-shrink:0; white-space:nowrap;">+${t.rewardCash}ج</span>`
+                               ? `<button class="clay-btn btn-coral" style="padding:2px 7px; font-size:9.5px; flex-shrink:0; white-space:nowrap;" data-claim-live-task="${t.id}">🎁 +${t.rewardCash}ج • ⚡+${t.rewardXp}XP</button>`
+                               : `<span style="font-size:8.8px; font-weight:900; color:#9c660c; flex-shrink:0; white-space:nowrap;">+${t.rewardCash}ج • ⚡+${t.rewardXp}XP</span>`
                            }
                          </div>
                        </div>
@@ -2617,6 +3183,66 @@ export class GameUiController {
     `;
   }
 
+  private renderStarRatingModal(): string {
+    const rating = Number(this.shopState.starRating || 3.2);
+    const bd = (this.shopState.ratingBreakdown as StoreRatingBreakdown | null | undefined) ?? {
+      starRating: rating,
+      totalPercent: 55,
+      decorScore: 45,
+      layoutScore: 70,
+      cleanlinessScore: 80,
+      stockScore: 35,
+      tipsAr: ["أضف ديكور ونباتات، ونوّع البضاعة على الرفوف للوصول لـ 5 نجوم ⭐"],
+    };
+    const rows = [
+      { label: "🎨 الديكور والأرضيات والدهان (30%)", val: bd.decorScore, color: "#E8B04B" },
+      { label: "📐 تنسيق الممرات والإضاءة (25%)", val: bd.layoutScore, color: "#7FBFB0" },
+      { label: "✨ النظافة وخلو الأرضية (25%)", val: bd.cleanlinessScore, color: "#4CAF82" },
+      { label: "📦 تنوع البضاعة والأقسام (20%)", val: bd.stockScore, color: "#F07A5B" },
+    ];
+    const starsBar = "⭐".repeat(Math.max(1, Math.min(5, Math.round(bd.starRating))));
+    return `
+      <div class="modal-backdrop" id="rating-backdrop">
+        <div class="clay-card" style="width:min(460px, 94vw); overflow:visible;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+            <h2 style="font-weight:900; font-size:16.5px; color:#1F4B4F; margin:0;">🌟 تقييم تنسيق وديكور المحل</h2>
+            <button class="clay-btn btn-ghost" id="btn-rating-close" style="padding:4px 10px;">✕</button>
+          </div>
+          <div style="text-align:center; background:#FFF8E3; border:2px solid #E8B04B; border-radius:14px; padding:10px; margin-bottom:10px;">
+            <div style="font-size:20px;">${starsBar}</div>
+            <div style="font-size:22px; font-weight:900; color:#8a5209;">${bd.starRating.toFixed(1)} / 5.0</div>
+            <div style="font-size:11.5px; font-weight:800; color:#1F6E5C;">
+              زيادة حركة الزبائن: +${Math.round(Math.max(0, bd.starRating - 1) * 12)}% · مكافأة البقشيش: +${Math.round(Math.max(0, bd.starRating - 1) * 10)}%
+            </div>
+          </div>
+          <div style="display:grid; gap:7px; margin-bottom:10px;">
+            ${rows
+              .map(
+                (r) => `
+                  <div style="background:#FFF9EE; border-radius:11px; padding:6px 10px; border:1.5px solid rgba(31,75,79,0.12);">
+                    <div style="display:flex; justify-content:space-between; font-size:12px; font-weight:800; color:#1F4B4F; margin-bottom:3px;">
+                      <span>${r.label}</span>
+                      <span>${r.val}%</span>
+                    </div>
+                    <div style="height:7px; border-radius:99px; background:rgba(31,75,79,0.12); overflow:hidden;">
+                      <div style="width:${r.val}%; height:100%; background:${r.color}; border-radius:99px;"></div>
+                    </div>
+                  </div>
+                `,
+              )
+              .join("")}
+          </div>
+          <div style="background:#eef8f6; border:1.5px dashed #7FBFB0; border-radius:12px; padding:8px 10px;">
+            <div style="font-weight:900; font-size:12px; color:#1F4B4F; margin-bottom:4px;">💡 نصائح للوصول إلى 5 نجوم:</div>
+            <ul style="margin:0; padding-right:18px; font-size:11.5px; font-weight:700; color:#2b5356; line-height:1.6;">
+              ${bd.tipsAr.map((t) => `<li>${t}</li>`).join("")}
+            </ul>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   private renderShiftSummaryModal(s: ShiftSummary): string {
     const netColor = s.netProfit >= 0 ? "#1F6E5C" : "#b53d2a";
     const cogs = s.cogsCost ?? s.stockCost;
@@ -2674,6 +3300,53 @@ export class GameUiController {
       this.levelUnlocksOpen = !this.levelUnlocksOpen;
       sfx.playPop();
       this.render();
+    });
+    document.getElementById("btn-star-rating")?.addEventListener("click", () => {
+      this.ratingPopoverOpen = !this.ratingPopoverOpen;
+      sfx.playPop();
+      this.render();
+    });
+    document.getElementById("btn-toggle-competition")?.addEventListener("click", () => {
+      this.competitionBoardOpen = !this.competitionBoardOpen;
+      sfx.playPop();
+      this.render();
+    });
+    document.getElementById("btn-close-competition")?.addEventListener("click", () => {
+      this.competitionBoardOpen = false;
+      this.render();
+    });
+    document.getElementById("competition-board-modal")?.addEventListener("click", (ev) => {
+      if (ev.target === ev.currentTarget) {
+        this.competitionBoardOpen = false;
+        this.render();
+      }
+    });
+    this.root.querySelectorAll<HTMLElement>("[data-visit-store]").forEach((btn) => {
+      btn.onclick = () => {
+        const sid = btn.dataset.visitStore || "";
+        if (!sid) return;
+        this.competitionBoardOpen = false;
+        sfx.playPop();
+        this.handlers.onVisitStore?.(sid);
+      };
+    });
+    document.getElementById("btn-return-my-store")?.addEventListener("click", () => {
+      sfx.playPop();
+      this.handlers.onVisitStore?.(this.myStoreId);
+    });
+    document.getElementById("btn-dock-return-own")?.addEventListener("click", () => {
+      sfx.playPop();
+      this.handlers.onVisitStore?.(this.myStoreId);
+    });
+    document.getElementById("btn-rating-close")?.addEventListener("click", () => {
+      this.ratingPopoverOpen = false;
+      this.render();
+    });
+    document.getElementById("rating-backdrop")?.addEventListener("click", (ev) => {
+      if (ev.target === ev.currentTarget) {
+        this.ratingPopoverOpen = false;
+        this.render();
+      }
     });
     document.getElementById("btn-level-close")?.addEventListener("click", () => {
       this.levelUnlocksOpen = false;
@@ -2747,8 +3420,30 @@ export class GameUiController {
       this.render();
     });
     document.getElementById("btn-mute")?.addEventListener("click", () => {
-      sfx.muted = !sfx.muted;
+      audioManager.setSfxMuted(!audioManager.sfxMuted);
       this.render();
+    });
+    document.getElementById("btn-mute-music")?.addEventListener("click", () => {
+      audioManager.setMusicMuted(!audioManager.musicMuted);
+      this.render();
+    });
+    document.getElementById("btn-quick-sfx")?.addEventListener("click", () => {
+      audioManager.setSfxMuted(!audioManager.sfxMuted);
+      if (!audioManager.sfxMuted) audioManager.playClick();
+      this.render();
+    });
+    document.getElementById("btn-quick-music")?.addEventListener("click", () => {
+      audioManager.setMusicMuted(!audioManager.musicMuted);
+      if (!audioManager.sfxMuted) audioManager.playClick();
+      this.render();
+    });
+    document.getElementById("range-sfx-vol")?.addEventListener("input", (e) => {
+      const val = Number((e.target as HTMLInputElement).value || 75);
+      audioManager.sfxVolume = val / 100;
+    });
+    document.getElementById("range-music-vol")?.addEventListener("input", (e) => {
+      const val = Number((e.target as HTMLInputElement).value || 35);
+      audioManager.musicVolume = val / 100;
     });
 
     document.getElementById("btn-quick-enter")?.addEventListener("click", () => {
@@ -3178,6 +3873,14 @@ export class GameUiController {
       sfx.playSuccess();
       this.handlers.onSendShopMsg("expand_shop");
     });
+    document.getElementById("btn-pc-pay-power")?.addEventListener("click", () => {
+      sfx.playCash();
+      this.handlers.onSendShopMsg("pay_electricity_bill");
+    });
+    document.getElementById("btn-pc-toggle-power")?.addEventListener("click", () => {
+      sfx.playPop();
+      this.handlers.onSendShopMsg("toggle_non_essential_power");
+    });
 
     // Cashier Station Modal events
     document.getElementById("btn-cashier-close")?.addEventListener("click", () => {
@@ -3421,10 +4124,10 @@ export class GameUiController {
       };
     });
     document.getElementById("btn-build-rot-left")?.addEventListener("click", () => {
-      this.handlers.onRotatePlacement?.(-0.5);
+      this.handlers.onRotatePlacement?.(-1);
     });
     document.getElementById("btn-build-rot-right")?.addEventListener("click", () => {
-      this.handlers.onRotatePlacement?.(0.5);
+      this.handlers.onRotatePlacement?.(1);
     });
     document.getElementById("btn-build-grid-snap")?.addEventListener("click", () => {
       this.handlers.onToggleDecorGridSnap?.();
@@ -3441,6 +4144,33 @@ export class GameUiController {
       sfx.playPop();
       this.handlers.onToggleBuildMode?.();
     });
+    this.root.querySelectorAll<HTMLElement>("[data-upgrade-furniture]").forEach((btn) => {
+      btn.onclick = () => {
+        const fid = btn.dataset.upgradeFurniture;
+        if (!fid) return;
+        sfx.playPop();
+        this.handlers.onSendShopMsg("upgrade_furniture", { furnitureId: fid });
+      };
+    });
+    document.getElementById("btn-close-upgrade-card")?.addEventListener("click", () => {
+      sfx.playPop();
+      this.handlers.onSelectBuildFurniture?.(null);
+    });
+    document.getElementById("btn-card-rot-furniture")?.addEventListener("click", () => {
+      const btn = document.getElementById("btn-card-rot-furniture") as HTMLElement | null;
+      const fid = btn?.dataset.cardRot;
+      if (!fid) return;
+      sfx.playPop();
+      this.handlers.onSendShopMsg("rotate_furniture", { furnitureId: fid, delta: 1 });
+    });
+    document.getElementById("btn-card-sell-furniture")?.addEventListener("click", () => {
+      const btn = document.getElementById("btn-card-sell-furniture") as HTMLElement | null;
+      const fid = btn?.dataset.cardSell;
+      if (!fid) return;
+      sfx.playPop();
+      this.handlers.onSendShopMsg("sell_furniture", { furnitureId: fid });
+      this.handlers.onSelectBuildFurniture?.(null);
+    });
     document.getElementById("btn-onboard-toggle")?.addEventListener("click", () => {
       sfx.playPop();
       this.onboardingCollapsed = !this.onboardingCollapsed;
@@ -3449,16 +4179,16 @@ export class GameUiController {
     document.getElementById("btn-onboard-skip")?.addEventListener("click", () => {
       sfx.playPop();
       this.onboardingSkipped = true;
-      try {
-        localStorage.setItem("mashro3_onboard_skip", "1");
-      } catch {
-        // ignore storage quota errors
-      }
+      this.handlers.onSendShopMsg("skip_onboarding");
       this.render();
     });
     document.getElementById("btn-onboard-claim")?.addEventListener("click", () => {
       sfx.playSuccess();
       this.handlers.onSendShopMsg("claim_onboarding_bonus");
+    });
+    document.getElementById("btn-park-trolley")?.addEventListener("click", () => {
+      sfx.playPop();
+      this.handlers.onSendShopMsg("toggle_hand_trolley");
     });
 
     this.root.querySelectorAll<HTMLElement>("[data-quick-pickup]").forEach((btn) => {
@@ -3495,6 +4225,184 @@ export class GameUiController {
           slotIndex: Number(card.dataset.slotCard || 0),
         });
       };
+    });
+  }
+
+  private async openCityJoinModeSelector(code: string, source: "hub" | "main") {
+    const normalized = normalizeInviteCode(code);
+    if (!normalized || normalized.length < 4) {
+      if (source === "hub") this.hubError = "اكتب كود الدعوة الصحيح الأول";
+      else this.startError = "اكتب كود الدعوة الصحيح الأول";
+      sfx.playAlert();
+      this.renderLobby();
+      return;
+    }
+    try {
+      await net.ensureAuthenticated();
+      const info = await net.fetchCityRoom(normalized);
+      const myUserId = net.profile?.userId || "";
+      const myProjectIds = new Set(net.projects.map((p) => p.id));
+      const existingRivalStore = (info.stores || []).find(
+        (st) =>
+          isRivalLotId(st.lotId) &&
+          ((myUserId && st.ownerId === myUserId) || myProjectIds.has(st.projectId)),
+      );
+      const lockedLot = existingRivalStore?.lotId;
+      const freeRivalLots = (info.availableLots || []).filter((id) => isRivalLotId(id));
+      sfx.playPop();
+      this.lobbyModeModal = {
+        open: true,
+        inviteCode: info.inviteCode || normalized,
+        cityRoomKey: info.cityRoomKey || normalized,
+        cityName: info.cityName || "الحي التجاري الكبير",
+        stores: info.stores || [],
+        availableLots: freeRivalLots,
+        joinMode: lockedLot ? "competitive" : "coop",
+        targetStoreId: info.stores?.[0]?.storeId || "",
+        selectedLotId: lockedLot || freeRivalLots[0] || "lot_B",
+        lockedRivalLotId: lockedLot,
+        competitiveProjectId: existingRivalStore?.projectId || "__new__",
+        competitiveShopName: "",
+        loading: false,
+        errorMsg: "",
+      };
+      this.renderLobby();
+    } catch (err) {
+      const msg = (err as Error).message || "كود المدينة غير موجود";
+      if (source === "hub") this.hubError = msg;
+      else this.startError = msg;
+      sfx.playAlert();
+      this.renderLobby();
+    }
+  }
+
+  private bindLobbyModeModalEvents() {
+    document.getElementById("btn-mode-cancel")?.addEventListener("click", () => {
+      sfx.playPop();
+      this.lobbyModeModal.open = false;
+      this.renderLobby();
+    });
+
+    this.root.querySelectorAll<HTMLElement>("[data-pick-join-mode]").forEach((card) => {
+      card.onclick = (ev) => {
+        const target = ev.target as HTMLElement;
+        if (target.closest("button, select, input")) return;
+        const mode = card.dataset.pickJoinMode as MultiplayerJoinMode;
+        if (mode === "competitive" && this.lobbyModeModal.availableLots.length === 0 && !this.lobbyModeModal.lockedRivalLotId) {
+          return;
+        }
+        this.lobbyModeModal.joinMode = mode;
+        sfx.playPop();
+        this.renderLobby();
+      };
+    });
+
+    this.root.querySelectorAll<HTMLElement>("[data-mode-role]").forEach((btn) => {
+      btn.onclick = () => {
+        net.role = (btn.dataset.modeRole as RoleId) || "manager";
+        this.lobbyModeModal.joinMode = "coop";
+        sfx.playPop();
+        this.renderLobby();
+      };
+    });
+
+    this.root.querySelectorAll<HTMLElement>("[data-target-store]").forEach((btn) => {
+      btn.onclick = () => {
+        this.lobbyModeModal.targetStoreId = btn.dataset.targetStore || "";
+        this.lobbyModeModal.joinMode = "coop";
+        sfx.playPop();
+        this.renderLobby();
+      };
+    });
+
+    this.root.querySelectorAll<HTMLElement>("[data-pick-lot]").forEach((btn) => {
+      btn.onclick = () => {
+        const lot = btn.dataset.pickLot as SupermarketLotId;
+        if (this.lobbyModeModal.lockedRivalLotId) {
+          if (lot !== this.lobbyModeModal.lockedRivalLotId) return;
+        } else if (!this.lobbyModeModal.availableLots.includes(lot)) {
+          return;
+        }
+        this.lobbyModeModal.selectedLotId = lot;
+        this.lobbyModeModal.joinMode = "competitive";
+        sfx.playPop();
+        this.renderLobby();
+      };
+    });
+
+    document.getElementById("select-competitive-project")?.addEventListener("change", (ev) => {
+      this.lobbyModeModal.competitiveProjectId = (ev.target as HTMLSelectElement).value || "__new__";
+      this.lobbyModeModal.joinMode = "competitive";
+      sfx.playPop();
+      this.renderLobby();
+    });
+
+    document.getElementById("input-competitive-shop-name")?.addEventListener("input", (ev) => {
+      this.lobbyModeModal.competitiveShopName = (ev.target as HTMLInputElement).value;
+    });
+
+    document.getElementById("btn-confirm-join-city")?.addEventListener("click", async () => {
+      if (this.lobbyModeModal.loading) return;
+      this.lobbyModeModal.loading = true;
+      this.lobbyModeModal.errorMsg = "";
+      this.renderLobby();
+
+      try {
+        if (this.lobbyModeModal.joinMode === "coop") {
+          const proj = await net.joinProjectByCode(this.lobbyModeModal.inviteCode, net.role);
+          this.lobbyModeModal.open = false;
+          this.lobbyModeModal.loading = false;
+          sfx.playSuccess();
+          if (this.handlers.onLaunchCityJoin) {
+            await this.handlers.onLaunchCityJoin({
+              cityRoomKey: this.lobbyModeModal.cityRoomKey || this.lobbyModeModal.inviteCode,
+              joinMode: "coop",
+              role: net.role,
+              targetStoreId: this.lobbyModeModal.targetStoreId || undefined,
+              project: proj,
+              isNewProject: false,
+            });
+          } else {
+            await this.handlers.onLaunchProject?.(proj, false);
+          }
+          return;
+        }
+
+        // Competitive rival store inside the same city room
+        let proj: ProjectSummary | undefined;
+        let isNew = false;
+        if (this.lobbyModeModal.competitiveProjectId !== "__new__") {
+          proj = net.projects.find((p) => p.id === this.lobbyModeModal.competitiveProjectId);
+        }
+        if (!proj) {
+          const shopName =
+            this.lobbyModeModal.competitiveShopName.trim() ||
+            `سوبر ماركت ${net.playerName || "المنافس"}`;
+          proj = await net.createProject(shopName, net.role, "supermarket");
+          isNew = true;
+        }
+
+        this.lobbyModeModal.open = false;
+        this.lobbyModeModal.loading = false;
+        sfx.playSuccess();
+        if (this.handlers.onLaunchCityJoin) {
+          await this.handlers.onLaunchCityJoin({
+            cityRoomKey: this.lobbyModeModal.cityRoomKey || this.lobbyModeModal.inviteCode,
+            joinMode: "competitive",
+            role: net.role,
+            lotId: this.lobbyModeModal.lockedRivalLotId || this.lobbyModeModal.selectedLotId,
+            project: proj,
+            isNewProject: isNew,
+          });
+        } else {
+          await this.handlers.onLaunchProject?.(proj, isNew);
+        }
+      } catch (err) {
+        this.lobbyModeModal.loading = false;
+        this.lobbyModeModal.errorMsg = (err as Error).message || "تعذر دخول المدينة الآن";
+        sfx.playAlert();
+        this.renderLobby();
+      }
     });
   }
 }
