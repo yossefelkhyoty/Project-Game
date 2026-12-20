@@ -1,0 +1,7 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "vite",
+  "installCommand": "pnpm install --frozen-lockfile --config.strict-dep-builds=false",
+  "buildCommand": "pnpm --filter @mashro3/client build",
+  "outputDirectory": "apps/client/dist"
+}

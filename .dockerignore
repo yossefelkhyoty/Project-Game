@@ -1,0 +1,14 @@
+.git
+.gitignore
+node_modules
+**/node_modules
+**/dist
+apps/data
+apps/server/data
+New folder
+docs
+*.log
+.env
+.env.*
+!.env.example
+supabase
