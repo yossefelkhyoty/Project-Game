@@ -85,6 +85,9 @@ export class ShopRoom extends Room<ShopRoomState> {
   async onCreate(options: JoinCityOptions) {
     const state = new ShopRoomState();
     const rawCityKey = normalizeInviteCode(options.cityRoomKey || "");
+    if (rawCityKey) {
+      await projectService.warmupCityFromDb(rawCityKey);
+    }
     const host = projectService.resolveCityHostProject(
       rawCityKey || options.projectId || "",
       options.projectId,
@@ -337,7 +340,7 @@ export class ShopRoom extends Room<ShopRoomState> {
   }
 
   async onJoin(client: Client, options: JoinCityOptions) {
-    const profile = projectService.getProfile(options?.userId);
+    const profile = (await projectService.getProfileAsync(options?.userId)) || projectService.getProfile(options?.userId);
     const playerName = String(options?.playerName || profile?.displayName || "شريك").slice(0, 20);
     const userId = String(options?.userId || profile?.userId || "");
     let joinMode: MultiplayerJoinMode = options?.joinMode === "competitive" ? "competitive" : "coop";
@@ -483,7 +486,7 @@ export class ShopRoom extends Room<ShopRoomState> {
       leaving.holdingTrolley = false;
       const ctrl = this.storeControllers.get(leaving.storeId);
       ctrl?.dropHeldBoxForSession(client.sessionId);
-      ctrl?.persistGroup();
+      ctrl?.persistGroup(true);
       if (leaving.userId) {
         projectService.recordPresence(leaving.userId, { online: false });
       }
@@ -501,7 +504,7 @@ export class ShopRoom extends Room<ShopRoomState> {
 
   onDispose() {
     for (const ctrl of this.storeControllers.values()) {
-      ctrl.persistGroup();
+      ctrl.persistGroup(true);
     }
     activeCityDirectory.delete(this.state.cityRoomKey);
   }

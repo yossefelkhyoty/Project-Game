@@ -71,6 +71,7 @@ import type {
   ShiftSummary,
 } from "@mashro3/shared/types";
 import { ensureSupermarketData, gameStore, type GroupRecord } from "../store";
+import { databaseService } from "../services/DatabaseService";
 import { projectService } from "../services/ProjectService";
 import { handleCompleteCheckout, handleScanCustomerCoupon, type CashierRoomContext } from "./CashierHandler";
 import {
@@ -337,7 +338,7 @@ export class StoreController {
         this.grantShopXp(5);
         this.markOnboardingStep("order");
         this.advanceLiveTasks("order_boxes", orderedBoxesCount);
-        this.persistGroup();
+        this.persistGroup(true);
         return true;
       }
 
@@ -908,7 +909,7 @@ export class StoreController {
         this.syncWalkableGrid();
         this.pushLog(`🪑 تم شراء وتركيب ${item.titleAr} (-${item.cost} ج.م)`);
         client.send("toast", { type: "success", text: `✅ تم وضع ${item.titleAr} في المحل!` });
-        this.persistGroup();
+        this.persistGroup(true);
         return true;
       }
 
@@ -931,7 +932,7 @@ export class StoreController {
         f.rot = rot;
         this.syncWalkableGrid();
         this.pushLog("🏗️ تم تحريك وتدوير قطعة أثاث بنجاح.");
-        this.persistGroup();
+        this.persistGroup(true);
         return true;
       }
 
@@ -954,7 +955,7 @@ export class StoreController {
         const front = getFurnitureFrontTile({ id: f.id, kind: f.kind, gx: f.gx, gz: f.gz, rot: nextRot, tier }, this.state.gridSize, blocked);
         this.pushLog(`🔄 تم تدوير قطعة الأثاث إلى ${deg}° (أمام: ${front.gx},${front.gz})`);
         client.send("toast", { type: "success", text: `🔄 تم تدوير القطعة إلى ${deg}°` });
-        this.persistGroup();
+        this.persistGroup(true);
         return true;
       }
 
@@ -1050,7 +1051,7 @@ export class StoreController {
           type: "success",
           text: `✨ تمت الترقية إلى ${nextSpec.titleAr} (${nextSpec.slotCapacity} قطعة/خانة)!`,
         });
-        this.persistGroup();
+        this.persistGroup(true);
         return true;
       }
 
@@ -1090,7 +1091,7 @@ export class StoreController {
         this.recalculateTotalStock();
         this.pushLog(`🗑️ تم بيع ${cat?.titleAr || "قطعة أثاث"} (+${total} ج.م)`);
         client.send("toast", { type: "success", text: `💰 تم بيع ${cat?.titleAr || "الأثاث"} (+${total} ج.م)` });
-        this.persistGroup();
+        this.persistGroup(true);
         return true;
       }
 
@@ -1247,7 +1248,7 @@ export class StoreController {
         this.state.meta.placedDecorJson = JSON.stringify(this.placedDecor);
         this.pushLog("🪴 تم ضبط مكان الديكور بدقة.");
         client.send("toast", { type: "success", text: "✅ تم حفظ مكان الديكور!" });
-        this.persistGroup();
+        this.persistGroup(true);
         return true;
       }
 
@@ -1266,7 +1267,7 @@ export class StoreController {
         this.refreshAmbience();
         this.pushLog(`🗑️ تم سحب الديكور (+${refund} ج.م)`);
         client.send("toast", { type: "info", text: `💰 تم إزالة الديكور (+${refund} ج.م)` });
-        this.persistGroup();
+        this.persistGroup(true);
         return true;
       }
 
@@ -1772,7 +1773,7 @@ export class StoreController {
     }
   }
 
-  public persistGroup(): void {
+  public persistGroup(immediate = false): void {
     const group = gameStore.getGroup(this.state.groupId);
     if (group) {
       group.cash = this.state.cash;
@@ -1838,6 +1839,21 @@ export class StoreController {
         projectService.syncFromGroup(this.state.projectId, group);
       }
     }
+    const retailPrices: Record<string, number> = {};
+    const storageBoxes: Record<string, number> = {};
+    this.state.products.forEach((p) => {
+      retailPrices[p.id] = p.retailPrice;
+      storageBoxes[p.id] = p.storageBoxes;
+    });
+    void databaseService.saveProjectState(this.state, {
+      immediate,
+      liveTasks: this.liveTasks,
+      completedTaskIds: this.completedTaskIds,
+      placedDecor: this.placedDecor,
+      deptLevels: this.deptLevels,
+      retailPrices,
+      storageBoxes,
+    });
     this.bridge.onStoreMetricsUpdated();
   }
 
@@ -2299,7 +2315,7 @@ export class StoreController {
         this.state.cleanliness = clamp(this.state.cleanliness + cleanDelta, 10, 100);
       },
       pushLog: (m) => this.pushLog(m),
-      persistGroup: () => this.persistGroup(),
+      persistGroup: () => this.persistGroup(true),
     };
   }
 
@@ -2967,7 +2983,7 @@ export class StoreController {
       this.state.meta.shiftHistoryJson = JSON.stringify(sm.shiftHistory);
     }
     this.state.shiftNumber += 1;
-    this.persistGroup();
+    this.persistGroup(true);
     this.bridge.broadcastToStore(this.state.storeId, "shift_summary", summary);
   }
 

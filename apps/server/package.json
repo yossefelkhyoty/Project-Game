@@ -14,8 +14,11 @@
     "@colyseus/schema": "^2.0.35",
     "@colyseus/ws-transport": "^0.15.3",
     "@mashro3/shared": "workspace:*",
+    "@supabase/server": "^1.10.0",
+    "@supabase/supabase-js": "^2.120.1",
     "colyseus": "^0.15.57",
     "cors": "^2.8.5",
+    "dotenv": "^18.0.10",
     "express": "^4.21.2"
   },
   "devDependencies": {

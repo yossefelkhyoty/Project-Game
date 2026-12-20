@@ -1,3 +1,4 @@
+import "./db/supabaseClient";
 import colyseus from "colyseus";
 const { Server } = colyseus;
 import { WebSocketTransport } from "@colyseus/ws-transport";
@@ -8,6 +9,8 @@ import { StreetRoom } from "./rooms/StreetRoom";
 import { ShopRoom, lookupCityRoomByCode } from "./rooms/ShopRoom";
 import { gameStore } from "./store";
 import { projectService } from "./services/ProjectService";
+import { databaseService } from "./services/DatabaseService";
+import { getSupabaseEnvStatus } from "./db/supabaseClient";
 
 const port = Number(process.env.PORT) || 2567;
 const app = express();
@@ -23,7 +26,12 @@ app.get("/.well-known/appspecific/com.chrome.devtools.json", (_req, res) => {
 });
 
 app.get("/health", (_req, res) => {
-  res.json({ ok: true, game: "EL-MASHRO3", district: "masharee_01" });
+  res.json({
+    ok: true,
+    game: "EL-MASHRO3",
+    district: "masharee_01",
+    supabase: getSupabaseEnvStatus(),
+  });
 });
 
 app.get("/api/district", (_req, res) => {
@@ -89,9 +97,9 @@ app.post("/api/auth/link", async (req, res) => {
   }
 });
 
-app.get("/api/auth/session", (req, res) => {
+app.get("/api/auth/session", async (req, res) => {
   const token = String(req.query.token || req.headers.authorization?.replace(/^Bearer\s+/i, "") || "");
-  const session = projectService.getSessionByToken(token);
+  const session = await projectService.getSessionByToken(token);
   if (!session) {
     res.status(401).json({ error: "جلسة غير صالحة" });
     return;
@@ -99,8 +107,8 @@ app.get("/api/auth/session", (req, res) => {
   res.json(session);
 });
 
-app.get("/api/profile/:userId", (req, res) => {
-  const profile = projectService.getProfile(req.params.userId);
+app.get("/api/profile/:userId", async (req, res) => {
+  const profile = await projectService.getProfileAsync(req.params.userId);
   if (!profile) {
     res.status(404).json({ error: "البروفايل غير موجود" });
     return;
@@ -108,12 +116,12 @@ app.get("/api/profile/:userId", (req, res) => {
   res.json({ profile });
 });
 
-app.put("/api/profile", (req, res) => {
+app.put("/api/profile", async (req, res) => {
   try {
-    const profile = projectService.updateProfile(
+    const profile = await projectService.updateProfile(
       String(req.body?.userId || ""),
       String(req.body?.displayName || ""),
-      String(req.body?.selectedSkin || "manager"),
+      String(req.body?.selectedSkin || "mr_hazem"),
     );
     res.json({ profile });
   } catch (err) {
@@ -121,19 +129,19 @@ app.put("/api/profile", (req, res) => {
   }
 });
 
-app.get("/api/projects", (req, res) => {
-  const userId = String(req.query.userId || "");
+app.get("/api/projects", async (req, res) => {
+  const userId = String(req.query.userId || req.query.playerId || "");
   if (!userId) {
     res.status(400).json({ error: "userId مطلوب" });
     return;
   }
-  res.json({ projects: projectService.getProjectsForUser(userId) });
+  res.json({ projects: await projectService.getProjectsForUser(userId) });
 });
 
-app.post("/api/projects", (req, res) => {
+app.post("/api/projects", async (req, res) => {
   try {
-    const project = projectService.createProject({
-      userId: String(req.body?.userId || ""),
+    const project = await projectService.createProject({
+      userId: String(req.body?.userId || req.body?.ownerId || ""),
       shopName: String(req.body?.shopName || ""),
       role: req.body?.role || "manager",
       businessType: req.body?.businessType || "supermarket",
@@ -144,10 +152,10 @@ app.post("/api/projects", (req, res) => {
   }
 });
 
-app.post("/api/projects/join", (req, res) => {
+app.post("/api/projects/join", async (req, res) => {
   try {
-    const project = projectService.joinProjectByCode({
-      userId: String(req.body?.userId || ""),
+    const project = await projectService.joinProjectByCode({
+      userId: String(req.body?.userId || req.body?.playerId || ""),
       inviteCode: String(req.body?.inviteCode || ""),
       role: req.body?.role || "ops",
     });
@@ -157,9 +165,12 @@ app.post("/api/projects/join", (req, res) => {
   }
 });
 
-app.delete("/api/projects/:projectId", (req, res) => {
+app.delete("/api/projects/:id", async (req, res) => {
   try {
-    projectService.deleteProject(req.params.projectId, String(req.query.userId || req.body?.userId || ""));
+    await projectService.deleteProject(
+      req.params.id,
+      String(req.query.userId || req.query.ownerId || req.body?.userId || req.body?.ownerId || ""),
+    );
     res.json({ ok: true });
   } catch (err) {
     res.status(400).json({ error: (err as Error).message });
@@ -170,21 +181,21 @@ app.delete("/api/projects/:projectId", (req, res) => {
 // Friends & Global Real Projects Leaderboard
 // ============================================================
 
-app.get("/api/friends", (req, res) => {
-  const userId = String(req.query.userId || "");
+app.get("/api/friends", async (req, res) => {
+  const userId = String(req.query.userId || req.query.playerId || "");
   if (!userId) {
     res.json({ myFriendCode: "", friends: [] });
     return;
   }
   projectService.recordPresence(userId, { online: true });
-  res.json(projectService.getFriendsOverview(userId));
+  res.json(await projectService.getFriendsOverview(userId));
 });
 
-app.post("/api/friends/request", (req, res) => {
+app.post("/api/friends/add", async (req, res) => {
   try {
-    const out = projectService.sendFriendRequest(
-      String(req.body?.userId || ""),
-      String(req.body?.query || ""),
+    const out = await projectService.sendFriendRequest(
+      String(req.body?.userId || req.body?.playerId || ""),
+      String(req.body?.friendCode || req.body?.query || ""),
     );
     res.json(out);
   } catch (err) {
@@ -192,10 +203,35 @@ app.post("/api/friends/request", (req, res) => {
   }
 });
 
-app.post("/api/friends/respond", (req, res) => {
+app.post("/api/friends/request", async (req, res) => {
   try {
-    projectService.respondFriendRequest(
-      String(req.body?.userId || ""),
+    const out = await projectService.sendFriendRequest(
+      String(req.body?.userId || req.body?.playerId || ""),
+      String(req.body?.query || req.body?.friendCode || ""),
+    );
+    res.json(out);
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+app.post("/api/friends/accept", async (req, res) => {
+  try {
+    await projectService.respondFriendRequest(
+      String(req.body?.userId || req.body?.playerId || ""),
+      String(req.body?.friendId || ""),
+      "accept",
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+app.post("/api/friends/respond", async (req, res) => {
+  try {
+    await projectService.respondFriendRequest(
+      String(req.body?.userId || req.body?.playerId || ""),
       String(req.body?.friendId || ""),
       (req.body?.action as "accept" | "reject" | "remove") || "accept",
     );
@@ -218,9 +254,22 @@ app.post("/api/presence", (req, res) => {
   res.json({ ok: true });
 });
 
+app.get("/api/leaderboard", async (req, res) => {
+  try {
+    const rawSort = String(req.query.sort || req.query.sortBy || "cash");
+    const sort = rawSort === "rating" || rawSort === "level" ? rawSort : "cash";
+    const userId = req.query.userId ? String(req.query.userId) : undefined;
+    const limit = Math.max(1, Math.min(50, Number(req.query.limit || 20)));
+    const entries = await databaseService.getGlobalLeaderboard(sort, limit, userId);
+    res.json({ entries });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message, entries: [] });
+  }
+});
+
 app.get("/api/leaderboard/projects", async (req, res) => {
   try {
-    const rawSort = String(req.query.sort || "cash");
+    const rawSort = String(req.query.sort || req.query.sortBy || "cash");
     const sort = rawSort === "rating" || rawSort === "level" ? rawSort : "cash";
     const userId = req.query.userId ? String(req.query.userId) : undefined;
     const entries = await projectService.getGlobalProjectsLeaderboard(sort, userId);
@@ -230,10 +279,10 @@ app.get("/api/leaderboard/projects", async (req, res) => {
   }
 });
 
-app.get("/api/city-rooms/:code", (req, res) => {
+app.get("/api/city-rooms/:code", async (req, res) => {
   const dir = lookupCityRoomByCode(String(req.params.code || ""));
   if (!dir) {
-    const persisted = projectService.getCityRoomDirectorySnapshot(String(req.params.code || ""));
+    const persisted = await projectService.getCityRoomDirectorySnapshot(String(req.params.code || ""));
     if (!persisted) {
       res.status(404).json({ error: "لم يتم العثور على مدينة أو كود دعوة نشط بهذا الرمز" });
       return;

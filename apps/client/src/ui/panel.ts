@@ -723,6 +723,7 @@ export class GameUiController {
     try {
       await net.ensureAuthenticated();
       await Promise.all([
+        net.fetchProjects(),
         net.fetchFriends(),
         net.fetchGlobalLeaderboard(this.mmLeaderboardSort),
       ]);
@@ -1967,10 +1968,11 @@ export class GameUiController {
         this.startError = "";
         try {
           await net.ensureAuthenticated();
-          // Ensure project exists on server if restoring from offline localStorage fallback
-          const serverProj =
-            net.projects.find((p) => p.id === proj.id) ||
-            (await net.createProject(proj.shopName, proj.myRole || net.role, "supermarket"));
+          await net.fetchProjects();
+          const serverProj = net.projects.find((p) => p.id === proj.id);
+          if (!serverProj) {
+            throw new Error("المشروع غير موجود في قاعدة البيانات.");
+          }
           sfx.playSuccess();
           await this.handlers.onLaunchProject?.(serverProj, false);
         } catch (err) {

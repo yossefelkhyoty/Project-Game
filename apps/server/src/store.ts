@@ -1,6 +1,3 @@
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import type {
   BusinessType,
@@ -19,10 +16,6 @@ import { MARKET_PRODUCTS, createStarterFurniture, pickNonRepetitiveTasks } from 
 
 const require = createRequire(import.meta.url);
 const districtData = require("../../../packages/shared/src/world/district.json") as DistrictDefinition;
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DATA_DIR = path.resolve(__dirname, "../../data");
-const STATE_FILE = path.join(DATA_DIR, "mashro3-state.json");
 
 export interface PersistedSupermarketData {
   gridTier: number;
@@ -250,31 +243,11 @@ class GameStore {
   }
 
   private loadOrInit(): PersistedState {
-    try {
-      if (fs.existsSync(STATE_FILE)) {
-        const raw = fs.readFileSync(STATE_FILE, "utf8");
-        const parsed = JSON.parse(raw) as PersistedState;
-        if (parsed && parsed.plots && parsed.groups) return parsed;
-      }
-    } catch {
-      // ignore corrupted file and recreate clean state
-    }
-    const fresh = this.createInitialState();
-    this.persist(fresh);
-    return fresh;
+    return this.createInitialState();
   }
 
   public save() {
-    this.persist(this.state);
-  }
-
-  private persist(data: PersistedState) {
-    try {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
-      fs.writeFileSync(STATE_FILE, JSON.stringify(data, null, 2));
-    } catch {
-      // Non-fatal in read-only environments
-    }
+    // Persistence is handled authoritatively by DatabaseService (Supabase)
   }
 
   public getDistrict(): DistrictDefinition {
@@ -310,13 +283,15 @@ class GameStore {
     this.save();
   }
 
-  public createGroup(name: string): GroupRecord {
+  public createGroup(name: string, customId?: string, customInviteCode?: string): GroupRecord {
     const cleanName = name.trim().slice(0, 32) || "مشروع الصحاب";
-    let code = generateInviteCode();
-    while (this.state.inviteToGroupId[code]) {
+    let code = customInviteCode ? customInviteCode.trim().toUpperCase() : generateInviteCode();
+    while (!customInviteCode && this.state.inviteToGroupId[code]) {
       code = generateInviteCode();
     }
-    const id = `grp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const id = customId || `grp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const existing = this.state.groups[id];
+    if (existing) return existing;
     const group: GroupRecord = {
       id,
       name: cleanName,
@@ -339,23 +314,15 @@ class GameStore {
     };
     this.state.groups[id] = group;
     this.state.inviteToGroupId[code] = id;
-    this.save();
     return group;
   }
 
   public updateGroupProgress(group: GroupRecord) {
     group.chapter = getChapterForXp(group.xp).level;
-    this.save();
   }
 
   public resetAllData(): PersistedState {
-    try {
-      if (fs.existsSync(STATE_FILE)) fs.unlinkSync(STATE_FILE);
-    } catch {
-      // ignore unlink issues
-    }
     this.state = this.createInitialState();
-    this.save();
     return this.state;
   }
 }

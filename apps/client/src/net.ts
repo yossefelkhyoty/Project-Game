@@ -13,14 +13,9 @@ import type {
 } from "@mashro3/shared";
 import type { BusinessType, RoleId } from "@mashro3/shared/types";
 import {
-  computeLocalLeaderboardFallback,
-  loadLocalFriendsCache,
-  loadSavedProjectsCache,
-  mergeServerAndLocalProjects,
-  removeSavedProjectCache,
-  saveLocalFriendsCache,
-  upsertSavedProjectCache,
-  type SavedProjectCacheEntry,
+  clearStoredPlayerId,
+  purgeLegacyLocalSavedData,
+  saveStoredPlayerId,
 } from "./services/ProjectPersistence";
 
 const SERVER_URL =
@@ -60,12 +55,16 @@ class NetworkClient {
   public selectedSkin: CharacterSkinId = "manager";
   public authToken: string | null = localStorage.getItem(AUTH_TOKEN_KEY);
   public profile: PlayerProfile | null = null;
-  public projects: ProjectSummary[] = loadSavedProjectsCache();
+  public projects: ProjectSummary[] = [];
   public activeProject: ProjectSummary | null = null;
-  public friends: FriendSummary[] = loadLocalFriendsCache();
+  public friends: FriendSummary[] = [];
   public myFriendCode = "";
   public globalLeaderboard: GlobalProjectLeaderboardEntry[] = [];
   public reconnectionStatus: "connected" | "reconnecting" | "offline" = "connected";
+
+  constructor() {
+    purgeLegacyLocalSavedData();
+  }
 
   private async requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     const headers: Record<string, string> = {
@@ -87,9 +86,10 @@ class NetworkClient {
     this.authToken = session.token;
     this.profile = session.profile;
     this.myFriendCode = session.profile.friendCode || "";
-    this.projects = mergeServerAndLocalProjects(session.projects || []);
+    this.projects = session.projects || [];
     this.playerName = session.profile.displayName || this.playerName;
     this.selectedSkin = session.profile.selectedSkin || "manager";
+    saveStoredPlayerId(session.profile.userId);
     try {
       localStorage.setItem(AUTH_TOKEN_KEY, session.token);
     } catch {
@@ -101,28 +101,8 @@ class NetworkClient {
     if (this.profile) return this.profile;
     const restored = await this.restoreAuthSession();
     if (restored?.profile) return restored.profile;
-    try {
-      const guest = await this.loginGuest(this.playerName, this.selectedSkin);
-      return guest.profile;
-    } catch {
-      const fallback: PlayerProfile = {
-        userId: `local_${Date.now().toString(36)}`,
-        friendCode: this.myFriendCode || "FR1001",
-        displayName: this.playerName || "يوسف",
-        selectedSkin: this.selectedSkin || "manager",
-        unlockedSkins: ["manager", "marketing", "ops", "finance"],
-        isGuest: true,
-        createdAt: new Date().toISOString(),
-      };
-      this.profile = fallback;
-      this.myFriendCode = fallback.friendCode || "FR1001";
-      return fallback;
-    }
-  }
-
-  public cacheActiveShopSnapshot(entry: SavedProjectCacheEntry) {
-    const merged = upsertSavedProjectCache(entry);
-    this.projects = merged;
+    const guest = await this.loginGuest(this.playerName, this.selectedSkin);
+    return guest.profile;
   }
 
   async restoreAuthSession(): Promise<AuthSessionInfo | null> {
@@ -197,13 +177,13 @@ class NetworkClient {
 
   async fetchProjects(): Promise<ProjectSummary[]> {
     if (!this.profile) {
-      this.projects = loadSavedProjectsCache();
+      this.projects = [];
       return this.projects;
     }
     const res = await this.requestJson<{ projects: ProjectSummary[] }>(
       `/api/projects?userId=${encodeURIComponent(this.profile.userId)}`,
     );
-    this.projects = mergeServerAndLocalProjects(res.projects || []);
+    this.projects = res.projects || [];
     return this.projects;
   }
 
@@ -222,7 +202,6 @@ class NetworkClient {
         businessType,
       }),
     });
-    upsertSavedProjectCache(res.project);
     await this.fetchProjects();
     this.activeProject = res.project;
     return res.project;
@@ -238,19 +217,17 @@ class NetworkClient {
         role,
       }),
     });
-    upsertSavedProjectCache(res.project);
     await this.fetchProjects();
     this.activeProject = res.project;
     return res.project;
   }
 
   async deleteProject(projectId: string): Promise<void> {
-    removeSavedProjectCache(projectId);
     if (this.profile) {
       await this.requestJson<{ ok: boolean }>(
         `/api/projects/${encodeURIComponent(projectId)}?userId=${encodeURIComponent(this.profile.userId)}`,
         { method: "DELETE" },
-      ).catch(() => {});
+      );
     }
     if (this.activeProject?.id === projectId) {
       this.activeProject = null;
@@ -265,6 +242,7 @@ class NetworkClient {
     this.friends = [];
     this.projects = [];
     this.activeProject = null;
+    clearStoredPlayerId();
     try {
       localStorage.removeItem(AUTH_TOKEN_KEY);
       localStorage.removeItem(RECONN_TOKEN_KEY);
@@ -433,27 +411,21 @@ class NetworkClient {
 
   async fetchFriends(): Promise<{ myFriendCode: string; friends: FriendSummary[] }> {
     if (!this.profile) {
-      return { myFriendCode: this.myFriendCode, friends: this.friends };
+      return { myFriendCode: this.myFriendCode, friends: [] };
     }
-    try {
-      const res = await this.requestJson<{ myFriendCode: string; friends: FriendSummary[] }>(
-        `/api/friends?userId=${encodeURIComponent(this.profile.userId)}`,
-      );
-      this.myFriendCode = res.myFriendCode || this.profile.friendCode || "";
-      this.friends = saveLocalFriendsCache(res.friends || []);
-      return { myFriendCode: this.myFriendCode, friends: this.friends };
-    } catch {
-      this.myFriendCode = this.profile.friendCode || this.myFriendCode;
-      this.friends = loadLocalFriendsCache();
-      return { myFriendCode: this.myFriendCode, friends: this.friends };
-    }
+    const res = await this.requestJson<{ myFriendCode: string; friends: FriendSummary[] }>(
+      `/api/friends?userId=${encodeURIComponent(this.profile.userId)}`,
+    );
+    this.myFriendCode = res.myFriendCode || this.profile.friendCode || "";
+    this.friends = res.friends || [];
+    return { myFriendCode: this.myFriendCode, friends: this.friends };
   }
 
   async sendFriendRequest(query: string): Promise<{ status: string; friend: PlayerProfile }> {
     const profile = await this.ensureAuthenticated();
-    const res = await this.requestJson<{ status: string; friend: PlayerProfile }>("/api/friends/request", {
+    const res = await this.requestJson<{ status: string; friend: PlayerProfile }>("/api/friends/add", {
       method: "POST",
-      body: JSON.stringify({ userId: profile.userId, query }),
+      body: JSON.stringify({ userId: profile.userId, friendCode: query, query }),
     });
     await this.fetchFriends();
     return res;
@@ -461,30 +433,28 @@ class NetworkClient {
 
   async respondFriendRequest(friendId: string, action: "accept" | "reject" | "remove"): Promise<void> {
     if (!this.profile) return;
-    await this.requestJson<{ ok: boolean }>("/api/friends/respond", {
-      method: "POST",
-      body: JSON.stringify({ userId: this.profile.userId, friendId, action }),
-    }).catch(() => {});
+    if (action === "accept") {
+      await this.requestJson<{ ok: boolean }>("/api/friends/accept", {
+        method: "POST",
+        body: JSON.stringify({ userId: this.profile.userId, friendId }),
+      }).catch(() => {});
+    } else {
+      await this.requestJson<{ ok: boolean }>("/api/friends/respond", {
+        method: "POST",
+        body: JSON.stringify({ userId: this.profile.userId, friendId, action }),
+      }).catch(() => {});
+    }
     await this.fetchFriends();
   }
 
   async fetchGlobalLeaderboard(sort: GlobalLeaderboardSort = "cash"): Promise<GlobalProjectLeaderboardEntry[]> {
-    try {
-      const q = new URLSearchParams({ sort });
-      if (this.profile?.userId) q.set("userId", this.profile.userId);
-      const res = await this.requestJson<{ entries: GlobalProjectLeaderboardEntry[] }>(
-        `/api/leaderboard/projects?${q.toString()}`,
-      );
-      this.globalLeaderboard = res.entries || [];
-      return this.globalLeaderboard;
-    } catch {
-      this.globalLeaderboard = computeLocalLeaderboardFallback(
-        sort,
-        this.profile?.userId,
-        this.profile?.displayName || this.playerName,
-      );
-      return this.globalLeaderboard;
-    }
+    const q = new URLSearchParams({ sort });
+    if (this.profile?.userId) q.set("userId", this.profile.userId);
+    const res = await this.requestJson<{ entries: GlobalProjectLeaderboardEntry[] }>(
+      `/api/leaderboard?${q.toString()}`,
+    );
+    this.globalLeaderboard = res.entries || [];
+    return this.globalLeaderboard;
   }
 
   reportPresence(opts?: { online?: boolean; shopName?: string; inviteCode?: string; cityRoomKey?: string }) {
