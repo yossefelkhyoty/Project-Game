@@ -2,6 +2,7 @@ services:
   - type: web
     name: mashro3-server
     runtime: docker
+    plan: free
     dockerfilePath: ./Dockerfile
     healthCheckPath: /health
     autoDeploy: true
