@@ -26,9 +26,14 @@ export interface PersistedSupermarketData {
   emptyBoxesOnFloor: number;
   aiCashierHired: boolean;
   warehousePorterHired?: boolean;
+  storeCleanerHired?: boolean;
   antiTheftGatesInstalled?: boolean;
   acUnitInstalled?: boolean;
   departmentLevels?: Record<string, number>;
+  unlockedCategories?: string[];
+  currentDay?: number;
+  claimedQuestIds?: string[];
+  previousDayQuestIds?: string[];
   floorTheme?: string;
   wallTheme?: string;
   decorProps?: string[];
@@ -85,9 +90,14 @@ export function createDefaultSupermarketData(): PersistedSupermarketData {
     emptyBoxesOnFloor: 0,
     aiCashierHired: false,
     warehousePorterHired: false,
+    storeCleanerHired: false,
     antiTheftGatesInstalled: false,
     acUnitInstalled: false,
     departmentLevels: { essentials: 1 },
+    unlockedCategories: ["dairy_drinks", "snacks_grocery"],
+    currentDay: 1,
+    claimedQuestIds: [],
+    previousDayQuestIds: [],
     floorTheme: "terracotta_cream",
     wallTheme: "pastel_cream",
     decorProps: [],
@@ -111,6 +121,14 @@ export function ensureSupermarketData(group: GroupRecord): PersistedSupermarketD
   if (!Array.isArray(group.supermarket.decorProps)) group.supermarket.decorProps = [];
   if (!Array.isArray(group.supermarket.placedDecor)) group.supermarket.placedDecor = [];
   if (!Array.isArray(group.supermarket.completedTaskIds)) group.supermarket.completedTaskIds = [];
+  if (!Array.isArray(group.supermarket.unlockedCategories) || group.supermarket.unlockedCategories.length === 0) {
+    group.supermarket.unlockedCategories = ["dairy_drinks", "snacks_grocery"];
+  }
+  if (typeof group.supermarket.currentDay !== "number" || group.supermarket.currentDay < 1) {
+    group.supermarket.currentDay = 1;
+  }
+  if (!Array.isArray(group.supermarket.claimedQuestIds)) group.supermarket.claimedQuestIds = [];
+  if (!Array.isArray(group.supermarket.previousDayQuestIds)) group.supermarket.previousDayQuestIds = [];
   if (!group.supermarket.onboardingSteps || typeof group.supermarket.onboardingSteps !== "object") {
     group.supermarket.onboardingSteps = { order: false, pickup: false, stock: false, open: false, checkout: false };
   }

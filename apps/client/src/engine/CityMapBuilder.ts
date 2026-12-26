@@ -29,8 +29,9 @@ import {
 } from "./textures";
 
 interface StorefrontSlotVisual {
-  lotId: string;
+  lotId: SupermarketLotId;
   group: THREE.Group;
+  roofGroup: THREE.Group;
   shellWallsGroup: THREE.Group;
   backroomGroup: THREE.Group;
   previewInteriorGroup: THREE.Group;
@@ -38,6 +39,8 @@ interface StorefrontSlotVisual {
   openLedMesh: THREE.Mesh;
   badgeSprite: THREE.Sprite;
   hitMesh: THREE.Mesh;
+  dumpsterBody: THREE.Mesh;
+  dumpsterLid: THREE.Group;
   signature: string;
 }
 
@@ -53,8 +56,15 @@ export class CityMapBuilder {
   private readonly storefrontsGroup = new THREE.Group();
   private readonly storefrontMap = new Map<string, StorefrontSlotVisual>();
   private activeLiveLotId: SupermarketLotId = "lot_A";
+  private insideShop = false;
+  private isBuildMode = false;
+  private onRegisterDumpster?: (lotId: SupermarketLotId, lid: THREE.Group, body: THREE.Object3D) => void;
 
-  constructor(parent: THREE.Group) {
+  constructor(
+    parent: THREE.Group,
+    onRegisterDumpster?: (lotId: SupermarketLotId, lid: THREE.Group, body: THREE.Object3D) => void,
+  ) {
+    this.onRegisterDumpster = onRegisterDumpster;
     parent.add(this.root);
     this.buildExpandedBaseAndAvenues();
     this.buildExpandedLandmarks();
@@ -490,11 +500,24 @@ export class CityMapBuilder {
 
   public setActiveLiveLot(activeLotId: SupermarketLotId) {
     this.activeLiveLotId = activeLotId;
+    this.refreshLotCutaways();
+  }
+
+  public setInteriorCutaway(activeLotId: SupermarketLotId, insideShop: boolean, isBuildMode: boolean) {
+    this.activeLiveLotId = activeLotId;
+    this.insideShop = insideShop;
+    this.isBuildMode = isBuildMode;
+    this.refreshLotCutaways();
+  }
+
+  private refreshLotCutaways() {
     for (const [lotId, entry] of this.storefrontMap.entries()) {
-      const isLive = lotId === activeLotId;
+      const isLive = lotId === this.activeLiveLotId;
       entry.previewInteriorGroup.visible = !isLive;
       entry.backroomGroup.visible = !isLive;
       entry.shellWallsGroup.visible = !isLive;
+      // Dynamic Cutaway Roof: hide rival/owned store roof when camera is inside OR in Build Mode (B)
+      entry.roofGroup.visible = !(isLive && (this.insideShop || this.isBuildMode));
     }
   }
 
@@ -523,19 +546,19 @@ export class CityMapBuilder {
 
       if (existing) {
         this.storefrontsGroup.remove(existing.group);
-        const idx = this.storefrontInteractables.indexOf(existing.hitMesh);
-        if (idx >= 0) this.storefrontInteractables.splice(idx, 1);
+        for (const obj of [existing.hitMesh, existing.dumpsterBody]) {
+          const idx = this.storefrontInteractables.indexOf(obj);
+          if (idx >= 0) this.storefrontInteractables.splice(idx, 1);
+        }
       }
 
       const built = this.createLotStorefrontVisual(lot, store, isOwnedByMe, sig);
-      const isLive = lot.id === this.activeLiveLotId;
-      built.previewInteriorGroup.visible = !isLive;
-      built.backroomGroup.visible = !isLive;
-      built.shellWallsGroup.visible = !isLive;
       this.storefrontsGroup.add(built.group);
-      this.storefrontInteractables.push(built.hitMesh);
+      this.storefrontInteractables.push(built.hitMesh, built.dumpsterBody);
       this.storefrontMap.set(lot.id, built);
+      this.onRegisterDumpster?.(lot.id, built.dumpsterLid, built.dumpsterBody);
     }
+    this.refreshLotCutaways();
   }
 
   private createLotStorefrontVisual(
@@ -548,6 +571,7 @@ export class CityMapBuilder {
     const gridSize = store?.gridSize ?? 10;
     const gridTier = store?.gridTier ?? 1;
     const built = createSupermarketBuilding({
+      lotId: lot.id,
       gridSize,
       gridTier,
       shopName: isClaimed ? store!.shopName : `موقع منافس (${lot.shortLabelAr})`,
@@ -578,6 +602,7 @@ export class CityMapBuilder {
     return {
       lotId: lot.id,
       group: built.root,
+      roofGroup: built.roofGroup,
       shellWallsGroup: built.shellWallsGroup,
       backroomGroup: built.backroomGroup,
       previewInteriorGroup: built.previewInteriorGroup,
@@ -585,6 +610,8 @@ export class CityMapBuilder {
       openLedMesh: built.openSignMesh,
       badgeSprite: built.badgeSprite,
       hitMesh: built.doorTrigger,
+      dumpsterBody: built.dumpsterBody,
+      dumpsterLid: built.dumpsterLid,
       signature,
     };
   }

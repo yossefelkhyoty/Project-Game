@@ -25,12 +25,12 @@ export function ensureMainMenuStyles() {
       z-index: 42;
       display: flex;
       flex-direction: column;
-      gap: 10px;
       padding: 12px 16px 14px;
+      gap: 10px;
       direction: rtl;
       font-family: "Cairo", sans-serif;
       color: #1F4B4F;
-      background: radial-gradient(circle at 50% 18%, rgba(242,228,203,0.44), rgba(215,186,144,0.68));
+      background: linear-gradient(180deg, rgba(242,228,203,0.16) 0%, rgba(28,50,52,0.22) 100%);
       pointer-events: none;
     }
     .mm-topbar {
@@ -38,38 +38,57 @@ export function ensureMainMenuStyles() {
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      background: rgba(255, 248, 235, 0.96);
+      backdrop-filter: blur(10px);
+      border: 2.5px solid rgba(196, 98, 63, 0.36);
+      border-radius: 22px;
+      padding: 9px 15px;
+      box-shadow: 0 10px 26px rgba(24, 42, 44, 0.16), inset 0 2px 0 rgba(255,255,255,0.92);
+    }
+    .mm-guest-banner {
+      pointer-events: auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
       gap: 10px;
       flex-wrap: wrap;
-      background: rgba(255, 249, 238, 0.94);
-      backdrop-filter: blur(10px);
-      border: 2.5px solid rgba(196, 98, 63, 0.34);
-      border-radius: 22px;
+      background: linear-gradient(135deg, #FFF3D8, #FFE6BD);
+      border: 2px solid #E8B04B;
+      border-radius: 16px;
       padding: 8px 14px;
-      box-shadow: 0 12px 28px rgba(24, 42, 44, 0.16), inset 0 2px 0 rgba(255,255,255,0.92);
+      font-size: 12.5px;
+      font-weight: 900;
+      color: #6b3f07;
+      box-shadow: 0 6px 16px rgba(232, 176, 75, 0.22);
     }
     .mm-mobile-tabs {
       pointer-events: auto;
       display: none;
       gap: 6px;
-      justify-content: center;
+      background: rgba(255, 248, 235, 0.94);
+      border: 2px solid rgba(31,75,79,0.16);
+      border-radius: 16px;
+      padding: 6px;
     }
-    .mm-grid {
+    .mm-main-grid {
       pointer-events: none;
       flex: 1;
       min-height: 0;
       display: grid;
-      grid-template-columns: minmax(265px, 0.92fr) minmax(380px, 1.48fr) minmax(275px, 0.96fr);
-      gap: 12px;
+      grid-template-columns: minmax(420px, 1.55fr) minmax(300px, 0.95fr);
+      gap: 14px;
       align-items: stretch;
     }
     .mm-col {
       pointer-events: auto;
-      background: rgba(255, 249, 238, 0.93);
+      background: rgba(255, 249, 238, 0.95);
       backdrop-filter: blur(10px);
       border: 2.5px solid rgba(31, 75, 79, 0.16);
       border-radius: 24px;
-      padding: 13px 14px;
-      box-shadow: 0 18px 40px rgba(20, 38, 40, 0.2), inset 0 2px 0 rgba(255,255,255,0.9);
+      padding: 14px 16px;
+      box-shadow: 0 18px 40px rgba(20, 38, 40, 0.18), inset 0 2px 0 rgba(255,255,255,0.92);
       display: flex;
       flex-direction: column;
       gap: 10px;
@@ -77,42 +96,55 @@ export function ensureMainMenuStyles() {
       overflow: hidden;
     }
     .mm-col.center-hub {
-      border-color: rgba(196, 98, 63, 0.42);
-      background: rgba(253, 247, 236, 0.96);
+      border-color: rgba(196, 98, 63, 0.44);
+      background: rgba(253, 247, 236, 0.97);
     }
     .mm-col-head {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      padding-bottom: 7px;
+      padding-bottom: 8px;
       border-bottom: 2px dashed rgba(31, 75, 79, 0.12);
     }
+    .mm-side-tabs {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 6px;
+      background: #F4E7CF;
+      border-radius: 15px;
+      padding: 4px;
+      border: 1.5px solid rgba(31, 75, 79, 0.12);
+    }
     .mm-scroll-body {
-      flex: 1;
+      flex: 1 1 auto;
       min-height: 0;
       overflow-y: auto;
+      overflow-x: hidden;
+      -webkit-overflow-scrolling: touch;
+      overscroll-behavior: contain;
       display: flex;
       flex-direction: column;
       gap: 8px;
-      padding-left: 2px;
+      padding-left: 4px;
+      padding-bottom: 24px;
     }
     .mm-slots-grid {
       display: grid;
       grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 9px;
+      gap: 10px;
     }
     .mm-slot-card {
       background: #FFFDF8;
       border: 2px solid #7FBFB0;
       border-radius: 18px;
-      padding: 10px 11px;
+      padding: 11px 12px;
       display: flex;
       flex-direction: column;
       justify-content: space-between;
-      gap: 7px;
+      gap: 8px;
       box-shadow: 0 6px 14px rgba(31, 75, 79, 0.08);
-      min-height: 182px;
+      min-height: 188px;
     }
     .mm-slot-card.empty {
       background: #F7ECDA;
@@ -125,7 +157,7 @@ export function ensureMainMenuStyles() {
       background: linear-gradient(135deg, #1F4B4F, #275E64);
       color: #FFF8EB;
       border-radius: 18px;
-      padding: 10px 12px;
+      padding: 11px 14px;
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -137,7 +169,7 @@ export function ensureMainMenuStyles() {
       background: #FFFDF8;
       border: 2px solid rgba(31, 75, 79, 0.13);
       border-radius: 16px;
-      padding: 8px 10px;
+      padding: 9px 10px;
       display: flex;
       flex-direction: column;
       gap: 6px;
@@ -177,9 +209,9 @@ export function ensureMainMenuStyles() {
     .mm-rank-pill.r2 { background: #CFD8DC; color: #263238; }
     .mm-rank-pill.r3 { background: #DDA177; color: #3c1f0b; }
 
-    @media (max-width: 1080px) {
+    @media (max-width: 1020px) {
       .mm-mobile-tabs { display: flex; }
-      .mm-grid { grid-template-columns: 1fr; }
+      .mm-main-grid { grid-template-columns: 1fr; }
       .mm-col[data-mm-visible="false"] { display: none; }
       .mm-slots-grid { grid-template-columns: 1fr; }
     }
@@ -212,6 +244,7 @@ export interface MainMenuUIOpts {
   friends: FriendSummary[];
   leaderboard: GlobalProjectLeaderboardEntry[];
   leaderboardSort: GlobalLeaderboardSort;
+  sideTab: "friends" | "leaderboard";
   activeMobileTab: "projects" | "friends" | "leaderboard";
   creatingNew: boolean;
   newShopNameDraft: string;
@@ -220,6 +253,7 @@ export interface MainMenuUIOpts {
   friendSearchDraft: string;
   confirmDeleteId: string | null;
   sfxMuted: boolean;
+  autoRestoredName?: string | null;
   errorMsg?: string;
   friendMsg?: string;
 }
@@ -232,17 +266,18 @@ export function renderMainMenuUI(opts: MainMenuUIOpts): string {
 
   const incomingReqs = opts.friends.filter((f) => f.status === "pending_in");
   const acceptedOrPendingOut = opts.friends.filter((f) => f.status !== "pending_in");
+  const showSideOnMobile = opts.activeMobileTab === "friends" || opts.activeMobileTab === "leaderboard";
 
   return `
     <div class="mm-shell" id="launch-main-menu">
-      <!-- Top Brand + Player + Utility Bar -->
+      <!-- 1) Clean Top Header Bar -->
       <div class="mm-topbar">
         <div style="display:flex; align-items:center; gap:10px;">
           <img src="/assets/logo-icon.svg" alt="المشروع" style="width:42px; height:42px; object-fit:contain;" />
           <div>
             <div style="display:flex; align-items:center; gap:7px;">
-              <h1 style="margin:0; font-size:20px; font-weight:900; color:#1F4B4F;">المشروع</h1>
-              <span class="badge" style="background:#E8B04B; color:#2b1c04; font-size:10.5px;">EL-MASHRO3 · 3D Co-op</span>
+              <h1 style="margin:0; font-size:20px; font-weight:900; color:#1F4B4F;">المشروع — El-Mashro3</h1>
+              <span class="badge" style="background:#E8B04B; color:#2b1c04; font-size:10.5px;">3D Co-op</span>
             </div>
             <div style="font-size:11px; font-weight:800; color:#7a5232;">افتح سوبر ماركت مع صحابك أو نافسهم في نفس المدينة!</div>
           </div>
@@ -252,131 +287,61 @@ export function renderMainMenuUI(opts: MainMenuUIOpts): string {
           <button type="button" class="clay-btn btn-ghost" id="btn-mm-profile" style="padding:5px 11px; font-size:12px;">
             <img src="${characterSpriteUrl(opts.selectedSkin)}" alt="${opts.playerName}" style="width:26px; height:26px; object-fit:contain;" />
             <span>${opts.playerName || "لاعب"}</span>
-            <span class="badge" style="background:${opts.isGuest ? "#fff4d6" : "#dff7eb"}; color:${opts.isGuest ? "#8f5d00" : "#1d7a4a"}; font-size:10px;">
-              ${opts.isGuest ? "ضيف" : "حساب"}
+            <span class="badge" style="background:${opts.isGuest ? "#fff1d0" : "#dff7eb"}; color:${opts.isGuest ? "#8f5d00" : "#1d7a4a"}; font-size:10.5px;">
+              ${opts.isGuest ? "زائر (Guest)" : "✓ حساب موثّق"}
             </span>
           </button>
+          <button type="button" class="clay-btn btn-mustard" id="btn-mm-edit-profile" style="padding:6px 11px; font-size:11.5px;">✏️ تعديل الحساب / الملف الشخصي</button>
           <button type="button" class="clay-btn btn-mint" id="btn-mm-copy-friend-code" title="انسخ كود الصداقة الخاص بك" style="padding:6px 11px; font-size:11.5px;">
             🪪 كودي: <b style="letter-spacing:1px;">${friendCodeShown}</b> 📋
           </button>
-          <button type="button" class="clay-btn btn-mustard" id="btn-menu-explore" style="padding:6px 12px; font-size:12px;">🏙️ استعراض الحي 3D</button>
-          <button type="button" class="clay-btn btn-ghost" id="btn-menu-coop" style="padding:6px 11px; font-size:12px;">👤 الحساب</button>
+          <button type="button" class="clay-btn btn-ghost" id="btn-menu-explore" style="padding:6px 12px; font-size:12px;">🏙️ استعراض الحي</button>
+          <button type="button" class="clay-btn btn-ghost" id="btn-menu-coop" style="padding:6px 11px; font-size:12px; color:#a13422;">🚪 تبديل الحساب</button>
           <button type="button" class="clay-btn btn-ghost" id="btn-menu-mute" style="padding:6px 10px; font-size:14px;" title="كتم/تشغيل الصوت">${opts.sfxMuted ? "🔇" : "🔊"}</button>
         </div>
       </div>
 
+      ${
+        opts.autoRestoredName
+          ? `<div style="pointer-events:auto; display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; background:linear-gradient(135deg,#E7F7EE,#D4EFE3); border:2px solid #7FBFB0; border-radius:14px; padding:6px 13px; font-size:12px; font-weight:900; color:#145A38;">
+               <span>✓ تم تسجيل الدخول تلقائياً كـ <b>${opts.autoRestoredName}</b></span>
+               <button type="button" class="clay-btn btn-ghost" id="btn-mm-switch-logout" style="padding:3px 10px; font-size:11px; color:#8A2417; border-color:rgba(196,98,63,0.4);">🚪 تبديل الحساب / تسجيل الخروج</button>
+             </div>`
+          : ""
+      }
+
+      <!-- Guest Account Upgrade Warning / Authenticated Saved Status -->
+      ${
+        opts.isGuest
+          ? `<div class="mm-guest-banner">
+               <span>⚠️ أنت تلعب كزائر (Guest). اربط حسابك الآن لحفظ مشاريعك وأرباحك للأبد وعدم فقدانها عند تغيير الجهاز!</span>
+               <button type="button" class="clay-btn btn-coral" id="btn-mm-link-account" style="padding:6px 14px; font-size:12px; white-space:nowrap;">🔐 ربط الحساب / تسجيل الدخول</button>
+             </div>`
+          : `<div style="pointer-events:auto; display:flex; align-items:center; justify-content:space-between; background:#E9F8F2; border:1.5px solid #7FBFB0; border-radius:14px; padding:6px 13px; font-size:12px; font-weight:900; color:#186642;">
+               <span>✓ جميع المشاريع محفوظة على حسابك ومزامنة لحظياً مع السحابة</span>
+               <span style="font-size:11px; opacity:0.85;">${opts.projects.length}/${MAX_PROJECTS_PER_USER} خانات مستخدمة</span>
+             </div>`
+      }
+
       <!-- Mobile / Tablet Section Switcher -->
       <div class="mm-mobile-tabs">
-        <button type="button" class="clay-btn ${opts.activeMobileTab === "projects" ? "btn-coral" : "btn-ghost"}" data-mm-tab="projects" style="flex:1; padding:7px; font-size:12px;">🏪 مركز المشاريع</button>
+        <button type="button" class="clay-btn ${opts.activeMobileTab === "projects" ? "btn-coral" : "btn-ghost"}" data-mm-tab="projects" style="flex:1; padding:7px; font-size:12px;">🏪 المشاريع</button>
         <button type="button" class="clay-btn ${opts.activeMobileTab === "friends" ? "btn-mint" : "btn-ghost"}" data-mm-tab="friends" style="flex:1; padding:7px; font-size:12px;">👥 الأصدقاء (${acceptedOrPendingOut.length})</button>
-        <button type="button" class="clay-btn ${opts.activeMobileTab === "leaderboard" ? "btn-mustard" : "btn-ghost"}" data-mm-tab="leaderboard" style="flex:1; padding:7px; font-size:12px;">🏆 تصنيف المشاريع</button>
+        <button type="button" class="clay-btn ${opts.activeMobileTab === "leaderboard" ? "btn-mustard" : "btn-ghost"}" data-mm-tab="leaderboard" style="flex:1; padding:7px; font-size:12px;">🏆 التصنيف</button>
       </div>
 
-      <!-- 3-Column Launch Layout: Friends (Right) | Projects Hub (Center) | Global Leaderboard (Left) -->
-      <div class="mm-grid">
-        <!-- 1) Friends Panel -->
-        <section class="mm-col" data-mm-visible="${opts.activeMobileTab === "friends" ? "true" : "false"}">
-          <div class="mm-col-head">
-            <div>
-              <h2 style="margin:0; font-size:15.5px; font-weight:900;">👥 قائمة الأصدقاء</h2>
-              <div style="font-size:11px; color:#5a7577; font-weight:800;">أضف أصحابك وانضم لمدينتهم بضغطة</div>
-            </div>
-            <span class="badge" style="background:#e9f8f3; color:#1F4B4F;">${acceptedOrPendingOut.filter((f) => f.isOnline).length} متصل</span>
-          </div>
-
-          <div style="display:flex; gap:5px; align-items:center;">
-            <input class="clay-input" id="mm-friend-input" value="${opts.friendSearchDraft}" maxlength="24" placeholder="كود الصديق (FRxxxx) أو الاسم..." style="padding:6px 10px; font-size:12px;" />
-            <button type="button" class="clay-btn btn-teal" id="btn-mm-add-friend" style="padding:7px 12px; font-size:12px; white-space:nowrap;">+ إضافة</button>
-          </div>
-
-          ${
-            opts.friendMsg
-              ? `<div style="background:#eef8f5; border:1.5px solid #7FBFB0; border-radius:11px; padding:5px 9px; font-size:11.5px; font-weight:800; color:#1F4B4F;">${opts.friendMsg}</div>`
-              : ""
-          }
-
-          <div class="mm-scroll-body">
-            ${
-              incomingReqs.length > 0
-                ? `<div style="background:#FFF5DC; border:2px solid #E8B04B; border-radius:14px; padding:8px; display:flex; flex-direction:column; gap:6px;">
-                     <b style="font-size:11.5px; color:#8a5209;">📩 طلبات صداقة واردة (${incomingReqs.length})</b>
-                     ${incomingReqs
-                       .map(
-                         (req) => `
-                         <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; background:#fff; padding:5px 8px; border-radius:10px;">
-                           <div style="display:flex; align-items:center; gap:6px; min-width:0;">
-                             <img src="${characterSpriteUrl(req.selectedSkin)}" alt="${req.displayName}" style="width:24px; height:24px; object-fit:contain;" />
-                             <b style="font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${req.displayName}</b>
-                           </div>
-                           <div style="display:flex; gap:4px;">
-                             <button type="button" class="clay-btn btn-mint" data-friend-respond="accept:${req.userId}" style="padding:3px 8px; font-size:11px;">قبول ✓</button>
-                             <button type="button" class="clay-btn btn-ghost" data-friend-respond="reject:${req.userId}" style="padding:3px 7px; font-size:11px;">✕</button>
-                           </div>
-                         </div>
-                       `,
-                       )
-                       .join("")}
-                   </div>`
-                : ""
-            }
-
-            ${
-              acceptedOrPendingOut.length === 0
-                ? `<div style="text-align:center; padding:18px 10px; background:#F7ECDA; border-radius:16px; border:2px dashed rgba(31,75,79,0.16); color:#6a4b32; font-size:12px; font-weight:800;">
-                     لا يوجد أصدقاء مضافون بعد!<br/>
-                     ابعت كود الصداقة <b style="color:#1F4B4F;">${friendCodeShown}</b> لصاحبك أو اكتب كوده فوق.
-                   </div>`
-                : acceptedOrPendingOut
-                    .map((fr) => {
-                      const canJoin = Boolean(fr.activeInviteCode || fr.cityRoomKey);
-                      const statusLine =
-                        fr.status === "pending_out"
-                          ? "⏳ في انتظار الموافقة"
-                          : fr.isOnline
-                            ? `🟢 متصل الآن في المدينة${fr.activeShopName ? ` · «${fr.activeShopName}»` : ""}`
-                            : `⚪ غير متصل${fr.activeShopName ? ` · ${fr.activeShopName}` : ""}`;
-                      return `
-                        <div class="mm-friend-card ${fr.isOnline ? "online" : ""}">
-                          <div style="display:flex; align-items:center; justify-content:space-between; gap:6px;">
-                            <div style="display:flex; align-items:center; gap:7px; min-width:0;">
-                              <img src="${characterSpriteUrl(fr.selectedSkin)}" alt="${fr.displayName}" style="width:30px; height:30px; object-fit:contain; background:#F4E7CF; border-radius:9px; padding:2px;" />
-                              <div style="min-width:0;">
-                                <div style="font-weight:900; font-size:12.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${fr.displayName}</div>
-                                <div style="font-size:10.5px; font-weight:800; color:${fr.isOnline ? "#1d7a4a" : "#6c7f81"};">${statusLine}</div>
-                              </div>
-                            </div>
-                            <button type="button" class="clay-btn btn-ghost" data-friend-respond="remove:${fr.userId}" title="إزالة الصديق" style="padding:2px 6px; font-size:10.5px; color:#b53d2a;">✕</button>
-                          </div>
-                          ${
-                            fr.status === "accepted"
-                              ? `<div style="display:flex; gap:5px;">
-                                   <button type="button" class="clay-btn ${canJoin ? "btn-coral" : "btn-ghost"}" data-friend-join="${fr.cityRoomKey || fr.activeInviteCode || ""}" ${canJoin ? "" : "disabled"} style="flex:1; padding:4px 8px; font-size:11px;">
-                                     ${canJoin ? "🚀 انضم له" : "لا يوجد مشروع نشط"}
-                                   </button>
-                                   <button type="button" class="clay-btn btn-mint" data-friend-invite="${fr.displayName}" style="padding:4px 9px; font-size:11px;">
-                                     📩 دعوة
-                                   </button>
-                                 </div>`
-                              : ""
-                          }
-                        </div>
-                      `;
-                    })
-                    .join("")
-            }
-          </div>
-        </section>
-
-        <!-- 2) Center: Projects Hub (3 Independent Slots + Join by Code) -->
+      <!-- 2) Clean Breathable Layout: Main Projects Hub (Center/Right) + Toggleable Side Panel (Friends | Leaderboard) -->
+      <div class="mm-main-grid">
+        <!-- Main Center Card: Projects Hub (3 Save Slots + Join by Code) -->
         <section class="mm-col center-hub" data-mm-visible="${opts.activeMobileTab === "projects" ? "true" : "false"}">
           <div class="mm-col-head">
             <div>
-              <h2 style="margin:0; font-size:16.5px; font-weight:900; color:#C4623F;">🏪 مركز المشاريع (${opts.projects.length}/${MAX_PROJECTS_PER_USER})</h2>
-              <div style="font-size:11px; color:#6a4b32; font-weight:800;">اختر مشروعك المحفوظ أو ابدأ سوبر ماركت جديد برأس مال 5,000 ج.م</div>
+              <h2 style="margin:0; font-size:17px; font-weight:900; color:#C4623F;">🏪 مركز المشاريع (${opts.projects.length}/${MAX_PROJECTS_PER_USER})</h2>
+              <div style="font-size:11.5px; color:#6a4b32; font-weight:800;">استكمل مشروعك المحفوظ أو ابدأ سوبر ماركت جديد برأس مال 5,000 ج.م</div>
             </div>
             ${
               opts.projects.length < MAX_PROJECTS_PER_USER
-                ? `<button type="button" class="clay-btn btn-mint" id="btn-start-open-new" style="padding:6px 12px; font-size:12px;">+ مشروع جديد</button>`
+                ? `<button type="button" class="clay-btn btn-mint" id="btn-start-open-new" style="padding:7px 14px; font-size:12.5px;">+ مشروع جديد</button>`
                 : `<span class="badge" style="background:#ffe4e0; color:#8f1f14;">3/3 خانات ممتلئة</span>`
             }
           </div>
@@ -391,9 +356,9 @@ export function renderMainMenuUI(opts: MainMenuUIOpts): string {
             ${
               opts.creatingNew
                 ? `
-                  <div style="background:#FFF8E8; border:2.5px solid #C4623F; border-radius:18px; padding:12px 14px; display:flex; flex-direction:column; gap:10px;">
+                  <div style="background:#FFF8E8; border:2.5px solid #C4623F; border-radius:18px; padding:14px 16px; display:flex; flex-direction:column; gap:10px;">
                     <div style="display:flex; justify-content:space-between; align-items:center;">
-                      <b style="font-size:14.5px; color:#C4623F;">✨ إنشاء مشروع سوبر ماركت جديد</b>
+                      <b style="font-size:15px; color:#C4623F;">✨ إنشاء مشروع سوبر ماركت جديد</b>
                       <button type="button" class="clay-btn btn-ghost" id="btn-start-cancel-new" style="padding:4px 10px; font-size:11.5px;">إلغاء ✕</button>
                     </div>
                     <input class="clay-input" id="start-new-shop-name" value="${opts.newShopNameDraft}" maxlength="32" placeholder="اسم المحل (مثلاً: سوبر ماركت البركة)" style="padding:8px 11px; font-size:13px;" />
@@ -446,7 +411,7 @@ export function renderMainMenuUI(opts: MainMenuUIOpts): string {
                             </div>
 
                             <div style="display:flex; flex-direction:column; gap:5px;">
-                              <button type="button" class="clay-btn btn-coral" data-start-continue="${proj.id}" style="width:100%; padding:7px 8px; font-size:12.5px;">▶ استكمال اللعب</button>
+                              <button type="button" class="clay-btn btn-coral" data-start-continue="${proj.id}" style="width:100%; padding:8px 10px; font-size:13px;">▶ استكمال اللعب</button>
                               <div style="display:flex; gap:4px;">
                                 <button type="button" class="clay-btn btn-mint" data-copy-invite="${proj.inviteCode}" style="flex:1; padding:4px 6px; font-size:10.5px;">📋 كود: ${proj.inviteCode}</button>
                                 ${
@@ -465,68 +430,158 @@ export function renderMainMenuUI(opts: MainMenuUIOpts): string {
                 `
             }
 
-            <!-- Join by Friend Invite Code Bar (supports Co-op & Competitive) -->
+            <!-- Join by Friend Invite Code Bar -->
             <div class="mm-join-bar">
               <div>
-                <div style="font-weight:900; font-size:13px;">🤝🏆 انضم بكود صديق</div>
-                <div style="font-size:10.5px; opacity:0.86; font-weight:700;">اختار تعاون في نفس المحل أو منافسة بمحلك الخاص!</div>
+                <div style="font-weight:900; font-size:13.5px;">🤝🏆 انضم بكود صديق</div>
+                <div style="font-size:11px; opacity:0.86; font-weight:700;">اختار تعاون في نفس المحل أو منافسة بمحلك الخاص!</div>
               </div>
               <div style="display:flex; gap:6px; align-items:center;">
-                <input class="clay-input" id="start-join-code" value="${opts.joinCodeDraft}" maxlength="6" placeholder="كود من 6 حروف" style="width:148px; text-transform:uppercase; text-align:center; font-weight:900; letter-spacing:2px; padding:6px 9px; font-size:12.5px;" />
+                <input class="clay-input" id="start-join-code" value="${opts.joinCodeDraft}" maxlength="6" placeholder="كود من 6 حروف" style="width:152px; text-transform:uppercase; text-align:center; font-weight:900; letter-spacing:2px; padding:6px 9px; font-size:12.5px;" />
                 <button type="button" class="clay-btn btn-coral" id="btn-start-join-code" style="padding:7px 14px; font-size:12.5px; white-space:nowrap;">انضمام 🚀</button>
               </div>
             </div>
           </div>
         </section>
 
-        <!-- 3) Global Real Projects Leaderboard -->
-        <section class="mm-col" data-mm-visible="${opts.activeMobileTab === "leaderboard" ? "true" : "false"}">
-          <div class="mm-col-head">
-            <div>
-              <h2 style="margin:0; font-size:15.5px; font-weight:900;">🏆 تصنيف المشاريع</h2>
-              <div style="font-size:11px; color:#5a7577; font-weight:800;">ترتيب حقيقي لأقوى متاجر اللاعبين</div>
-            </div>
-            <button type="button" class="clay-btn btn-ghost" id="btn-mm-refresh-lb" style="padding:4px 8px; font-size:11px;" title="تحديث">🔄</button>
+        <!-- Toggleable Side Panel: Friends Tab <-> Global Leaderboard Tab -->
+        <section class="mm-col" data-mm-visible="${showSideOnMobile ? "true" : "false"}">
+          <div class="mm-side-tabs">
+            <button type="button" class="clay-btn ${opts.sideTab === "friends" ? "btn-mint" : "btn-ghost"}" data-mm-side-tab="friends" style="padding:7px 8px; font-size:12.5px;">
+              👥 الأصدقاء (${acceptedOrPendingOut.length})
+            </button>
+            <button type="button" class="clay-btn ${opts.sideTab === "leaderboard" ? "btn-mustard" : "btn-ghost"}" data-mm-side-tab="leaderboard" style="padding:7px 8px; font-size:12.5px;">
+              🏆 التصنيف العالمي
+            </button>
           </div>
 
-          <div style="display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:5px;">
-            <button type="button" class="clay-btn ${opts.leaderboardSort === "cash" ? "btn-mustard" : "btn-ghost"}" data-lb-sort="cash" style="padding:5px 4px; font-size:10.5px;">💰 الأعلى أرباحاً</button>
-            <button type="button" class="clay-btn ${opts.leaderboardSort === "rating" ? "btn-mustard" : "btn-ghost"}" data-lb-sort="rating" style="padding:5px 4px; font-size:10.5px;">⭐ الأعلى تقييماً</button>
-            <button type="button" class="clay-btn ${opts.leaderboardSort === "level" ? "btn-mustard" : "btn-ghost"}" data-lb-sort="level" style="padding:5px 4px; font-size:10.5px;">👑 الأعلى مستوى</button>
-          </div>
+          ${
+            opts.sideTab === "friends"
+              ? `
+                <div style="display:flex; gap:5px; align-items:center;">
+                  <input class="clay-input" id="mm-friend-input" value="${opts.friendSearchDraft}" maxlength="24" placeholder="كود الصديق (FRxxxx) أو الاسم..." style="padding:6px 10px; font-size:12px;" />
+                  <button type="button" class="clay-btn btn-teal" id="btn-mm-add-friend" style="padding:7px 12px; font-size:12px; white-space:nowrap;">+ إضافة</button>
+                </div>
+                ${
+                  opts.friendMsg
+                    ? `<div style="background:#eef8f5; border:1.5px solid #7FBFB0; border-radius:11px; padding:5px 9px; font-size:11.5px; font-weight:800; color:#1F4B4F;">${opts.friendMsg}</div>`
+                    : ""
+                }
+                <div class="mm-scroll-body">
+                  ${
+                    incomingReqs.length > 0
+                      ? `<div style="background:#FFF5DC; border:2px solid #E8B04B; border-radius:14px; padding:8px; display:flex; flex-direction:column; gap:6px;">
+                           <b style="font-size:11.5px; color:#8a5209;">📩 طلبات صداقة واردة (${incomingReqs.length})</b>
+                           ${incomingReqs
+                             .map(
+                               (req) => `
+                               <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; background:#fff; padding:5px 8px; border-radius:10px;">
+                                 <div style="display:flex; align-items:center; gap:6px; min-width:0;">
+                                   <img src="${characterSpriteUrl(req.selectedSkin)}" alt="${req.displayName}" style="width:24px; height:24px; object-fit:contain;" />
+                                   <b style="font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${req.displayName}</b>
+                                 </div>
+                                 <div style="display:flex; gap:4px;">
+                                   <button type="button" class="clay-btn btn-mint" data-friend-respond="accept:${req.userId}" style="padding:3px 8px; font-size:11px;">قبول ✓</button>
+                                   <button type="button" class="clay-btn btn-ghost" data-friend-respond="reject:${req.userId}" style="padding:3px 7px; font-size:11px;">✕</button>
+                                 </div>
+                               </div>
+                             `,
+                             )
+                             .join("")}
+                         </div>`
+                      : ""
+                  }
+                  ${
+                    acceptedOrPendingOut.length === 0
+                      ? `<div style="text-align:center; padding:22px 10px; background:#F7ECDA; border-radius:16px; border:2px dashed rgba(31,75,79,0.16); color:#6a4b32; font-size:12px; font-weight:800;">
+                           لسه مفيش أصدقاء مضافين 👋<br/>انسخ كودك <b>${friendCodeShown}</b> وابعته لصاحبك أو أضف كوده!
+                         </div>`
+                      : acceptedOrPendingOut
+                          .map((fr) => {
+                            const canJoin = Boolean(fr.cityRoomKey || fr.activeInviteCode);
+                            return `
+                              <div class="mm-friend-card ${fr.isOnline ? "online" : ""}">
+                                <div style="display:flex; align-items:center; justify-content:space-between; gap:6px;">
+                                  <div style="display:flex; align-items:center; gap:7px; min-width:0;">
+                                    <img src="${characterSpriteUrl(fr.selectedSkin)}" alt="${fr.displayName}" style="width:30px; height:30px; object-fit:contain;" />
+                                    <div style="min-width:0;">
+                                      <div style="font-weight:900; font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${fr.displayName}</div>
+                                      <div style="font-size:10.5px; font-weight:800; color:${fr.isOnline ? "#1b7a53" : "#6c7f82"};">
+                                        ${
+                                          fr.status === "pending_out"
+                                            ? "⏳ طلب معلق"
+                                            : fr.isOnline
+                                              ? `🟢 متصل الآن${fr.activeShopName ? ` · ${fr.activeShopName}` : ""}`
+                                              : "⚪ غير متصل"
+                                        }
+                                      </div>
+                                    </div>
+                                  </div>
+                                  <span style="font-size:10px; font-weight:800; color:#5a7577;">${fr.friendCode}</span>
+                                </div>
+                                ${
+                                  fr.status === "accepted"
+                                    ? `<div style="display:flex; gap:5px;">
+                                         <button type="button" class="clay-btn ${canJoin ? "btn-coral" : "btn-ghost"}" data-friend-join="${fr.cityRoomKey || fr.activeInviteCode || ""}" ${canJoin ? "" : "disabled"} style="flex:1; padding:4px 8px; font-size:11px;">
+                                           ${canJoin ? "🚀 انضم له" : "لا يوجد مشروع نشط"}
+                                         </button>
+                                         <button type="button" class="clay-btn btn-mint" data-friend-invite="${fr.displayName}" style="padding:4px 9px; font-size:11px;">
+                                           📩 دعوة
+                                         </button>
+                                       </div>`
+                                    : ""
+                                }
+                              </div>
+                            `;
+                          })
+                          .join("")
+                  }
+                </div>
+              `
+              : `
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+                  <div style="display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:5px; flex:1;">
+                    <button type="button" class="clay-btn ${opts.leaderboardSort === "cash" ? "btn-mustard" : "btn-ghost"}" data-lb-sort="cash" style="padding:5px 4px; font-size:10.5px;">💰 الأرباح</button>
+                    <button type="button" class="clay-btn ${opts.leaderboardSort === "rating" ? "btn-mustard" : "btn-ghost"}" data-lb-sort="rating" style="padding:5px 4px; font-size:10.5px;">⭐ التقييم</button>
+                    <button type="button" class="clay-btn ${opts.leaderboardSort === "level" ? "btn-mustard" : "btn-ghost"}" data-lb-sort="level" style="padding:5px 4px; font-size:10.5px;">👑 المستوى</button>
+                  </div>
+                  <button type="button" class="clay-btn btn-ghost" id="btn-mm-refresh-lb" style="padding:5px 8px; font-size:11px;" title="تحديث">🔄</button>
+                </div>
 
-          <div class="mm-scroll-body">
-            ${
-              opts.leaderboard.length === 0
-                ? `<div style="text-align:center; padding:18px 10px; background:#F7ECDA; border-radius:16px; border:2px dashed rgba(31,75,79,0.16); color:#6a4b32; font-size:12px; font-weight:800;">
-                     افتح أول مشروع ليك عشان يظهر اسم محلك في تصنيف المدينة! 🌟
-                   </div>`
-                : opts.leaderboard
-                    .map((row) => {
-                      const rankCls = row.rank === 1 ? "r1" : row.rank === 2 ? "r2" : row.rank === 3 ? "r3" : "";
-                      const medal = row.rank === 1 ? "🥇" : row.rank === 2 ? "🥈" : row.rank === 3 ? "🥉" : `#${row.rank}`;
-                      return `
-                        <div class="mm-lb-row ${row.isMine ? "is-mine" : ""}">
-                          <div class="mm-rank-pill ${rankCls}">${medal}</div>
-                          <div style="min-width:0;">
-                            <div style="display:flex; align-items:center; gap:5px;">
-                              <b style="font-size:12.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${row.shopName}</b>
-                              ${row.isMine ? `<span class="badge" style="background:#E8B04B; color:#2b1c04; font-size:9.5px; padding:1px 5px;">مشروعك</span>` : ""}
-                            </div>
-                            <div style="font-size:10.5px; color:#5a7577; font-weight:800; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
-                              👤 ${row.ownerName} · 👥 ${row.teamSize} · Lv.${row.shopLevel}
-                            </div>
-                          </div>
-                          <div style="text-align:left; line-height:1.2;">
-                            <div style="font-size:12px; font-weight:900; color:#1d7a4a;">${row.groupCash.toLocaleString("en-US")} ج</div>
-                            <div style="font-size:10.5px; font-weight:900; color:#c87a10;">⭐ ${row.starRating.toFixed(1)}</div>
-                          </div>
-                        </div>
-                      `;
-                    })
-                    .join("")
-            }
-          </div>
+                <div class="mm-scroll-body">
+                  ${
+                    opts.leaderboard.length === 0
+                      ? `<div style="text-align:center; padding:22px 10px; background:#F7ECDA; border-radius:16px; border:2px dashed rgba(31,75,79,0.16); color:#6a4b32; font-size:12px; font-weight:800;">
+                           افتح أول مشروع ليك عشان يظهر اسم محلك في تصنيف المدينة! 🌟
+                         </div>`
+                      : opts.leaderboard
+                          .map((row) => {
+                            const rankCls = row.rank === 1 ? "r1" : row.rank === 2 ? "r2" : row.rank === 3 ? "r3" : "";
+                            const medal = row.rank === 1 ? "🥇" : row.rank === 2 ? "🥈" : row.rank === 3 ? "🥉" : `#${row.rank}`;
+                            return `
+                              <div class="mm-lb-row ${row.isMine ? "is-mine" : ""}">
+                                <div class="mm-rank-pill ${rankCls}">${medal}</div>
+                                <div style="min-width:0;">
+                                  <div style="display:flex; align-items:center; gap:5px;">
+                                    <b style="font-size:12.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${row.shopName}</b>
+                                    ${row.isMine ? `<span class="badge" style="background:#E8B04B; color:#2b1c04; font-size:9.5px; padding:1px 5px;">مشروعك</span>` : ""}
+                                  </div>
+                                  <div style="font-size:10.5px; color:#5a7577; font-weight:800; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
+                                    👤 ${row.ownerName} · 👥 ${row.teamSize} · Lv.${row.shopLevel}
+                                  </div>
+                                </div>
+                                <div style="text-align:left; line-height:1.2;">
+                                  <div style="font-size:12px; font-weight:900; color:#1d7a4a;">${row.groupCash.toLocaleString("en-US")} ج</div>
+                                  <div style="font-size:10.5px; font-weight:900; color:#c87a10;">⭐ ${row.starRating.toFixed(1)}</div>
+                                </div>
+                              </div>
+                            `;
+                          })
+                          .join("")
+                  }
+                </div>
+              `
+          }
         </section>
       </div>
     </div>

@@ -1,21 +1,33 @@
 import {
+  CATEGORY_REQUIREMENTS,
+  CATEGORY_REQUIREMENTS_LIST,
+  DEFAULT_UNLOCKED_CATEGORIES,
   DECOR_PROPS_CATALOG,
   FLOOR_THEMES,
+  HIDDEN_LEGACY_ORDER_IDS,
   MARKET_PRODUCTS,
   MARKET_PRODUCT_MAP,
-  PRODUCT_DEPARTMENTS,
-  PRODUCT_DEPARTMENT_MAP,
   SHOP_EXPANSIONS,
   SHOP_FURNITURE_CATALOG,
   WALL_THEMES,
-  calcDepartmentUpgradeCost,
   calcWholesaleBoxCost,
+  checkProductOrderAccess,
   evaluatePriceSentiment,
+  getProductCategoryId,
+  getProductSubGroupTitleAr,
+  hasRequiredEquipmentOnFloor,
   type ElectricityBreakdown,
 } from "@mashro3/shared";
-import type { DepartmentId, LedgerEntry, ShiftSummary } from "@mashro3/shared/types";
+import type {
+  DepartmentId,
+  LedgerEntry,
+  PlacedFurnitureRecord,
+  ProductMarketInsight,
+  ShiftSummary,
+} from "@mashro3/shared/types";
 import type { DeliveryView, ProductStateView, SidewalkBoxView } from "./MarketModals";
 import { renderCurrencyThumb, renderSpriteThumb } from "../assets/supermarketSprites";
+import { countMarketInsightAlerts, renderMarketOSInsightsTab } from "./MarketOSInsightsTab";
 
 let marketOsStylesInjected = false;
 
@@ -26,7 +38,7 @@ export function ensureMarketOsStyles() {
   style.id = "marketos-clay-styles";
   style.textContent = `
     .mos-backdrop {
-      position: fixed; inset: 0; z-index: 90;
+      position: fixed; inset: 0; z-index: 10500;
       background: rgba(20, 38, 40, 0.54);
       backdrop-filter: blur(5px);
       display: flex; align-items: center; justify-content: center;
@@ -35,12 +47,15 @@ export function ensureMarketOsStyles() {
     }
     .mos-window {
       width: min(1160px, 97vw);
-      overflow: visible; background: #F2E4CB; color: #1F4B4F;
+      max-height: min(86vh, 720px);
+      display: flex; flex-direction: column;
+      overflow: hidden; background: #F2E4CB; color: #1F4B4F;
       border-radius: 24px; border: 3px solid #C4623F;
       padding: 12px 16px;
       box-shadow: 0 22px 48px rgba(15, 32, 34, 0.36), inset 0 2px 0 rgba(255,255,255,0.75);
     }
     .mos-header {
+      flex-shrink: 0;
       display: flex; justify-content: space-between; align-items: center;
       gap: 8px; flex-wrap: wrap; padding-bottom: 8px;
       border-bottom: 2px dashed rgba(31, 75, 79, 0.16);
@@ -55,13 +70,74 @@ export function ensureMarketOsStyles() {
     .mos-open-switch:active { transform: translateY(2px); }
     .mos-open-switch.is-open { background: #7FBFB0; color: #0F2E30; }
     .mos-open-switch.is-closed { background: #F07A5B; color: #FFFFFF; }
-    .mos-tabs { display: flex; gap: 6px; margin: 8px 0; flex-wrap: wrap; }
+    .mos-tabs { flex-shrink: 0; display: flex; gap: 6px; margin: 8px 0; flex-wrap: wrap; }
+    .mos-scroll-body {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow-y: auto;
+      overflow-x: hidden;
+      -webkit-overflow-scrolling: touch;
+      overscroll-behavior: contain;
+      scrollbar-width: thin;
+      scrollbar-color: #1F4B4F #F2E4CB;
+      scrollbar-gutter: stable;
+      padding: 2px 2px 18px 8px;
+    }
+    .mos-scroll-body::-webkit-scrollbar {
+      width: 9px;
+    }
+    .mos-scroll-body::-webkit-scrollbar-track {
+      background: #E8D5B4;
+      border-radius: 999px;
+    }
+    .mos-scroll-body::-webkit-scrollbar-thumb {
+      background: #1F4B4F;
+      border-radius: 999px;
+      border: 2px solid #E8D5B4;
+    }
+    .mos-scroll-body::-webkit-scrollbar-thumb:hover {
+      background: #7FBFB0;
+    }
+    .mos-footer {
+      flex-shrink: 0;
+      padding-top: 8px;
+      border-top: 2px dashed rgba(31, 75, 79, 0.16);
+    }
     .mos-tab-btn {
       border: 2px solid rgba(31, 75, 79, 0.14); border-radius: 12px;
       padding: 6px 12px; font-family: inherit; font-weight: 900; font-size: 12.5px;
       cursor: pointer; background: #FFF8EB; color: #1F4B4F;
     }
     .mos-tab-btn.active { background: #1F4B4F; color: #FFF8EB; border-color: #1F4B4F; }
+    .mos-section-block {
+      margin-bottom: 12px;
+      background: rgba(255, 249, 238, 0.55);
+      border: 2px solid rgba(31, 75, 79, 0.12);
+      border-radius: 16px;
+      padding: 8px 10px 10px;
+    }
+    .mos-section-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding-bottom: 6px;
+      margin-bottom: 7px;
+      border-bottom: 2px dashed rgba(31, 75, 79, 0.14);
+    }
+    .mos-subgroup-label {
+      font-size: 11.5px;
+      font-weight: 900;
+      color: #1F4B4F;
+      background: #E8D5B4;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 10px;
+      border-radius: 999px;
+      margin: 7px 0 5px;
+    }
     .mos-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
     .mos-grid-5 { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 7px; }
     .mos-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
@@ -106,7 +182,7 @@ export function ensureMarketOsStyles() {
 }
 
 export interface MarketOSProps {
-  tab: "orders" | "pricing" | "furniture" | "decor" | "finance";
+  tab: "orders" | "pricing" | "insights" | "furniture" | "decor" | "finance";
   cash: number;
   shopName?: string;
   shopLevel?: number;
@@ -118,8 +194,13 @@ export interface MarketOSProps {
   acUnitInstalled?: boolean;
   aiCashierHired: boolean;
   warehousePorterHired?: boolean;
+  storeCleanerHired?: boolean;
   departments?: Record<string, number>;
+  unlockedCategories?: string[];
+  furniture?: PlacedFurnitureRecord[];
   activeDeptFilter?: DepartmentId;
+  activeCategoryFilter?: string;
+  highlightFurnitureKind?: string | null;
   floorTheme: string;
   wallTheme: string;
   decorProps: string[];
@@ -130,6 +211,7 @@ export interface MarketOSProps {
   sidewalkBoxes: SidewalkBoxView[];
   ledger?: LedgerEntry[];
   shiftHistory?: ShiftSummary[];
+  marketInsights?: Record<string, ProductMarketInsight>;
   currentElectricityBill?: number;
   unpaidElectricityBill?: number;
   electricityShiftRate?: number;
@@ -142,7 +224,7 @@ export interface MarketOSProps {
 export function renderMarketOS(opts: MarketOSProps): string {
   ensureMarketOsStyles();
 
-  const list: ProductStateView[] =
+  const list: ProductStateView[] = (
     opts.products.length > 0
       ? opts.products
       : MARKET_PRODUCTS.map((p) => ({
@@ -158,12 +240,17 @@ export function renderMarketOS(opts: MarketOSProps): string {
           shelfStock: 0,
           storageBoxes: 0,
           isTrending: false,
-        }));
+        }))
+  ).filter((p) => !HIDDEN_LEGACY_ORDER_IDS.has(p.id));
 
   const depts: Record<string, number> = { essentials: 1, ...(opts.departments || {}) };
-  const activeDeptId: DepartmentId = opts.activeDeptFilter || "essentials";
-  const activeDept = PRODUCT_DEPARTMENT_MAP[activeDeptId] || PRODUCT_DEPARTMENTS[0];
-  const activeDeptLvl = depts[activeDept.id] || 0;
+  const unlockedCats: string[] =
+    Array.isArray(opts.unlockedCategories) && opts.unlockedCategories.length > 0
+      ? opts.unlockedCategories
+      : [...DEFAULT_UNLOCKED_CATEGORIES];
+  const floorFurniture = Array.isArray(opts.furniture) ? opts.furniture : [];
+  const activeCatFilter = opts.activeCategoryFilter || "all";
+  const activeCatReq = activeCatFilter !== "all" ? CATEGORY_REQUIREMENTS[activeCatFilter] : undefined;
   const shopLevel = Math.max(1, opts.shopLevel || 1);
 
   let cartBoxes = 0;
@@ -171,164 +258,304 @@ export function renderMarketOS(opts: MarketOSProps): string {
   for (const [pid, qty] of Object.entries(opts.cart)) {
     if (qty > 0) {
       const mp = MARKET_PRODUCT_MAP[pid];
-      const dLvl = mp ? depts[mp.department] || 1 : 1;
+      const dLvl = mp ? Math.max(1, depts[mp.department] || 1) : 1;
       cartBoxes += qty;
       cartCost += calcWholesaleBoxCost(pid, qty, dLvl);
     }
   }
 
-  const deptPillsHtml = `
+  const catCountMap = new Map<string, number>();
+  for (const p of list) {
+    const cid = getProductCategoryId(p.id);
+    catCountMap.set(cid, (catCountMap.get(cid) || 0) + 1);
+  }
+
+  const categoryFilterPillsHtml = `
     <div style="display:flex; gap:5px; flex-wrap:wrap; margin-bottom:7px;">
-      ${PRODUCT_DEPARTMENTS.map((d) => {
-        const lvl = depts[d.id] || 0;
-        const isAct = d.id === activeDept.id;
-        return `<button class="clay-btn ${isAct ? "btn-teal" : lvl > 0 ? "btn-ghost" : "btn-mustard"}" style="padding:4px 9px; font-size:11px; opacity:${lvl > 0 || isAct ? 1 : 0.85};" data-dept-filter="${d.id}">
-          ${d.emoji} ${d.titleAr} ${lvl <= 0 ? "🔒" : lvl > 1 ? `★${lvl}` : ""}
+      <button class="clay-btn ${activeCatFilter === "all" ? "btn-teal" : "btn-ghost"}" style="padding:4px 10px; font-size:11px;" data-cat-filter="all">
+        🛒 كل الأقسام (${list.length})
+      </button>
+      ${CATEGORY_REQUIREMENTS_LIST.map((cat) => {
+        const isAct = activeCatFilter === cat.id;
+        const hasLic = unlockedCats.includes(cat.id);
+        const hasEq = hasRequiredEquipmentOnFloor(floorFurniture, cat.id);
+        const icon = !hasLic ? "🔒" : !hasEq ? "🪑" : "✅";
+        const cnt = catCountMap.get(cat.id) || cat.products.length;
+        return `<button class="clay-btn ${isAct ? "btn-teal" : hasLic && hasEq ? "btn-ghost" : "btn-mustard"}" style="padding:4px 9px; font-size:11px; opacity:${hasLic || isAct ? 1 : 0.88};" data-cat-filter="${cat.id}">
+          ${icon} ${cat.nameAr} (${cnt})
         </button>`;
       }).join("")}
     </div>
   `;
 
+  const groupProductsBySubGroup = (items: ProductStateView[], catId: string): Array<{ title: string; items: ProductStateView[] }> => {
+    const buckets = new Map<string, ProductStateView[]>();
+    for (const item of items) {
+      const sg = getProductSubGroupTitleAr(item.id, catId) || "";
+      const arr = buckets.get(sg);
+      if (arr) arr.push(item);
+      else buckets.set(sg, [item]);
+    }
+    const order = [
+      "🍟 شيبسي ومقرمشات",
+      "🍫 شوكولاتة وبسكويت",
+      "🍚 بقالة جافة وصوصات",
+      "🧼 منظفات وعناية منزلية",
+      "🥤 مشروبات وعصائر باردة",
+      "⚡ طاقة ومياه معدنية",
+      "🥛 ألبان وزبادي",
+      "",
+    ];
+    return Array.from(buckets.entries())
+      .sort((a, b) => {
+        const ia = order.indexOf(a[0]);
+        const ib = order.indexOf(b[0]);
+        return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+      })
+      .map(([title, arr]) => ({ title, items: arr }));
+  };
+
+  let ordersFooterHtml = "";
   let bodyHtml = "";
   if (opts.tab === "orders") {
-    const deptItems = list.filter((p) => (p.department || MARKET_PRODUCT_MAP[p.id]?.department || "essentials") === activeDept.id);
-    const upCost = calcDepartmentUpgradeCost(activeDept, activeDeptLvl || 1);
+    const renderOrderCard = (p: ProductStateView): string => {
+      const dLvl = Math.max(1, depts[p.department || "essentials"] || 1);
+      const boxPrice = calcWholesaleBoxCost(p.id, 1, dLvl);
+      const qty = opts.cart[p.id] || 0;
+      const access = checkProductOrderAccess(p.id, unlockedCats, floorFurniture);
+      const storTag =
+        access.req.id === "ice_cream"
+          ? "🍨"
+          : access.req.id === "bakery"
+            ? "🥐"
+            : access.req.id === "coffee"
+              ? "☕"
+              : access.req.id === "deli_cheese"
+                ? "🧀"
+                : p.category === "fridge"
+                  ? "🧊"
+                  : p.category === "produce"
+                    ? "🥬"
+                    : "🗄️";
 
-    const deptBanner =
-      activeDeptLvl <= 0
-        ? `<div class="mos-build-banner" style="background:linear-gradient(135deg,#9C4729,#C4623F);">
-             <div>
-               <b style="font-size:13px;">🔒 قسم ${activeDept.titleAr} مقفول</b>
-               <span style="font-size:11px; opacity:0.9;"> · ${activeDept.descAr} (مستوى ${activeDept.requiredLevel})</span>
-             </div>
-             <button class="clay-btn btn-mustard" style="padding:4px 11px; font-size:11.5px;" data-unlock-dept="${activeDept.id}" ${opts.cash < activeDept.unlockCost || shopLevel < activeDept.requiredLevel ? "disabled" : ""}>
-               🔓 فتح القسم (${activeDept.unlockCost} ج.م)
-             </button>
-           </div>`
-        : `<div class="mos-build-banner">
-             <div>
-               <b style="font-size:12.5px;">${activeDept.emoji} ${activeDept.titleAr} · مستوى ${activeDeptLvl}/${activeDept.maxUpgradeLevel}</b>
-               <span style="font-size:11px; opacity:0.86;"> · ${activeDeptLvl >= 3 ? "خصم جملة -15% 🏆" : activeDeptLvl === 2 ? "خصم جملة -8%" : "طوّر القسم للخصم"}</span>
-             </div>
-             ${
-               activeDeptLvl < activeDept.maxUpgradeLevel
-                 ? `<button class="clay-btn btn-mustard" style="font-size:11px; padding:4px 10px;" data-upgrade-dept="${activeDept.id}" ${opts.cash < upCost ? "disabled" : ""}>⬆️ تطوير (${upCost} ج.م)</button>`
-                 : `<span class="mos-badge mos-deal-green">✅ مطوّر بالكامل</span>`
-             }
-           </div>`;
-
-    bodyHtml = `
-      ${deptPillsHtml}
-      ${deptBanner}
-      <div class="mos-grid-5" style="${activeDeptLvl <= 0 ? "opacity:0.55; pointer-events:none;" : ""}">
-        ${deptItems
-          .map((p) => {
-            const boxPrice = calcWholesaleBoxCost(p.id, 1, Math.max(1, activeDeptLvl));
-            const qty = opts.cart[p.id] || 0;
-            const storTag = p.category === "fridge" ? "🧊" : p.category === "produce" ? "🥬" : "🗄️";
-            return `
-              <div class="mos-card">
-                <div style="display:flex; justify-content:space-between; align-items:center; gap:5px; margin-bottom:4px;">
-                  <div style="display:flex; align-items:center; gap:6px; min-width:0;">
-                    ${renderSpriteThumb(p.id, p.emoji, 30, "product")}
-                    <b style="font-size:11.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${p.labelAr}</b>
-                  </div>
-                  ${p.isTrending ? `<span class="mos-badge" style="background:#ffe2d8; color:#c4623f;">🔥</span>` : `<span class="mos-badge" style="background:#F2E4CB; color:#1F4B4F;">${storTag}${p.boxCapacity}</span>`}
+      if (!access.allowed) {
+        const lockMsg =
+          access.lockReason === "license"
+            ? `🔒 يتطلب ترخيص ${access.req.nameAr} (${access.req.unlockCost} ج.م)`
+            : `🔒 غير متاح: يتطلب شراء وتركيب ${access.req.furnitureNameAr} أولاً!`;
+        const actionBtn =
+          access.lockReason === "license"
+            ? `<button class="clay-btn btn-mustard" style="width:100%; font-size:10px; padding:4px 6px;" data-unlock-category="${access.req.id}" ${opts.cash < access.req.unlockCost || shopLevel < access.req.minShopLevel ? "disabled" : ""}>
+                 🔓 فتح الترخيص (${access.req.unlockCost}ج)
+               </button>`
+            : `<button class="clay-btn btn-teal" style="width:100%; font-size:10px; padding:4px 6px;" data-goto-furniture="${access.req.requiredFurnitureType}">
+                 🛒 شراء ${access.req.furnitureNameAr}
+               </button>`;
+        return `
+          <div class="mos-card is-short" style="position:relative; background:#efe4cf; border:2px dashed #C4623F;">
+            <div style="filter:blur(0.7px); opacity:0.6; pointer-events:none;">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:5px; margin-bottom:4px;">
+                <div style="display:flex; align-items:center; gap:6px; min-width:0;">
+                  ${renderSpriteThumb(p.id, p.emoji, 28, "product")}
+                  <b style="font-size:11px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${p.labelAr}</b>
                 </div>
-                <div style="font-size:10.5px; color:#5a7577; font-weight:700; margin-bottom:6px; display:flex; justify-content:space-between;">
-                  <span>جملة: <b>${boxPrice}ج</b></span>
-                  <span>رف:<b>${p.shelfStock}</b> · مخزن:<b>${p.storageBoxes}</b></span>
-                </div>
-                <div style="display:flex; align-items:center; justify-content:space-between; gap:4px;">
-                  <button class="clay-btn btn-ghost" style="padding:3px 9px; font-size:12px;" data-cart-delta="${p.id}:-1">-</button>
-                  <b style="font-size:12px;">${qty} كرتونة</b>
-                  <button class="clay-btn btn-mint" style="padding:3px 9px; font-size:12px;" data-cart-delta="${p.id}:1">+</button>
-                </div>
+                <span class="mos-badge" style="background:#F2E4CB; color:#1F4B4F;">${storTag}${p.boxCapacity}</span>
               </div>
-            `;
-          })
-          .join("")}
-      </div>
-
-      ${
-        opts.deliveries.length > 0 || opts.sidewalkBoxes.length > 0
-          ? `<div style="margin-top:6px; display:flex; gap:8px; flex-wrap:wrap;">
-               ${
-                 opts.deliveries.length > 0
-                   ? `<div style="flex:1; background:#e7f6f2; border:1.5px solid #7FBFB0; border-radius:10px; padding:5px 10px; font-size:11.5px; font-weight:800;">
-                        🚚 في الطريق: ${opts.deliveries.map((d) => `${d.emoji} ${d.labelAr} (${d.secondsLeft}ث)`).join(" · ")}
-                      </div>`
-                   : ""
-               }
-               ${
-                 opts.sidewalkBoxes.length > 0
-                   ? `<div style="flex:1; background:#fff3dc; border:1.5px solid #E8B04B; border-radius:10px; padding:5px 10px; font-size:11.5px; font-weight:800;">
-                        📦 على الرصيف: ${opts.sidewalkBoxes.length} كرتونة مستنية الاستلام
-                      </div>`
-                   : ""
-               }
-             </div>`
-          : ""
+            </div>
+            <div style="font-size:10px; font-weight:900; color:#9c3a2a; line-height:1.35; margin:4px 0 6px;">
+              ${lockMsg}
+            </div>
+            ${actionBtn}
+          </div>
+        `;
       }
 
-      <div class="mos-cart-footer">
-        <div style="font-weight:900; font-size:13px;">🛒 ${cartBoxes} كرتونة · الإجمالي: <span style="color:#C4623F;">${cartCost} ج.م</span></div>
-        <button class="clay-btn btn-coral" id="btn-pc-place-order" style="font-size:12.5px; padding:6px 16px;" ${cartBoxes <= 0 || opts.cash < cartCost ? "disabled" : ""}>
-          اطلب الآن 🚚
-        </button>
+      return `
+        <div class="mos-card">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:5px; margin-bottom:4px;">
+            <div style="display:flex; align-items:center; gap:6px; min-width:0;">
+              ${renderSpriteThumb(p.id, p.emoji, 30, "product")}
+              <b style="font-size:11.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${p.labelAr}</b>
+            </div>
+            ${p.isTrending ? `<span class="mos-badge" style="background:#ffe2d8; color:#c4623f;">🔥</span>` : `<span class="mos-badge" style="background:#F2E4CB; color:#1F4B4F;">${storTag}${p.boxCapacity}</span>`}
+          </div>
+          <div style="font-size:10.5px; color:#5a7577; font-weight:700; margin-bottom:6px; display:flex; justify-content:space-between;">
+            <span>جملة: <b>${boxPrice}ج</b></span>
+            <span>رف:<b>${p.shelfStock}</b> · مخزن:<b>${p.storageBoxes}</b></span>
+          </div>
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:4px;">
+            <button class="clay-btn btn-ghost" style="padding:3px 9px; font-size:12px;" data-cart-delta="${p.id}:-1">-</button>
+            <b style="font-size:12px;">${qty} كرتونة</b>
+            <button class="clay-btn btn-mint" style="padding:3px 9px; font-size:12px;" data-cart-delta="${p.id}:1">+</button>
+          </div>
+        </div>
+      `;
+    };
+
+    const categoriesToRender = (
+      activeCatFilter === "all"
+        ? [...CATEGORY_REQUIREMENTS_LIST].sort((a, b) => {
+            const aReady = unlockedCats.includes(a.id) && hasRequiredEquipmentOnFloor(floorFurniture, a.id) ? 0 : unlockedCats.includes(a.id) ? 1 : 2;
+            const bReady = unlockedCats.includes(b.id) && hasRequiredEquipmentOnFloor(floorFurniture, b.id) ? 0 : unlockedCats.includes(b.id) ? 1 : 2;
+            return aReady - bReady;
+          })
+        : CATEGORY_REQUIREMENTS_LIST.filter((c) => c.id === activeCatFilter)
+    );
+
+    const sectionsHtml = categoriesToRender
+      .map((cat) => {
+        const catItems = list.filter((p) => getProductCategoryId(p.id) === cat.id);
+        if (catItems.length === 0) return "";
+        const hasLic = unlockedCats.includes(cat.id);
+        const hasEq = hasRequiredEquipmentOnFloor(floorFurniture, cat.id);
+        const headerAction = !hasLic
+          ? `<button class="clay-btn btn-mustard" style="padding:4px 11px; font-size:11px;" data-unlock-category="${cat.id}" ${opts.cash < cat.unlockCost || shopLevel < cat.minShopLevel ? "disabled" : ""}>
+               🔓 فتح الترخيص (${cat.unlockCost} ج.م · Lv.${cat.minShopLevel})
+             </button>`
+          : !hasEq
+            ? `<button class="clay-btn btn-teal" style="padding:4px 11px; font-size:11px;" data-goto-furniture="${cat.requiredFurnitureType}">
+                 🛒 شراء ${cat.furnitureNameAr}
+               </button>`
+            : `<span class="mos-badge mos-deal-green">✅ متاح (${cat.furnitureNameAr})</span>`;
+
+        const subGroups = groupProductsBySubGroup(catItems, cat.id);
+        const innerHtml = subGroups
+          .map(
+            (sg) => `
+              ${sg.title ? `<div class="mos-subgroup-label">${sg.title} (${sg.items.length})</div>` : ""}
+              <div class="mos-grid-5">
+                ${sg.items.map(renderOrderCard).join("")}
+              </div>
+            `,
+          )
+          .join("");
+
+        return `
+          <div class="mos-section-block" style="${!hasLic || !hasEq ? "border-color:rgba(196,98,63,0.38); background:rgba(242,228,203,0.55);" : ""}">
+            <div class="mos-section-head">
+              <div>
+                <b style="font-size:13px; color:#1F4B4F;">${cat.nameAr}</b>
+                <span style="font-size:11px; color:#5a7577; font-weight:800;"> · ${catItems.length} منتجات · ${cat.furnitureNameAr}</span>
+              </div>
+              ${headerAction}
+            </div>
+            ${innerHtml}
+          </div>
+        `;
+      })
+      .join("");
+
+    bodyHtml = `
+      ${categoryFilterPillsHtml}
+      ${sectionsHtml}
+    `;
+
+    ordersFooterHtml = `
+      <div class="mos-footer">
+        ${
+          opts.deliveries.length > 0 || opts.sidewalkBoxes.length > 0
+            ? `<div style="margin-bottom:6px; display:flex; gap:8px; flex-wrap:wrap;">
+                 ${
+                   opts.deliveries.length > 0
+                     ? `<div style="flex:1; background:#e7f6f2; border:1.5px solid #7FBFB0; border-radius:10px; padding:4px 10px; font-size:11.5px; font-weight:800;">
+                          🚚 في الطريق: ${opts.deliveries.map((d) => `${d.emoji} ${d.labelAr} (${d.secondsLeft}ث)`).join(" · ")}
+                        </div>`
+                     : ""
+                 }
+                 ${
+                   opts.sidewalkBoxes.length > 0
+                     ? `<div style="flex:1; background:#fff3dc; border:1.5px solid #E8B04B; border-radius:10px; padding:4px 10px; font-size:11.5px; font-weight:800;">
+                          📦 على الرصيف: ${opts.sidewalkBoxes.length} كرتونة مستنية الاستلام
+                        </div>`
+                     : ""
+                 }
+               </div>`
+            : ""
+        }
+        <div class="mos-cart-footer" style="margin-top:0;">
+          <div style="font-weight:900; font-size:13px;">🛒 ${cartBoxes} كرتونة · الإجمالي: <span style="color:#C4623F;">${cartCost} ج.م</span></div>
+          <button class="clay-btn btn-coral" id="btn-pc-place-order" style="font-size:12.5px; padding:6px 16px;" ${cartBoxes <= 0 || opts.cash < cartCost ? "disabled" : ""}>
+            اطلب الآن 🚚
+          </button>
+        </div>
       </div>
     `;
   } else if (opts.tab === "pricing") {
-    const deptItems = list.filter((p) => (p.department || MARKET_PRODUCT_MAP[p.id]?.department || "essentials") === activeDept.id);
+    const renderPriceCard = (p: ProductStateView): string => {
+      const evalRes = evaluatePriceSentiment(p.retailPrice, p.marketPrice);
+      const cls =
+        evalRes.sentiment === "cheap"
+          ? "mos-deal-green"
+          : evalRes.sentiment === "fair"
+            ? "mos-deal-yellow"
+            : "mos-deal-red";
+      const sentimentText =
+        evalRes.sentiment === "cheap"
+          ? "🟢 مغري"
+          : evalRes.sentiment === "fair"
+            ? "🟡 عادل"
+            : "🔴 غالي";
+      const minP = Math.max(2, Math.floor(p.marketPrice * 0.5));
+      const maxP = Math.ceil(p.marketPrice * 2.1);
+      return `
+        <div class="mos-card" style="display:flex; flex-direction:column; gap:5px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+            <div style="display:flex; align-items:center; gap:6px; min-width:0;">
+              ${renderSpriteThumb(p.id, p.emoji, 28, "product")}
+              <div style="min-width:0;">
+                <div style="font-weight:900; font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${p.labelAr}</div>
+                <div style="font-size:10px; color:#5a7577; font-weight:700;">سوق: ${p.marketPrice}ج · رف: ${p.shelfStock}</div>
+              </div>
+            </div>
+            <span class="mos-badge ${cls}">${sentimentText}</span>
+          </div>
+          <div style="display:flex; align-items:center; gap:4px;">
+            <button class="clay-btn btn-ghost" style="padding:3px 6px; font-size:11px;" data-price-step="${p.id}:-2">-2</button>
+            <input type="range" min="${minP}" max="${maxP}" step="1" value="${p.retailPrice}" data-price-slider="${p.id}" style="flex:1; min-width:54px; accent-color:#C4623F;" />
+            <input type="number" min="2" max="500" value="${p.retailPrice}" class="mos-price-input" id="price-input-${p.id}" />
+            <button class="clay-btn btn-ghost" style="padding:3px 6px; font-size:11px;" data-price-step="${p.id}:2">+2</button>
+            <button class="clay-btn btn-teal" style="padding:3px 8px; font-size:11px;" data-price-save="${p.id}">💾</button>
+          </div>
+        </div>
+      `;
+    };
+
+    const catsToPrice =
+      activeCatFilter === "all"
+        ? CATEGORY_REQUIREMENTS_LIST.filter((c) => unlockedCats.includes(c.id))
+        : CATEGORY_REQUIREMENTS_LIST.filter((c) => c.id === activeCatFilter);
+
+    const catLockedForPrice = Boolean(activeCatReq && !unlockedCats.includes(activeCatReq.id));
     bodyHtml = `
-      ${deptPillsHtml}
+      ${categoryFilterPillsHtml}
       ${
-        activeDeptLvl <= 0
+        catLockedForPrice && activeCatReq
           ? `<div class="mos-build-banner" style="background:linear-gradient(135deg,#9C4729,#C4623F);">
-               <b>🔒 قسم ${activeDept.titleAr} مقفول — افتحه أولاً من تبويب البضاعة لتسعير منتجاته.</b>
+               <b>🔒 قسم ${activeCatReq.nameAr} مقفول — افتح ترخيصه من تبويب البضاعة لتسعير منتجاته.</b>
              </div>`
-          : `<div class="mos-grid-3">
-               ${deptItems
-                 .map((p) => {
-                   const evalRes = evaluatePriceSentiment(p.retailPrice, p.marketPrice);
-                   const cls =
-                     evalRes.sentiment === "cheap"
-                       ? "mos-deal-green"
-                       : evalRes.sentiment === "fair"
-                         ? "mos-deal-yellow"
-                         : "mos-deal-red";
-                   const sentimentText =
-                     evalRes.sentiment === "cheap"
-                       ? "🟢 مغري"
-                       : evalRes.sentiment === "fair"
-                         ? "🟡 عادل"
-                         : "🔴 غالي";
-                   const minP = Math.max(2, Math.floor(p.marketPrice * 0.5));
-                   const maxP = Math.ceil(p.marketPrice * 2.1);
-                   return `
-                     <div class="mos-card" style="display:flex; flex-direction:column; gap:5px;">
-                       <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
-                         <div style="display:flex; align-items:center; gap:6px; min-width:0;">
-                           ${renderSpriteThumb(p.id, p.emoji, 28, "product")}
-                           <div style="min-width:0;">
-                             <div style="font-weight:900; font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${p.labelAr}</div>
-                             <div style="font-size:10px; color:#5a7577; font-weight:700;">سوق: ${p.marketPrice}ج · رف: ${p.shelfStock}</div>
-                           </div>
-                         </div>
-                         <span class="mos-badge ${cls}">${sentimentText}</span>
-                       </div>
-                       <div style="display:flex; align-items:center; gap:4px;">
-                         <button class="clay-btn btn-ghost" style="padding:3px 6px; font-size:11px;" data-price-step="${p.id}:-2">-2</button>
-                         <input type="range" min="${minP}" max="${maxP}" step="1" value="${p.retailPrice}" data-price-slider="${p.id}" style="flex:1; min-width:54px; accent-color:#C4623F;" />
-                         <input type="number" min="2" max="500" value="${p.retailPrice}" class="mos-price-input" id="price-input-${p.id}" />
-                         <button class="clay-btn btn-ghost" style="padding:3px 6px; font-size:11px;" data-price-step="${p.id}:2">+2</button>
-                         <button class="clay-btn btn-teal" style="padding:3px 8px; font-size:11px;" data-price-save="${p.id}">💾</button>
-                       </div>
-                     </div>
-                   `;
-                 })
-                 .join("")}
-             </div>`
+          : catsToPrice
+              .map((cat) => {
+                const items = list.filter((p) => getProductCategoryId(p.id) === cat.id);
+                if (items.length === 0) return "";
+                const subGroups = groupProductsBySubGroup(items, cat.id);
+                return `
+                  <div class="mos-section-block">
+                    <div class="mos-section-head">
+                      <b style="font-size:13px; color:#1F4B4F;">${cat.nameAr}</b>
+                      <span style="font-size:11px; color:#5a7577; font-weight:800;">${items.length} منتجات</span>
+                    </div>
+                    ${subGroups
+                      .map(
+                        (sg) => `
+                          ${sg.title ? `<div class="mos-subgroup-label">${sg.title}</div>` : ""}
+                          <div class="mos-grid-3">${sg.items.map(renderPriceCard).join("")}</div>
+                        `,
+                      )
+                      .join("")}
+                  </div>
+                `;
+              })
+              .join("")
       }
     `;
   } else if (opts.tab === "decor") {
@@ -536,10 +763,22 @@ export function renderMarketOS(opts: MarketOSProps): string {
         </div>
       </div>
     `;
+  } else if (opts.tab === "insights") {
+    bodyHtml = renderMarketOSInsightsTab({
+      cash: opts.cash,
+      products: list,
+      departments: depts,
+      unlockedCategories: unlockedCats,
+      insights: opts.marketInsights || {},
+    });
   } else {
     const nextExp = SHOP_EXPANSIONS.find((e) => e.tier === opts.gridTier + 1);
-    const stdAndUtils = SHOP_FURNITURE_CATALOG.filter((it) => it.catalogGroup !== "specialty");
-    const specialties = SHOP_FURNITURE_CATALOG.filter((it) => it.catalogGroup === "specialty");
+    const stdAndUtils = SHOP_FURNITURE_CATALOG.filter(
+      (it) => !it.deprecatedHidden && it.catalogGroup !== "specialty",
+    );
+    const specialties = SHOP_FURNITURE_CATALOG.filter(
+      (it) => !it.deprecatedHidden && it.catalogGroup === "specialty",
+    );
     const renderCard = (item: (typeof SHOP_FURNITURE_CATALOG)[number]) => {
       const isUpgrade = item.catalogGroup === "utility";
       const owned =
@@ -547,11 +786,18 @@ export function renderMarketOS(opts: MarketOSProps): string {
         (item.id === "anti_theft_gates" && Boolean(opts.antiTheftGatesInstalled)) ||
         (item.id === "ac_unit" && Boolean(opts.acUnitInstalled)) ||
         (item.id === "ai_cashier" && opts.aiCashierHired) ||
-        (item.id === "warehouse_porter" && Boolean(opts.warehousePorterHired));
+        (item.id === "warehouse_porter" && Boolean(opts.warehousePorterHired)) ||
+        (item.id === "store_cleaner" && Boolean(opts.storeCleanerHired));
       const lvlLocked = Boolean(item.requiredLevel && shopLevel < item.requiredLevel);
       const short = opts.cash < item.cost;
+      const isHighlighted = Boolean(
+        opts.highlightFurnitureKind &&
+          (item.id === opts.highlightFurnitureKind ||
+            (opts.highlightFurnitureKind === "produce_stand" && item.id === "stand_produce") ||
+            (opts.highlightFurnitureKind === "deli_cheese_fridge" && item.id === "dept_deli_cheese")),
+      );
       return `
-        <div class="mos-card ${(short && !owned) || lvlLocked ? "is-short" : ""}" style="padding:7px 8px;">
+        <div class="mos-card ${(short && !owned) || lvlLocked ? "is-short" : ""}" style="padding:7px 8px; ${isHighlighted ? "border:2.5px solid #E8B04B; background:#FFF6DF; box-shadow:0 0 0 3px rgba(232,176,75,0.28);" : ""}">
           <div style="display:flex; align-items:center; justify-content:space-between; gap:5px;">
             <div style="display:flex; align-items:center; gap:6px; min-width:0;">
               ${renderSpriteThumb(item.id, item.emoji, 30, "furniture")}
@@ -632,12 +878,19 @@ export function renderMarketOS(opts: MarketOSProps): string {
         <div class="mos-tabs">
           <button class="mos-tab-btn ${opts.tab === "orders" ? "active" : ""}" data-pc-tab="orders">📦 البضاعة</button>
           <button class="mos-tab-btn ${opts.tab === "pricing" ? "active" : ""}" data-pc-tab="pricing">🏷️ الأسعار</button>
+          <button class="mos-tab-btn ${opts.tab === "insights" ? "active" : ""}" data-pc-tab="insights">📊 تحليل السوق والطلب${(() => {
+            const c = countMarketInsightAlerts(list, depts, opts.marketInsights || {}, unlockedCats);
+            return c > 0 ? ` <span class="mos-badge mos-deal-red">${c}</span>` : "";
+          })()}</button>
           <button class="mos-tab-btn ${opts.tab === "furniture" ? "active" : ""}" data-pc-tab="furniture">🏗️ الأثاث</button>
           <button class="mos-tab-btn ${opts.tab === "decor" ? "active" : ""}" data-pc-tab="decor">🎨 الديكور</button>
           <button class="mos-tab-btn ${opts.tab === "finance" ? "active" : ""}" data-pc-tab="finance">📊 التحليلات</button>
         </div>
 
-        ${bodyHtml}
+        <div class="mos-scroll-body">
+          ${bodyHtml}
+        </div>
+        ${ordersFooterHtml}
       </div>
     </div>
   `;

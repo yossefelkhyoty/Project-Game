@@ -1,6 +1,7 @@
 import type { CityStoreSummary } from "@mashro3/shared";
 import type { PlotSnapshot } from "@mashro3/shared/types";
 import type { HudState } from "../engine/World3D";
+import type { DeliveryView } from "./MarketModals";
 import { renderMinimapCanvas } from "./MinimapRenderer";
 import { hudModalManager } from "./HUDModalManager";
 
@@ -18,6 +19,14 @@ export class HudLayer {
   private big: HTMLCanvasElement;
   private bigWrap: HTMLDivElement;
   private placeLabel: HTMLSpanElement;
+  private orderPill: HTMLDivElement;
+  private orderTimerEl: HTMLSpanElement;
+  private orderCountEl: HTMLSpanElement;
+  private orderFillEl: HTMLDivElement;
+  private deliveries: DeliveryView[] = [];
+  private deliverySyncedAt = 0;
+  private arrivalFlashUntil = 0;
+  private lastArrivedBoxes = 0;
   private plots: Record<string, PlotSnapshot> = {};
   private myGroupId: string | undefined;
   private cityStores: CityStoreSummary[] = [];
@@ -40,6 +49,14 @@ export class HudLayer {
           <kbd>TAB</kbd>
         </div>
         <canvas id="mini-canvas" width="188" height="128"></canvas>
+      </div>
+      <div id="order-tracker-pill" class="order-tracker-pill hidden">
+        <div class="otp-row">
+          <span id="otp-title">🚚 الطلب في الطريق...</span>
+          <b id="otp-timer" dir="ltr">00:12</b>
+        </div>
+        <div class="otp-track"><div id="otp-fill" class="otp-fill"></div></div>
+        <div id="otp-count" class="otp-count">📦 1 كرتونة</div>
       </div>
       <div class="keycap-row">
         <span class="kc"><b>WASD</b> مشي</span>
@@ -70,6 +87,10 @@ export class HudLayer {
     this.big = this.root.querySelector<HTMLCanvasElement>("#bigmap-canvas")!;
     this.bigWrap = this.root.querySelector<HTMLDivElement>("#bigmap")!;
     this.placeLabel = this.root.querySelector<HTMLSpanElement>("#mini-place")!;
+    this.orderPill = this.root.querySelector<HTMLDivElement>("#order-tracker-pill")!;
+    this.orderTimerEl = this.root.querySelector<HTMLSpanElement>("#otp-timer")!;
+    this.orderCountEl = this.root.querySelector<HTMLDivElement>("#otp-count")!;
+    this.orderFillEl = this.root.querySelector<HTMLDivElement>("#otp-fill")!;
 
     this.root.querySelector("#bigmap-close")?.addEventListener("click", () => this.toggleBigMap(false));
     window.addEventListener("keydown", (e) => {
@@ -95,6 +116,58 @@ export class HudLayer {
     if (viewingStoreName) this.viewingStoreName = viewingStoreName;
   }
 
+  public setDeliveries(deliveries: DeliveryView[]) {
+    if (this.deliveries.length > 0 && deliveries.length === 0) {
+      this.lastArrivedBoxes = this.deliveries.length;
+      this.arrivalFlashUntil = performance.now() + 3600;
+    }
+    this.deliveries = deliveries;
+    this.deliverySyncedAt = performance.now();
+    this.updateOrderTracker();
+  }
+
+  private updateOrderTracker() {
+    const now = performance.now();
+    const titleEl = this.orderPill.querySelector<HTMLElement>("#otp-title");
+
+    if (this.deliveries.length === 0) {
+      if (now < this.arrivalFlashUntil) {
+        this.orderPill.classList.remove("hidden");
+        this.orderPill.classList.add("arrived");
+        if (titleEl) titleEl.textContent = "✅ وصلت الطلبية على الرصيف!";
+        this.orderTimerEl.textContent = "00:00";
+        this.orderFillEl.style.width = "100%";
+        this.orderCountEl.textContent = `📦 ${this.lastArrivedBoxes} ${this.lastArrivedBoxes === 1 ? "كرتونة" : "كراتين"} جاهزة للاستلام`;
+      } else {
+        this.orderPill.classList.add("hidden");
+        this.orderPill.classList.remove("arrived");
+      }
+      return;
+    }
+
+    this.orderPill.classList.remove("hidden", "arrived");
+    const elapsedSec = (now - this.deliverySyncedAt) / 1000;
+    const minLeft = Math.max(
+      0,
+      Math.min(...this.deliveries.map((d) => Math.max(0, d.secondsLeft - elapsedSec))),
+    );
+    const maxLeft = Math.max(
+      0,
+      Math.max(...this.deliveries.map((d) => Math.max(0, d.secondsLeft - elapsedSec))),
+    );
+    const maxTotal = Math.max(12, ...this.deliveries.map((d) => d.totalSeconds || d.secondsLeft || 12));
+    const pct = Math.max(5, Math.min(100, ((maxTotal - maxLeft) / maxTotal) * 100));
+    const secs = Math.ceil(minLeft);
+    const mm = String(Math.floor(secs / 60)).padStart(2, "0");
+    const ss = String(secs % 60).padStart(2, "0");
+
+    if (titleEl) titleEl.textContent = "🚚 الطلب في الطريق...";
+    this.orderTimerEl.textContent = `${mm}:${ss}`;
+    this.orderFillEl.style.width = `${pct.toFixed(1)}%`;
+    const count = this.deliveries.length;
+    this.orderCountEl.textContent = `📦 ${count} ${count === 1 ? "كرتونة" : count <= 10 ? "كراتين" : "كرتونة"}`;
+  }
+
   public toggleBigMap(force?: boolean) {
     this.bigOpen = force ?? !this.bigOpen;
     this.bigWrap.classList.toggle("hidden", !this.bigOpen);
@@ -104,6 +177,7 @@ export class HudLayer {
 
   public update(state: HudState) {
     this.lastState = state;
+    this.updateOrderTracker();
     const now = performance.now();
     if (now - this.lastDraw < 80) return;
     this.lastDraw = now;

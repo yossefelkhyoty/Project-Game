@@ -147,8 +147,12 @@ export interface ShiftSummary {
   eventsTriggered: string[];
   tipsEarned?: number;
   averageCheckoutSeconds?: number;
+  mistakes?: number;
   mistakeCount?: number;
   ambienceScore?: number;
+  spoiledUnits?: number;
+  spoilageWarningAr?: string;
+  cleanerWageCost?: number;
 }
 
 export interface CustomerOrder {
@@ -190,6 +194,7 @@ export interface MarketProductDef {
   recommendedPrice: number;
   boxCapacity: number;
   colorHex: string;
+  categoryId?: string;
 }
 
 export type FurnitureKind =
@@ -201,7 +206,10 @@ export type FurnitureKind =
   | "dept_produce_scale"
   | "dept_bakery_oven"
   | "dept_deli_cheese"
-  | "dept_coffee_slushie";
+  | "dept_coffee_slushie"
+  | "ice_cream_freezer"
+  | "bakery_rack"
+  | "coffee_station";
 
 export type EmoteKind =
   | "emote_heart"
@@ -248,6 +256,9 @@ export interface LiveTaskRecord {
   rewardXp: number;
   perkTextAr?: string;
   completed: boolean;
+  claimed?: boolean;
+  dayNumber?: number;
+  requiredCategory?: string;
 }
 
 export interface ShopLevelUnlockDef {
@@ -262,6 +273,14 @@ export interface ShelfSlotRecord {
   productId: string;
   count: number;
   maxCount?: number;
+}
+
+export interface ProductMarketInsight {
+  productId: string;
+  requests: number;
+  sold: number;
+  missedStock: number;
+  overpricedWalks: number;
 }
 
 export interface PlacedFurnitureRecord {

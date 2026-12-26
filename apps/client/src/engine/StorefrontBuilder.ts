@@ -1,10 +1,11 @@
 import * as THREE from "three";
-import { computeStoreBuildingFootprint } from "@mashro3/shared";
+import { computeStoreBuildingFootprint, type SupermarketLotId } from "@mashro3/shared";
 import { addPottedPlant } from "./CityArchitecture";
 import { createArabicLabelSprite } from "./FloatingLabelFactory";
 import { makeClayStuccoTexture, makeSignTexture, makeStripedAwningTexture, makeSupermarketFloorTexture } from "./textures";
 
 export interface SupermarketBuildingOpts {
+  lotId?: SupermarketLotId;
   gridSize: number;
   shopName: string;
   ownerName?: string;
@@ -316,6 +317,22 @@ export function createSupermarketBuilding(opts: SupermarketBuildingOpts): Superm
   dumpsterLid.add(binLidMesh);
   dumpsterLid.rotation.x = -0.22;
   dumpster.add(dumpsterLid);
+
+  const binTag = createArabicLabelSprite({
+    text: "صندوق الكراتين",
+    icon: "🗑️",
+    bgHex: "#1F4B4F",
+    fgHex: "#FFF6DF",
+    worldHeight: 0.38,
+    maxDistanceFade: { fadeStart: 18, fadeEnd: 42 },
+  });
+  binTag.position.set(0, 1.9, 0);
+  dumpster.add(binTag);
+  binBody.userData = {
+    action: "dispose_dumpster",
+    lotId: opts.lotId || "lot_A",
+    labelAr: "رمي الكرتونة في صندوق الزبالة 🗑️",
+  };
   root.add(dumpster);
 
   // Exterior Mounted AC Condenser Unit

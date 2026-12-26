@@ -23,6 +23,12 @@ import {
   getFurnitureTierProductAnchorParams,
 } from "./FurnitureUpgradeSystem";
 import { audioManager } from "../audio/AudioManager";
+import {
+  BOOMBOX_TRACK_LABELS,
+  spawnInteractiveBurst,
+  stepInteractiveBursts,
+  type BurstParticle,
+} from "./InteractiveEvents";
 import type {
   CustomerOrder,
   CustomerSimSnapshot,
@@ -32,7 +38,10 @@ import type {
   PlacedFurnitureRecord,
 } from "@mashro3/shared/types";
 import { models } from "./modelLoader";
-import { ALL_CHARACTER_PRESETS, HeroCharacterRig } from "./HeroCharacter";
+import { CharacterMeshRig } from "./CharacterMeshFactory";
+import { spawnGlbCustomerRig } from "./CustomerSpawner";
+import { HeroCharacterRig } from "./HeroCharacter";
+import { InStoreCleanerController, type CleanerWorkStatus } from "./CleanerNPCSystem";
 import { GROUND_Y, furnitureBounds } from "./config";
 import { Product3DMeshFactory } from "./ShelfProductMeshBuilder";
 import { createArabicLabelSprite } from "./FloatingLabelFactory";
@@ -51,7 +60,8 @@ interface Customer3D {
   group: THREE.Group;
   targetPos: THREE.Vector3;
   isVip: boolean;
-  rig?: HeroCharacterRig;
+  rig?: CharacterMeshRig;
+  walkSpeedScale: number;
 }
 
 export interface CounterScanItem {
@@ -82,7 +92,8 @@ export class SupermarketBuilder {
       id: string;
       group: THREE.Group;
       targetPos: THREE.Vector3;
-      rig?: HeroCharacterRig;
+      rig?: CharacterMeshRig;
+      walkSpeedScale: number;
       bubble?: THREE.Sprite;
       lastBubble: string;
       lastState: string;
@@ -109,6 +120,7 @@ export class SupermarketBuilder {
   private porterBoxMesh?: THREE.Mesh;
   private porterTarget = new THREE.Vector3(3.9, 0.02, -14.8);
   private lastPorterStatus: "idle" | "carrying" | "returning" = "idle";
+  private storeCleanerController!: InStoreCleanerController;
   private lastBackroomSig = "";
   private lastOverlayGrid = 10;
   private floorMesh?: THREE.Mesh;
@@ -129,6 +141,10 @@ export class SupermarketBuilder {
   private pcDeskGroup?: THREE.Group;
   private hasInitialCustomerSync = false;
   private fireworksParticles: Array<{ mesh: THREE.Mesh; vx: number; vy: number; vz: number; age: number; maxAge: number }> = [];
+  private interactiveBursts: BurstParticle[] = [];
+  private boomboxGroup?: THREE.Group;
+  private boomboxLedMat?: THREE.MeshBasicMaterial;
+  private boomboxTrack = 0;
   private cameraProp?: THREE.Group;
   private cameraLed?: THREE.Mesh;
   private antiTheftGatesGroup?: THREE.Group;
@@ -162,6 +178,7 @@ export class SupermarketBuilder {
     this.root.add(this.shellGeometryGroup);
     this.root.add(this.ceilingShellGroup);
     this.root.add(this.buildGridGroup);
+    this.storeCleanerController = new InStoreCleanerController(this.root);
     this.buildGridGroup.add(this.buildOccupiedGroup);
     this.buildGridGroup.add(this.buildWallFlushGroup);
     this.buildShell();
@@ -801,46 +818,78 @@ export class SupermarketBuilder {
   private buildProduceScaleDeptMesh(target: THREE.Group) {
     const woodMat = new THREE.MeshStandardMaterial({ color: 0xc9965c, roughness: 0.72 });
     const woodTrimMat = new THREE.MeshStandardMaterial({ color: 0x9b6b3e, roughness: 0.76 });
-    const scaleBodyMat = new THREE.MeshStandardMaterial({ color: 0xf4ece0, roughness: 0.42 });
+    const mintMat = new THREE.MeshStandardMaterial({ color: 0x7fbfb0, roughness: 0.5 });
+    const creamMat = new THREE.MeshStandardMaterial({ color: 0xf4ece0, roughness: 0.45 });
     const metalMat = new THREE.MeshStandardMaterial({ color: 0xcfd6da, roughness: 0.25, metalness: 0.65 });
+    const wickerMat = new THREE.MeshStandardMaterial({ color: 0xb98249, roughness: 0.85 });
 
-    // Wooden L-curved produce counter base + top
-    const base = new THREE.Mesh(new THREE.BoxGeometry(1.96, 0.72, 1.14), woodMat);
-    base.position.set(0, 0.36, 0.06);
+    // Wooden counter base + mint side panels + top deck
+    const base = new THREE.Mesh(new THREE.BoxGeometry(1.98, 0.72, 1.16), woodMat);
+    base.position.set(0, 0.36, 0.04);
     base.castShadow = true;
-    const topDeck = new THREE.Mesh(new THREE.BoxGeometry(2.04, 0.07, 1.24), woodTrimMat);
-    topDeck.position.set(0, 0.74, 0.06);
-    target.add(base, topDeck);
+    const mintApron = new THREE.Mesh(new THREE.BoxGeometry(2.02, 0.34, 1.18), mintMat);
+    mintApron.position.set(0, 0.36, 0.04);
+    const topDeck = new THREE.Mesh(new THREE.BoxGeometry(2.08, 0.08, 1.26), woodTrimMat);
+    topDeck.position.set(0, 0.75, 0.04);
+    target.add(base, mintApron, topDeck);
 
-    // Digital Weighing Scale on left counter
-    const scaleBase = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.08, 0.36), scaleBodyMat);
-    scaleBase.position.set(-0.56, 0.82, 0.2);
+    // Striped mint/cream overhead canopy posts
+    for (const px of [-0.94, 0.94]) {
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 1.38, 10), woodTrimMat);
+      post.position.set(px, 1.44, -0.44);
+      target.add(post);
+    }
+    const awning = new THREE.Mesh(new THREE.BoxGeometry(2.12, 0.14, 0.76), mintMat);
+    awning.position.set(0, 2.08, -0.18);
+    awning.rotation.x = 0.24;
+    const awningStripe = new THREE.Mesh(new THREE.BoxGeometry(2.14, 0.08, 0.3), creamMat);
+    awningStripe.position.set(0, 2.04, 0.05);
+    awningStripe.rotation.x = 0.24;
+    target.add(awning, awningStripe);
+
+    // Digital Weighing Scale with glowing teal display screen
+    const scaleBase = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.08, 0.36), creamMat);
+    scaleBase.position.set(-0.62, 0.83, 0.2);
     const scaleTray = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.04, 0.3), metalMat);
-    scaleTray.position.set(-0.56, 0.88, 0.2);
+    scaleTray.position.set(-0.62, 0.89, 0.2);
     const scalePole = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.44, 0.05), metalMat);
-    scalePole.position.set(-0.56, 1.05, 0.04);
-    const scaleHead = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.14, 0.06), scaleBodyMat);
-    scaleHead.position.set(-0.56, 1.28, 0.05);
-    target.add(scaleBase, scaleTray, scalePole, scaleHead);
+    scalePole.position.set(-0.62, 1.07, 0.04);
+    const scaleHead = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.15, 0.06), new THREE.MeshStandardMaterial({ color: 0x1f4b4f }));
+    scaleHead.position.set(-0.62, 1.31, 0.05);
+    const screen = new THREE.Mesh(
+      new THREE.BoxGeometry(0.2, 0.09, 0.02),
+      new THREE.MeshStandardMaterial({ color: 0x7fbfb0, emissive: 0x7fbfb0, emissiveIntensity: 0.65 }),
+    );
+    screen.position.set(-0.62, 1.31, 0.08);
+    target.add(scaleBase, scaleTray, scalePole, scaleHead, screen);
 
-    // Fresh fruit baskets & wooden crates (apples red, oranges, bananas yellow, grapes green)
+    // Woven Baskets & Tilted Fruit Crates filled with apples, oranges, bananas, lettuce
     const basketDefs = [
       { x: 0.02, z: -0.22, col: 0xd93c2f },
-      { x: 0.56, z: -0.22, col: 0xf08524 },
-      { x: 0.14, z: 0.32, col: 0xf0cb3a },
-      { x: 0.66, z: 0.24, col: 0x7cb844 },
+      { x: 0.58, z: -0.22, col: 0xf08524 },
+      { x: 0.14, z: 0.32, col: 0xf2cc3d },
+      { x: 0.68, z: 0.26, col: 0x62a844 },
     ];
+    const leafMat = new THREE.MeshStandardMaterial({ color: 0x3b843b, roughness: 0.6 });
     for (const bd of basketDefs) {
-      const crate = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.16, 0.38), woodTrimMat);
-      crate.position.set(bd.x, 0.86, bd.z);
+      const crate = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.2, 0.17, 12), wickerMat);
+      crate.position.set(bd.x, 0.87, bd.z);
+      crate.castShadow = true;
       target.add(crate);
-      for (let i = 0; i < 4; i++) {
+      for (let i = 0; i < 5; i += 1) {
         const fruit = new THREE.Mesh(
-          new THREE.SphereGeometry(0.07, 10, 10),
-          new THREE.MeshStandardMaterial({ color: bd.col, roughness: 0.4 }),
+          new THREE.SphereGeometry(0.068, 10, 10),
+          new THREE.MeshStandardMaterial({ color: bd.col, roughness: 0.42 }),
         );
-        fruit.position.set(bd.x + ((i % 2) - 0.5) * 0.14, 0.96, bd.z + (Math.floor(i / 2) - 0.5) * 0.12);
+        const angle = (i / 5) * Math.PI * 2;
+        const rad = i === 4 ? 0 : 0.09;
+        fruit.position.set(bd.x + Math.cos(angle) * rad, i === 4 ? 0.99 : 0.94, bd.z + Math.sin(angle) * rad);
         target.add(fruit);
+        if (i % 2 === 0) {
+          const leaf = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.014, 0.05), leafMat);
+          leaf.position.set(fruit.position.x + 0.02, fruit.position.y + 0.065, fruit.position.z);
+          target.add(leaf);
+        }
       }
     }
   }
@@ -887,49 +936,108 @@ export class SupermarketBuilder {
   }
 
   private buildDeliCheeseDeptMesh(target: THREE.Group) {
-    const mintMat = new THREE.MeshStandardMaterial({ color: 0x7fbfb0, roughness: 0.48 });
-    const creamMat = new THREE.MeshStandardMaterial({ color: 0xf4ead7, roughness: 0.55 });
+    const tealMat = new THREE.MeshStandardMaterial({ color: 0x1f4b4f, roughness: 0.55 });
+    const mintMat = new THREE.MeshStandardMaterial({ color: 0x7fbfb0, roughness: 0.45 });
+    const creamMat = new THREE.MeshStandardMaterial({ color: 0xf2e4cb, roughness: 0.48 });
+    const marbleMat = new THREE.MeshStandardMaterial({ color: 0xfff8ee, roughness: 0.28 });
+    const chromeMat = new THREE.MeshStandardMaterial({ color: 0xd2dce0, roughness: 0.25, metalness: 0.65 });
     const glassMat = new THREE.MeshPhysicalMaterial({
       color: 0xe6fbff,
       transparent: true,
-      opacity: 0.36,
-      roughness: 0.08,
+      opacity: 0.34,
+      roughness: 0.06,
+      depthWrite: false,
     });
-    const cheeseMat = new THREE.MeshStandardMaterial({ color: 0xf3c343, roughness: 0.5 });
-    const oliveMat = new THREE.MeshStandardMaterial({ color: 0x4f7a3e, roughness: 0.55 });
-    const meatMat = new THREE.MeshStandardMaterial({ color: 0xc9534b, roughness: 0.52 });
+    const cheeseMat = new THREE.MeshStandardMaterial({ color: 0xf0be3e, roughness: 0.46 });
+    const fetaMat = new THREE.MeshStandardMaterial({ color: 0xfffcf2, roughness: 0.42 });
+    const oliveMat = new THREE.MeshStandardMaterial({ color: 0x527a34, roughness: 0.52 });
+    const meatMat = new THREE.MeshStandardMaterial({ color: 0xc9534b, roughness: 0.5 });
 
-    const plinth = new THREE.Mesh(new THREE.BoxGeometry(2.16, 0.14, 1.2), new THREE.MeshStandardMaterial({ color: 0x263237 }));
+    // 1) Deep teal plinth & insulated cream/mint refrigerated cabinet
+    const plinth = new THREE.Mesh(new THREE.BoxGeometry(2.18, 0.14, 1.22), tealMat);
     plinth.position.set(0, 0.07, 0);
-    const body = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.58, 1.12), creamMat);
+    const body = new THREE.Mesh(new THREE.BoxGeometry(2.12, 0.56, 1.14), creamMat);
     body.position.set(0, 0.42, 0);
     body.castShadow = true;
-    const mintBand = new THREE.Mesh(new THREE.BoxGeometry(2.14, 0.12, 1.16), mintMat);
-    mintBand.position.set(0, 0.74, 0);
-    const glassHood = new THREE.Mesh(new THREE.BoxGeometry(2.04, 0.48, 0.96), glassMat);
-    glassHood.position.set(0, 1.04, 0.04);
-    target.add(plinth, body, mintBand, glassHood);
+    const mintBand = new THREE.Mesh(new THREE.BoxGeometry(2.16, 0.12, 1.18), mintMat);
+    mintBand.position.set(0, 0.72, 0);
 
-    // Displayed cheeses, olive bowls & cold cuts inside case
-    for (const [cx, cz] of [
-      [-0.65, 0.08],
-      [-0.38, -0.12],
-    ]) {
-      const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.12, 14), cheeseMat);
-      wheel.position.set(cx, 0.86, cz);
-      target.add(wheel);
+    // Chilled metallic display floor & rear marble service ledge
+    const chillFloor = new THREE.Mesh(new THREE.BoxGeometry(1.98, 0.06, 0.88), chromeMat);
+    chillFloor.position.set(0, 0.78, 0.06);
+    const serviceLedge = new THREE.Mesh(new THREE.BoxGeometry(2.08, 0.06, 0.26), marbleMat);
+    serviceLedge.position.set(0, 0.88, -0.44);
+
+    // Side insulated cheeks & upper cool-LED canopy rail
+    for (const sx of [-1.02, 1.02]) {
+      const cheek = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.58, 1.06), mintMat);
+      cheek.position.set(sx, 1.06, -0.02);
+      target.add(cheek);
     }
-    for (const ox of [-0.08, 0.18]) {
-      const olive = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8), oliveMat);
-      olive.scale.set(1, 0.55, 1);
-      olive.position.set(ox, 0.84, 0.14);
-      target.add(olive);
+    const ledStrip = new THREE.Mesh(
+      new THREE.BoxGeometry(1.94, 0.05, 0.08),
+      new THREE.MeshStandardMaterial({ color: 0xe6ffff, emissive: 0x9ef0ff, emissiveIntensity: 1.15 }),
+    );
+    ledStrip.position.set(0, 1.32, -0.34);
+
+    // Digital temp readout badge on front + curved panoramic glass shield
+    const tempBadge = new THREE.Mesh(
+      new THREE.BoxGeometry(0.26, 0.1, 0.04),
+      new THREE.MeshStandardMaterial({ color: 0x163438, emissive: 0x7fbfb0, emissiveIntensity: 0.45 }),
+    );
+    tempBadge.position.set(0, 0.52, 0.58);
+
+    const glassFront = new THREE.Mesh(new THREE.BoxGeometry(1.96, 0.5, 0.03), glassMat);
+    glassFront.position.set(0, 1.04, 0.46);
+    glassFront.rotation.x = -0.26;
+    glassFront.renderOrder = 19;
+    const glassTop = new THREE.Mesh(new THREE.BoxGeometry(1.96, 0.03, 0.42), glassMat);
+    glassTop.position.set(0, 1.3, 0.18);
+    glassTop.renderOrder = 19;
+    target.add(plinth, body, mintBand, chillFloor, serviceLedge, ledStrip, tempBadge, glassFront, glassTop);
+
+    // Overhead Cheese & Deli header sign
+    const signBoard = new THREE.Mesh(new THREE.BoxGeometry(1.02, 0.24, 0.06), tealMat);
+    signBoard.position.set(0, 1.48, -0.44);
+    const signTrim = new THREE.Mesh(new THREE.BoxGeometry(1.06, 0.05, 0.08), new THREE.MeshStandardMaterial({ color: 0xe8b04b }));
+    signTrim.position.set(0, 1.61, -0.44);
+    target.add(signBoard, signTrim);
+
+    // 2) Chilled Delicacies Inside: Gouda Cheese Wheels + Triangular Wedges, Feta Cubes, Olive Bowls, Cold Cuts
+    const board = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.03, 0.42), new THREE.MeshStandardMaterial({ color: 0xb8844c, roughness: 0.72 }));
+    board.position.set(-0.56, 0.83, 0.06);
+    target.add(board);
+
+    const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.12, 16), cheeseMat);
+    wheel.position.set(-0.62, 0.9, -0.02);
+    const wedge = new THREE.Mesh(new THREE.ConeGeometry(0.12, 0.18, 3), cheeseMat);
+    wedge.rotation.x = Math.PI / 2;
+    wedge.position.set(-0.42, 0.89, 0.16);
+    target.add(wheel, wedge);
+
+    for (const fx of [-0.08, 0.14]) {
+      const feta = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.1, 0.18), fetaMat);
+      feta.position.set(fx, 0.86, -0.08);
+      const oliveBowl = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.08, 0.07, 12), creamMat);
+      oliveBowl.position.set(fx, 0.84, 0.18);
+      const olives = new THREE.Mesh(new THREE.SphereGeometry(0.08, 10, 8), oliveMat);
+      olives.scale.set(1, 0.5, 1);
+      olives.position.set(fx, 0.87, 0.18);
+      target.add(feta, oliveBowl, olives);
     }
-    for (const mx of [0.52, 0.78]) {
-      const roast = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.11, 0.28), meatMat);
-      roast.position.set(mx, 0.85, 0);
+
+    for (const mx of [0.54, 0.78]) {
+      const roast = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.1, 0.34), meatMat);
+      roast.position.set(mx, 0.86, 0.05);
       target.add(roast);
     }
+    // Mini deli slicer on back service ledge
+    const slicerBody = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.16, 0.2), chromeMat);
+    slicerBody.position.set(0.65, 0.99, -0.44);
+    const slicerBlade = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.02, 16), chromeMat);
+    slicerBlade.rotation.z = Math.PI / 2.2;
+    slicerBlade.position.set(0.62, 1.07, -0.44);
+    target.add(slicerBody, slicerBlade);
   }
 
   private buildCoffeeSlushieDeptMesh(target: THREE.Group) {
@@ -968,6 +1076,222 @@ export class SupermarketBuilder {
       cup.position.set(-0.08 + i * 0.14, 0.98, 0.12);
       target.add(cup);
     }
+  }
+
+  private buildIceCreamFreezerMesh(target: THREE.Group) {
+    const mintMat = new THREE.MeshStandardMaterial({ color: 0x7fbfb0, roughness: 0.48 });
+    const creamMat = new THREE.MeshStandardMaterial({ color: 0xf2e4cb, roughness: 0.52 });
+    const coralMat = new THREE.MeshStandardMaterial({ color: 0xf07a5b, roughness: 0.5 });
+    const tealMat = new THREE.MeshStandardMaterial({ color: 0x1f4b4f, roughness: 0.55 });
+    const glassMat = new THREE.MeshPhysicalMaterial({
+      color: 0xdff7ff,
+      transparent: true,
+      opacity: 0.42,
+      roughness: 0.08,
+    });
+
+    const base = new THREE.Mesh(new THREE.BoxGeometry(1.76, 0.72, 0.98), creamMat);
+    base.position.set(0, 0.36, 0);
+    base.castShadow = true;
+    base.receiveShadow = true;
+    const plinth = new THREE.Mesh(new THREE.BoxGeometry(1.82, 0.12, 1.02), tealMat);
+    plinth.position.set(0, 0.06, 0);
+    const rim = new THREE.Mesh(new THREE.BoxGeometry(1.82, 0.1, 1.02), mintMat);
+    rim.position.set(0, 0.74, 0);
+    const frostWell = new THREE.Mesh(
+      new THREE.BoxGeometry(1.58, 0.06, 0.78),
+      new THREE.MeshStandardMaterial({ color: 0xdbeafe, emissive: 0x7dd3fc, emissiveIntensity: 0.25 }),
+    );
+    frostWell.position.set(0, 0.63, 0);
+    const glassLid = new THREE.Mesh(new THREE.BoxGeometry(1.66, 0.04, 0.84), glassMat);
+    glassLid.position.set(0, 0.8, 0);
+    glassLid.renderOrder = 18;
+    const frontSticker = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.28, 0.04), coralMat);
+    frontSticker.position.set(0, 0.42, 0.5);
+
+    // Cute cone/scoop badge on back lip
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.35, 8), tealMat);
+    pole.position.set(0, 0.92, -0.4);
+    const signBoard = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.26, 0.06), coralMat);
+    signBoard.position.set(0, 1.14, -0.4);
+    const scoop = new THREE.Mesh(new THREE.SphereGeometry(0.09, 10, 10), new THREE.MeshStandardMaterial({ color: 0xf7b2bd }));
+    scoop.position.set(-0.24, 1.28, -0.4);
+    const scoopMint = new THREE.Mesh(new THREE.SphereGeometry(0.08, 10, 10), mintMat);
+    scoopMint.position.set(0.24, 1.28, -0.4);
+
+    target.add(base, plinth, rim, frostWell, glassLid, frontSticker, pole, signBoard, scoop, scoopMint);
+  }
+
+  private buildBakeryRackMesh(target: THREE.Group) {
+    const woodMat = new THREE.MeshStandardMaterial({ color: 0xc28a56, roughness: 0.72 });
+    const mintMat = new THREE.MeshStandardMaterial({ color: 0x7fbfb0, roughness: 0.5 });
+    const wickerMat = new THREE.MeshStandardMaterial({ color: 0xb98249, roughness: 0.85 });
+    const chalkMat = new THREE.MeshStandardMaterial({ color: 0x243336, roughness: 0.8 });
+    const glassMat = new THREE.MeshPhysicalMaterial({
+      color: 0xeaf8ff,
+      transparent: true,
+      opacity: 0.34,
+      roughness: 0.08,
+    });
+
+    const baseCabinet = new THREE.Mesh(new THREE.BoxGeometry(1.88, 0.34, 0.92), woodMat);
+    baseCabinet.position.set(0, 0.17, 0);
+    baseCabinet.castShadow = true;
+    const backWall = new THREE.Mesh(new THREE.BoxGeometry(1.88, 1.56, 0.08), woodMat);
+    backWall.position.set(0, 0.92, -0.42);
+    backWall.castShadow = true;
+    target.add(baseCabinet, backWall);
+
+    for (const sx of [-0.94, 0.94]) {
+      const sideFrame = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.66, 0.94), mintMat);
+      sideFrame.position.set(sx, 0.83, 0);
+      sideFrame.castShadow = true;
+      target.add(sideFrame);
+    }
+
+    for (const [py, pz] of [
+      [0.44, 0.1],
+      [0.9, -0.02],
+      [1.34, -0.14],
+    ]) {
+      const plank = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.06, 0.62), woodMat);
+      plank.position.set(0, py, pz);
+      plank.rotation.x = 0.12;
+      target.add(plank);
+      for (const bx of [-0.55, 0, 0.55]) {
+        const basket = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.1, 0.44), wickerMat);
+        basket.position.set(bx, py + 0.06, pz + 0.02);
+        target.add(basket);
+      }
+    }
+
+    const sneezeGuard = new THREE.Mesh(new THREE.BoxGeometry(1.82, 0.95, 0.04), glassMat);
+    sneezeGuard.position.set(0, 1.15, 0.32);
+    sneezeGuard.rotation.x = -0.18;
+    sneezeGuard.renderOrder = 18;
+    const headerBoard = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.28, 0.06), woodMat);
+    headerBoard.position.set(0, 1.82, -0.4);
+    const chalk = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.2, 0.07), chalkMat);
+    chalk.position.set(0, 1.82, -0.39);
+    target.add(sneezeGuard, headerBoard, chalk);
+  }
+
+  private buildCoffeeStationMesh(target: THREE.Group) {
+    const tealMat = new THREE.MeshStandardMaterial({ color: 0x1f4b4f, roughness: 0.52 });
+    const tealDarkMat = new THREE.MeshStandardMaterial({ color: 0x153538, roughness: 0.58 });
+    const woodMat = new THREE.MeshStandardMaterial({ color: 0xb68150, roughness: 0.65 });
+    const mustardMat = new THREE.MeshStandardMaterial({ color: 0xe8b04b, roughness: 0.34, metalness: 0.18 });
+    const coralMat = new THREE.MeshStandardMaterial({ color: 0xf07a5b, roughness: 0.48 });
+    const creamMat = new THREE.MeshStandardMaterial({ color: 0xf6eedf, roughness: 0.5 });
+    const metalMat = new THREE.MeshStandardMaterial({ color: 0xcbd5da, roughness: 0.25, metalness: 0.65 });
+    const brassMat = new THREE.MeshStandardMaterial({ color: 0xe8b04b, roughness: 0.3, metalness: 0.6 });
+    const glassMat = new THREE.MeshPhysicalMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.36,
+      roughness: 0.08,
+      depthWrite: false,
+    });
+
+    // 1) Rounded Deep Teal Shaker Cabinet + Brass Door/Drawer Knobs + Trash Slot
+    const cabinet = new THREE.Mesh(new THREE.BoxGeometry(1.94, 0.82, 0.98), tealMat);
+    cabinet.position.set(0, 0.41, 0);
+    cabinet.castShadow = true;
+    const plinth = new THREE.Mesh(new THREE.BoxGeometry(1.98, 0.08, 1.02), tealDarkMat);
+    plinth.position.set(0, 0.04, 0);
+    const trashRim = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.18, 0.04), metalMat);
+    trashRim.position.set(-0.48, 0.56, 0.49);
+    const trashHole = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.12, 0.05), tealDarkMat);
+    trashHole.position.set(-0.48, 0.56, 0.5);
+    target.add(cabinet, plinth, trashRim, trashHole);
+
+    for (const [kx, ky] of [
+      [0.14, 0.62],
+      [0.64, 0.62],
+      [0.34, 0.44],
+      [0.44, 0.44],
+    ]) {
+      const knob = new THREE.Mesh(new THREE.SphereGeometry(0.025, 8, 8), brassMat);
+      knob.position.set(kx, ky, 0.5);
+      target.add(knob);
+    }
+
+    // 2) Warm Wood Countertop + Back Wall + Overhead Canopy + Illuminated Chalkboard Menu
+    const counterTop = new THREE.Mesh(new THREE.BoxGeometry(2.04, 0.08, 1.06), woodMat);
+    counterTop.position.set(0, 0.86, 0);
+    const backWall = new THREE.Mesh(new THREE.BoxGeometry(1.96, 1.02, 0.09), creamMat);
+    backWall.position.set(0, 1.4, -0.44);
+    for (const sx of [-0.95, 0.95]) {
+      const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.09, 1.08, 0.24), tealMat);
+      pillar.position.set(sx, 1.42, -0.38);
+      target.add(pillar);
+    }
+    const canopyTeal = new THREE.Mesh(new THREE.BoxGeometry(2.02, 0.12, 0.46), tealMat);
+    canopyTeal.position.set(0, 1.92, -0.26);
+    const canopyWood = new THREE.Mesh(new THREE.BoxGeometry(2.06, 0.07, 0.5), woodMat);
+    canopyWood.position.set(0, 2.0, -0.26);
+    const signBoard = new THREE.Mesh(
+      new THREE.BoxGeometry(0.84, 0.26, 0.06),
+      new THREE.MeshBasicMaterial({ map: makeSignTexture("☕ ركن القهوة", "إسبريسو • تيك أواي", "#1F4B4F", "#F2E4CB") }),
+    );
+    signBoard.position.set(0, 1.98, -0.01);
+    const underLight = new THREE.Mesh(
+      new THREE.BoxGeometry(1.68, 0.03, 0.08),
+      new THREE.MeshStandardMaterial({ color: 0xfff5d6, emissive: 0xffd77a, emissiveIntensity: 1.0 }),
+    );
+    underLight.position.set(0, 1.84, -0.22);
+    target.add(counterTop, backWall, canopyTeal, canopyWood, signBoard, underLight);
+
+    // 3) Chunky Mustard Espresso Machine with Warm Glowing Brew Bay + Portafilter + Steam Wand
+    const espresso = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.48, 0.42), mustardMat);
+    espresso.position.set(-0.52, 1.14, -0.1);
+    espresso.castShadow = true;
+    const brewGlow = new THREE.Mesh(
+      new THREE.BoxGeometry(0.38, 0.2, 0.04),
+      new THREE.MeshStandardMaterial({ color: 0xfff3d4, emissive: 0xffda84, emissiveIntensity: 0.9 }),
+    );
+    brewGlow.position.set(-0.52, 1.07, 0.1);
+    const dripTray = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.045, 0.2), metalMat);
+    dripTray.position.set(-0.52, 0.92, 0.15);
+    const portafilter = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.18, 8), new THREE.MeshStandardMaterial({ color: 0x262c30 }));
+    portafilter.rotation.x = Math.PI / 2;
+    portafilter.position.set(-0.52, 1.13, 0.2);
+    const knobDial = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.04, 10), tealDarkMat);
+    knobDial.rotation.x = Math.PI / 2;
+    knobDial.position.set(-0.34, 1.26, 0.12);
+    target.add(espresso, brewGlow, dripTray, portafilter, knobDial);
+
+    // 4) Teal Cup Organizer with Stacked Coral & Cream Takeaway Cups + Milk Jug + Sugar Jar
+    const cupRack = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.16, 0.24), tealMat);
+    cupRack.position.set(0.08, 0.98, -0.22);
+    target.add(cupRack);
+    for (let i = 0; i < 3; i += 1) {
+      const mat = i === 2 ? creamMat : coralMat;
+      const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.044, 0.28, 12), mat);
+      cup.position.set(-0.06 + i * 0.14, 1.12, -0.22);
+      target.add(cup);
+    }
+    const milkJug = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.055, 0.14, 12), creamMat);
+    milkJug.position.set(-0.06, 0.97, 0.12);
+    const sugarJar = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.13, 12), glassMat);
+    sugarJar.position.set(0.12, 0.96, 0.14);
+    const sugar = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.042, 0.08, 10), creamMat);
+    sugar.position.set(0.12, 0.94, 0.14);
+    target.add(milkJug, sugarJar, sugar);
+
+    // 5) Wood Pedestal Pastry Cloche Dome with Golden Croissants Inside
+    const domeBase = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.14, 0.07, 14), woodMat);
+    domeBase.position.set(0.62, 0.94, 0.06);
+    const croiss = new THREE.Mesh(
+      new THREE.TorusGeometry(0.06, 0.028, 8, 12, Math.PI * 1.1),
+      new THREE.MeshStandardMaterial({ color: 0xdda24b, roughness: 0.6 }),
+    );
+    croiss.rotation.x = Math.PI / 2;
+    croiss.position.set(0.62, 1.0, 0.06);
+    const domeGlass = new THREE.Mesh(new THREE.SphereGeometry(0.18, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.56), glassMat);
+    domeGlass.position.set(0.62, 0.98, 0.06);
+    domeGlass.renderOrder = 19;
+    target.add(domeBase, croiss, domeGlass);
   }
 
   private buildCheckoutCounterMesh(target: THREE.Group, scaleX = 1.0) {
@@ -1383,6 +1707,40 @@ export class SupermarketBuilder {
     this.pcDeskGroup = pcDesk;
     this.root.add(pcDesk);
     this.interactables.push(pcHit);
+
+    // Cozy Retro Clay Boombox on the right corner of the MarketOS Desk
+    const boombox = new THREE.Group();
+    boombox.position.set(0.52, 0.9, -0.08);
+    const bbBody = new THREE.Mesh(
+      new THREE.BoxGeometry(0.38, 0.2, 0.16),
+      new THREE.MeshStandardMaterial({ color: 0xf07a5b, roughness: 0.48 }),
+    );
+    const bbHandle = new THREE.Mesh(
+      new THREE.TorusGeometry(0.09, 0.014, 6, 12, Math.PI),
+      new THREE.MeshStandardMaterial({ color: 0x1f4b4f, roughness: 0.5 }),
+    );
+    bbHandle.position.set(0, 0.1, 0);
+    const bbSpkMat = new THREE.MeshStandardMaterial({ color: 0x1f4b4f, roughness: 0.6 });
+    const spkL = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.065, 0.02, 14), bbSpkMat);
+    spkL.rotation.x = Math.PI / 2;
+    spkL.position.set(-0.1, 0, 0.082);
+    const spkR = spkL.clone();
+    spkR.position.set(0.1, 0, 0.082);
+    this.boomboxLedMat = new THREE.MeshBasicMaterial({ color: 0x56d8c4 });
+    const bbLed = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.028, 0.018), this.boomboxLedMat);
+    bbLed.position.set(0, 0.04, 0.082);
+    const bbHit = new THREE.Mesh(
+      new THREE.BoxGeometry(0.52, 0.42, 0.34),
+      new THREE.MeshBasicMaterial({ visible: false }),
+    );
+    bbHit.userData = {
+      action: "toggle_boombox",
+      labelAr: "📻 تغيير موسيقى المحل [E]",
+    };
+    boombox.add(bbBody, bbHandle, spkL, spkR, bbLed, bbHit);
+    this.boomboxGroup = boombox;
+    pcDesk.add(boombox);
+    this.interactables.push(bbHit);
   }
 
   public attachHeldBox(parent: THREE.Object3D, offset = new THREE.Vector3(0, 0.9, 0.42)) {
@@ -1474,6 +1832,8 @@ export class SupermarketBuilder {
     storageBoxesByProduct?: Array<{ id: string; count: number }>;
     warehousePorterHired?: boolean;
     porterStatus?: "idle" | "carrying" | "returning";
+    storeCleanerHired?: boolean;
+    cleanerStatus?: CleanerWorkStatus;
   }) {
     // Visual shelf product visibility proportional to stock
     const visibleItems = Math.min(
@@ -1543,6 +1903,11 @@ export class SupermarketBuilder {
       this.syncBackroomBoxes(opts.storageBoxesByProduct);
     }
     this.syncWarehousePorter(Boolean(opts.warehousePorterHired), opts.porterStatus || "idle");
+    this.storeCleanerController.sync(
+      Boolean(opts.storeCleanerHired),
+      opts.cleanerStatus || "idle",
+      opts.gridSize || this.currentShellGrid || 10,
+    );
 
     // Power outage / cutoff / saver lights
     const cutOff = Boolean(opts.electricityCutOff);
@@ -1584,6 +1949,7 @@ export class SupermarketBuilder {
     const activeIds = new Set(orders.map((o) => o.id));
     for (const [id, vis] of this.customerVisuals.entries()) {
       if (!activeIds.has(id)) {
+        vis.rig?.dispose();
         this.customersGroup.remove(vis.group);
         this.customerVisuals.delete(id);
       }
@@ -1595,15 +1961,7 @@ export class SupermarketBuilder {
       if (!vis) {
         const grp = new THREE.Group();
         grp.position.set(0, 0.02, computeStoreBuildingFootprint(10).frontWallZ); // Enter right from the street glass door!
-        const preset = order.isVip
-          ? "finance"
-          : ALL_CHARACTER_PRESETS[idx % ALL_CHARACTER_PRESETS.length];
-        const rig = new HeroCharacterRig(preset);
-        rig.rotation.y = Math.PI;
-        grp.add(rig);
-        const created: Customer3D = { orderId: order.id, group: grp, targetPos, isVip: Boolean(order.isVip), rig };
 
-        // Overhead status ring
         const halo = new THREE.Mesh(
           new THREE.RingGeometry(0.22, 0.3, 16),
           new THREE.MeshBasicMaterial({
@@ -1613,7 +1971,6 @@ export class SupermarketBuilder {
         );
         halo.rotation.x = -Math.PI / 2;
         halo.position.y = 1.9;
-        grp.add(halo);
 
         const tag = createArabicLabelSprite({
           text: order.isVip ? "زبون VIP" : "زبون",
@@ -1623,8 +1980,24 @@ export class SupermarketBuilder {
           alwaysOnTop: true,
           maxDistanceFade: { fadeStart: 12, fadeEnd: 24 },
         });
-        tag.position.set(0, 2.22, 0);
-        grp.add(tag);
+
+        const spawned = spawnGlbCustomerRig(order.id, Boolean(order.isVip), (loaded) => {
+          const topY = loaded.getNameTagY();
+          halo.position.y = topY - 0.24;
+          tag.position.y = topY;
+        });
+        spawned.rig.rotation.y = Math.PI;
+        tag.position.set(0, spawned.rig.getNameTagY(), 0);
+        grp.add(spawned.rig, halo, tag);
+
+        const created: Customer3D = {
+          orderId: order.id,
+          group: grp,
+          targetPos,
+          isVip: Boolean(order.isVip),
+          rig: spawned.rig,
+          walkSpeedScale: spawned.walkSpeedScale,
+        };
 
         this.customersGroup.add(grp);
         vis = created;
@@ -1798,6 +2171,30 @@ export class SupermarketBuilder {
     this.interactables = this.interactables.filter((o) => o.userData?.action !== "scan_item");
   }
 
+  public setBoomboxTrack(track: number) {
+    this.boomboxTrack = ((Math.round(track) % 4) + 4) % 4;
+    if (this.boomboxLedMat) {
+      const hexList = [0x56d8c4, 0xfacc15, 0xa78bfa, 0xef5350];
+      this.boomboxLedMat.color.setHex(hexList[this.boomboxTrack] ?? 0x56d8c4);
+    }
+    const label = BOOMBOX_TRACK_LABELS[this.boomboxTrack] || BOOMBOX_TRACK_LABELS[0];
+    this.boomboxGroup?.traverse((obj) => {
+      if (obj.userData?.action === "toggle_boombox") {
+        obj.userData.labelAr = `📻 ${label} (اضغط للتبديل)`;
+      }
+    });
+  }
+
+  public triggerSpillCleanBurst() {
+    const pos = this.spillMesh?.position ?? new THREE.Vector3(0.2, 0.2, -10.5);
+    this.interactiveBursts.push(...spawnInteractiveBurst(this.root, pos.x, 0.22, pos.z, "mop"));
+  }
+
+  public triggerVipCounterBurst() {
+    const counter = this.root.position;
+    this.interactiveBursts.push(...spawnInteractiveBurst(this.root, counter.x - 4.2, 1.35, -9.2, "vip"));
+  }
+
   private updateRegisterScreen(lines: string[]) {
     if (!this.registerScreenMesh) return;
     const mat = this.registerScreenMesh.material as THREE.MeshBasicMaterial;
@@ -1815,7 +2212,7 @@ export class SupermarketBuilder {
       const moved = dt > 0 ? before.distanceTo(c.group.position) / dt : 0;
 
       if (c.rig) {
-        c.rig.playLocomotion(Math.min(moved, 4), 4.4);
+        c.rig.playLocomotion(Math.min(moved * c.walkSpeedScale, 4), 4.4);
         c.rig.update(dt);
         // Face the checkout queue destination while walking
         const dir = c.targetPos.clone().sub(c.group.position);
@@ -1845,6 +2242,18 @@ export class SupermarketBuilder {
       for (const gm of this.gateLedMats) gm.color.setHex(0x38d9a9);
     }
 
+    if (this.boomboxGroup) {
+      if (this.boomboxTrack !== 3) {
+        const pulse = 1 + Math.sin(elapsed * (this.boomboxTrack === 1 ? 10 : 6)) * 0.035;
+        this.boomboxGroup.scale.set(pulse, 2 - pulse * 0.98 + 0.02, pulse);
+      } else {
+        this.boomboxGroup.scale.set(1, 1, 1);
+      }
+    }
+    if (this.interactiveBursts.length > 0) {
+      stepInteractiveBursts(this.interactiveBursts, dt);
+    }
+
     for (let i = this.activeEmotes.length - 1; i >= 0; i--) {
       const em = this.activeEmotes[i];
       em.age += dt;
@@ -1864,7 +2273,7 @@ export class SupermarketBuilder {
     for (let i = 0; i < simList.length; i++) {
       const sc = simList[i];
       const before = sc.group.position.clone();
-      sc.group.position.lerp(sc.targetPos, Math.min(1, dt * 5.2));
+      sc.group.position.lerp(sc.targetPos, Math.min(1, dt * 5.2 * sc.walkSpeedScale));
       // Minimum client separation clamp (42px+ world equivalent ~0.82m) so queued customers never overlap
       for (let j = 0; j < simList.length; j++) {
         if (i === j) continue;
@@ -1883,6 +2292,7 @@ export class SupermarketBuilder {
       sc.group.renderOrder = Math.round((sc.group.position.z + 40) * 100);
       const moved = dt > 0 ? before.distanceTo(sc.group.position) / dt : 0;
       if (sc.rig) {
+        sc.rig.setHoldingBag(sc.lastState === "leaving" && !sc.lastBubble.includes("غالي") && !sc.lastBubble.includes("زهق"));
         sc.rig.playLocomotion(Math.min(moved, 4), 4.4);
         sc.rig.update(dt);
         const dir = sc.targetPos.clone().sub(sc.group.position);
@@ -1913,6 +2323,7 @@ export class SupermarketBuilder {
         }
       }
     }
+    this.storeCleanerController.update(dt, elapsed, () => this.triggerSpillCleanBurst());
 
     for (let i = this.floatingPops.length - 1; i >= 0; i--) {
       const fp = this.floatingPops[i];
@@ -2210,6 +2621,12 @@ export class SupermarketBuilder {
           this.buildDeliCheeseDeptMesh(grp);
         } else if (f.kind === "dept_coffee_slushie") {
           this.buildCoffeeSlushieDeptMesh(grp);
+        } else if (f.kind === "ice_cream_freezer") {
+          this.buildIceCreamFreezerMesh(grp);
+        } else if (f.kind === "bakery_rack") {
+          this.buildBakeryRackMesh(grp);
+        } else if (f.kind === "coffee_station") {
+          this.buildCoffeeStationMesh(grp);
         } else if (f.kind === "counter_coral") {
           this.buildCheckoutCounterMesh(grp, 0.58);
         } else {
@@ -2222,6 +2639,9 @@ export class SupermarketBuilder {
         f.kind === "shelf_mint" ||
         f.kind === "fridge_double" ||
         f.kind === "stand_produce" ||
+        f.kind === "ice_cream_freezer" ||
+        f.kind === "bakery_rack" ||
+        f.kind === "coffee_station" ||
         f.kind.startsWith("dept_")
       ) {
         const pA = MARKET_PRODUCT_MAP[f.productA];
@@ -2249,7 +2669,15 @@ export class SupermarketBuilder {
                   maxDistanceFade: { fadeStart: 11, fadeEnd: 23 },
                 });
           const badgeY =
-            f.kind === "fridge_double" ? 2.26 : f.kind === "stand_produce" ? 1.66 : 1.98;
+            f.kind === "fridge_double"
+              ? 2.26
+              : f.kind === "stand_produce"
+                ? 1.66
+                : f.kind === "ice_cream_freezer"
+                  ? 1.54
+                  : f.kind === "bakery_rack" || f.kind === "coffee_station"
+                    ? 2.08
+                    : 1.98;
           tag.position.set(0, badgeY, 0);
           grp.add(tag);
         }
@@ -2266,40 +2694,88 @@ export class SupermarketBuilder {
         if (!isStarterCounter) {
           const slots = Array.isArray(f.slots) && f.slots.length > 0 ? f.slots : [];
           if (f.kind === "stand_produce") {
-            const produceTiers =
-              ftier === 1
-                ? [{ y: 0.48, z: 0.02 }]
-                : ftier === 2
-                  ? [
-                      { y: 0.94, z: -0.14 },
-                      { y: 0.48, z: 0.22 },
-                    ]
-                  : [
-                      { y: 0.88, z: -0.2 },
-                      { y: 0.82, z: 0.42 },
-                    ];
-            const produceCols =
-              ftier === 1
-                ? [-0.28, 0.28]
-                : ftier === 2
-                  ? [-0.46, 0, 0.46]
-                  : [-0.82, -0.28, 0.28, 0.82];
-            if (slots.length > 0) {
-              slots.slice(0, 8).forEach((sl, sIdx) => {
+            if (ftier === 3 && slots.length > 0) {
+              // Tier 3 (9 distinct produce slots across main counter + upper row + L-wing)
+              const t3Anchors = [
+                { x: -0.82, y: 0.94, z: -0.2 },
+                { x: -0.28, y: 0.94, z: -0.2 },
+                { x: 0.28, y: 0.94, z: -0.2 },
+                { x: 0.82, y: 0.94, z: -0.2 },
+                { x: -0.68, y: 0.82, z: 0.42 },
+                { x: -0.35, y: 0.82, z: 0.42 },
+                { x: 0.05, y: 0.82, z: 0.42 },
+                { x: 0.45, y: 0.82, z: 0.42 },
+                { x: 0.85, y: 0.82, z: 0.42 },
+              ];
+              slots.slice(0, 9).forEach((sl, sIdx) => {
                 if (!sl.productId || sl.count <= 0) return;
-                const tierObj = produceTiers[Math.floor(sIdx / produceCols.length) % produceTiers.length];
-                const colX = produceCols[sIdx % produceCols.length];
-                const shown = Math.min(4, Math.max(1, Math.ceil(sl.count / 4)));
+                const pt = t3Anchors[sIdx % t3Anchors.length];
+                const shown = Math.min(3, Math.max(1, Math.ceil(sl.count / 4)));
                 for (let k = 0; k < shown; k++) {
-                  const ox = (k - (shown - 1) / 2) * 0.14;
+                  const ox = (k - (shown - 1) / 2) * 0.11;
                   const jitter = (((k * 17 + sIdx * 7) % 9) - 4) * (Math.PI / 180);
-                  this.addStandingProduct(grp, sl.productId, colX + ox, tierObj.y, tierObj.z + 0.03, 0.21, jitter);
+                  this.addStandingProduct(grp, sl.productId, pt.x + ox, pt.y, pt.z + 0.02, 0.20, jitter);
                 }
               });
+            } else {
+              const produceTiers =
+                ftier === 1
+                  ? [{ y: 0.48, z: 0.02 }]
+                  : [
+                      { y: 0.94, z: -0.14 },
+                      { y: 0.48, z: 0.22 },
+                    ];
+              const produceCols = ftier === 1 ? [-0.28, 0.28] : [-0.46, 0, 0.46];
+              if (slots.length > 0) {
+                slots.slice(0, 6).forEach((sl, sIdx) => {
+                  if (!sl.productId || sl.count <= 0) return;
+                  const tierObj = produceTiers[Math.floor(sIdx / produceCols.length) % produceTiers.length];
+                  const colX = produceCols[sIdx % produceCols.length];
+                  const shown = Math.min(4, Math.max(1, Math.ceil(sl.count / 4)));
+                  for (let k = 0; k < shown; k++) {
+                    const ox = (k - (shown - 1) / 2) * 0.14;
+                    const jitter = (((k * 17 + sIdx * 7) % 9) - 4) * (Math.PI / 180);
+                    this.addStandingProduct(grp, sl.productId, colX + ox, tierObj.y, tierObj.z + 0.03, 0.21, jitter);
+                  }
+                });
+              }
             }
           } else {
-            const isFridge = f.kind === "fridge_double";
-            const anchorSpec = getFurnitureTierProductAnchorParams(f.kind, ftier);
+            const isFridge = f.kind === "fridge_double" || f.kind === "ice_cream_freezer";
+            const anchorSpec =
+              f.kind === "ice_cream_freezer"
+                ? {
+                    bayCentersX: [-0.36, 0.36],
+                    plankTopYs: [0.66],
+                    stepX: 0.13,
+                    frontZ: 0.08,
+                    backRowOffsetZ: 0.14,
+                  }
+                : f.kind === "bakery_rack"
+                  ? {
+                      bayCentersX: [-0.46, 0.46],
+                      plankTopYs: [0.54, 1.0],
+                      stepX: 0.14,
+                      frontZ: 0.12,
+                      backRowOffsetZ: 0.12,
+                    }
+                  : f.kind === "dept_deli_cheese"
+                    ? {
+                        bayCentersX: [-0.5, 0.5],
+                        plankTopYs: [0.82],
+                        stepX: 0.15,
+                        frontZ: 0.16,
+                        backRowOffsetZ: 0.14,
+                      }
+                    : f.kind === "coffee_station"
+                      ? {
+                          bayCentersX: [-0.15, 0.35],
+                          plankTopYs: [0.9],
+                          stepX: 0.15,
+                          frontZ: 0.18,
+                          backRowOffsetZ: 0.12,
+                        }
+                      : getFurnitureTierProductAnchorParams(f.kind, ftier);
             const plankTopYs = anchorSpec.plankTopYs;
             if (slots.length > 0) {
               slots.forEach((sl, sIdx) => {
@@ -2359,7 +2835,13 @@ export class SupermarketBuilder {
               ? "📦 المخزن"
               : f.kind === "stand_produce"
                 ? "🥬 خضار وفواكه"
-                : "🛒 رصّ المنتجات",
+                : f.kind === "ice_cream_freezer"
+                  ? "🍨 فريزر آيس كريم"
+                  : f.kind === "bakery_rack"
+                    ? "🥐 رف المخبوزات والعيش"
+                    : f.kind === "coffee_station"
+                      ? "☕ ركن القهوة والمشروبات"
+                      : "🛒 رصّ المنتجات",
       };
       grp.add(hit);
       this.interactables.push(hit);
@@ -2371,13 +2853,14 @@ export class SupermarketBuilder {
     const activeIds = new Set(customers.map((c) => c.id));
     for (const [id, vis] of this.simCustomerVisuals.entries()) {
       if (!activeIds.has(id)) {
+        vis.rig?.dispose();
         this.simCustomersGroup.remove(vis.group);
         this.simCustomerVisuals.delete(id);
       }
     }
     this.interactables = this.interactables.filter((o) => o.userData?.action !== "sim_customer");
 
-    customers.forEach((c, idx) => {
+    customers.forEach((c) => {
       const world = this.gridToWorld(c.gx, c.gz, gridSize);
       const targetPos = new THREE.Vector3(world.x, 0.02, world.z);
       let vis = this.simCustomerVisuals.get(c.id);
@@ -2402,24 +2885,38 @@ export class SupermarketBuilder {
         patienceGroup.visible = false;
         grp.add(patienceGroup);
 
-        const hash = c.id.split("").reduce((acc, ch) => acc + ch.charCodeAt(0), idx);
-        const preset = c.isVip
-          ? "finance"
-          : ALL_CHARACTER_PRESETS[hash % ALL_CHARACTER_PRESETS.length];
-        const rig = new HeroCharacterRig(preset);
-        grp.add(rig);
-
-        const created = {
+        const created: {
+          id: string;
+          group: THREE.Group;
+          targetPos: THREE.Vector3;
+          rig?: CharacterMeshRig;
+          walkSpeedScale: number;
+          bubble?: THREE.Sprite;
+          lastBubble: string;
+          lastState: string;
+          patienceGroup?: THREE.Group;
+          patienceFill?: THREE.Mesh;
+        } = {
           id: c.id,
           group: grp,
           targetPos,
-          rig,
-          bubble: undefined as THREE.Sprite | undefined,
+          walkSpeedScale: 1,
+          bubble: undefined,
           lastBubble: "",
           lastState: c.state,
           patienceGroup,
           patienceFill: fill,
         };
+
+        const spawned = spawnGlbCustomerRig(c.id, Boolean(c.isVip), (loaded) => {
+          const topY = loaded.getNameTagY();
+          patienceGroup.position.y = topY - 0.18;
+          if (created.bubble) created.bubble.position.y = topY + 0.08;
+        });
+        created.rig = spawned.rig;
+        created.walkSpeedScale = spawned.walkSpeedScale;
+        patienceGroup.position.y = spawned.rig.getNameTagY() - 0.18;
+        grp.add(spawned.rig);
 
         const hit = new THREE.Mesh(
           new THREE.BoxGeometry(0.9, 1.9, 0.9),
@@ -2520,7 +3017,7 @@ export class SupermarketBuilder {
           alwaysOnTop: true,
           maxDistanceFade: { fadeStart: 12, fadeEnd: 24 },
         });
-        sp.position.set(0, 2.24, 0);
+        sp.position.set(0, (vis.rig?.getNameTagY() ?? 2.18) + 0.08, 0);
         vis.group.add(sp);
         vis.bubble = sp;
       }

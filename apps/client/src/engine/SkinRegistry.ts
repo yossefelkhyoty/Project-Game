@@ -6,6 +6,7 @@ export type PlayableSkinKey =
   | CharacterSkinId
   | "mr_hazem"
   | "abdelaty"
+  | "karim_play"
   | "eyad_elmogy"
   | "ahmed_magdy"
   | "marwan_serry"
@@ -56,6 +57,17 @@ export const SKIN_REGISTRY: Record<PlayableSkinKey, CharacterSkinModelDef> = {
     headBoneName: "Head",
     nameTagBoneOffsetY: 0.36,
     stowablePropNames: ["cash_stack", "cash"],
+  },
+  karim_play: {
+    id: "karim_play",
+    displayNameAr: "كريم يلعب",
+    previewThumbnail: characterSpriteUrl("karim_play"),
+    fallbackPreset: "ops",
+    targetHeight: 1.75,
+    facingOffsetY: 0,
+    headBoneName: "Head",
+    nameTagBoneOffsetY: 0.35,
+    stowablePropNames: ["gamepad"],
   },
   eyad_elmogy: {
     id: "eyad_elmogy",

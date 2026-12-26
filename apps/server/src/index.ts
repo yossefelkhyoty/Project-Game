@@ -77,6 +77,7 @@ app.post("/api/auth/login", async (req, res) => {
       mode: (req.body?.mode as "login" | "register" | "google") || "login",
       displayName: req.body?.displayName,
       selectedSkin: req.body?.selectedSkin,
+      guestUserId: req.body?.guestUserId ? String(req.body.guestUserId) : undefined,
     });
     res.json(session);
   } catch (err) {
@@ -99,7 +100,8 @@ app.post("/api/auth/link", async (req, res) => {
 
 app.get("/api/auth/session", async (req, res) => {
   const token = String(req.query.token || req.headers.authorization?.replace(/^Bearer\s+/i, "") || "");
-  const session = await projectService.getSessionByToken(token);
+  const guestPlayerId = req.query.guestPlayerId ? String(req.query.guestPlayerId) : undefined;
+  const session = await projectService.getSessionByToken(token, guestPlayerId);
   if (!session) {
     res.status(401).json({ error: "جلسة غير صالحة" });
     return;
@@ -284,10 +286,13 @@ app.get("/api/city-rooms/:code", async (req, res) => {
   if (!dir) {
     const persisted = await projectService.getCityRoomDirectorySnapshot(String(req.params.code || ""));
     if (!persisted) {
-      res.status(404).json({ error: "لم يتم العثور على مدينة أو كود دعوة نشط بهذا الرمز" });
+      res.status(404).json({ error: "كود المدينة غير صحيح أو غير نشط" });
       return;
     }
-    res.json(persisted);
+    res.json({
+      ...persisted,
+      cityCode: persisted.cityRoomKey,
+    });
     return;
   }
   res.json(dir);

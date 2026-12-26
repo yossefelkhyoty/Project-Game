@@ -22,6 +22,9 @@ export const ROTATION_ASSET_KEYS: Record<string, string> = {
   dept_bakery_oven: "dept_bakery_oven",
   dept_deli_cheese: "dept_deli_cheese",
   dept_coffee_slushie: "dept_coffee_slushie",
+  ice_cream_freezer: "ice_cream_freezer",
+  bakery_rack: "bakery_rack",
+  coffee_station: "coffee_station",
 };
 
 export function normalizeRotationIndex(rot: number): RotationIndex {
@@ -44,6 +47,9 @@ export function getRotatedFootprint(kind: FurnitureKind, rot: number): { w: numb
     dept_bakery_oven: { w: 3, d: 2 },
     dept_deli_cheese: { w: 3, d: 2 },
     dept_coffee_slushie: { w: 3, d: 2 },
+    ice_cream_freezer: { w: 2, d: 1 },
+    bakery_rack: { w: 2, d: 1 },
+    coffee_station: { w: 2, d: 1 },
   };
   const b = base[kind] ?? { w: 1, d: 1 };
   return ((rot % 4) + 4) % 4 % 2 === 1 ? { w: b.d, d: b.w } : b;

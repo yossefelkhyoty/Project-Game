@@ -7,6 +7,7 @@ export const MAX_PLAYERS_PER_PROJECT = 4;
 export type CharacterSkinId =
   | "mr_hazem"
   | "abdelaty"
+  | "karim_play"
   | "eyad_elmogy"
   | "ahmed_magdy"
   | "marwan_serry"
@@ -43,6 +44,14 @@ export const CHARACTER_SKINS: CharacterSkinDef[] = [
     roleHintAr: "كاب أزرق مقلوب وفلوس كاش (3D)",
     badgeEmoji: "💵",
     accentHex: "#48607E",
+    unlockedByDefault: true,
+  },
+  {
+    id: "karim_play",
+    nameAr: "كريم يلعب",
+    roleHintAr: "هودي مستردة ونضارة وسماعات جيمينج",
+    badgeEmoji: "🎮",
+    accentHex: "#E8B04B",
     unlockedByDefault: true,
   },
   {

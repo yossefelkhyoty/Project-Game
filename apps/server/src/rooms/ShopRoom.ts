@@ -11,6 +11,7 @@ import {
   pickBestStoreForPedestrian,
   rankCityStoresLeaderboard,
   resolveLotDef,
+  stepTrafficCyclePhase,
   storeLocalToWorld,
   type CityStoreSummary,
   type MultiplayerJoinMode,
@@ -25,6 +26,8 @@ import { StoreController, type StoreRoomBridge } from "./StoreController";
 export * from "./StoreSchemas";
 
 export interface CityDirectoryEntry {
+  roomId: string;
+  cityCode: string;
   cityRoomKey: string;
   inviteCode: string;
   cityName: string;
@@ -50,7 +53,9 @@ export function lookupCityRoomByCode(codeOrKey: string): CityDirectoryEntry | nu
 }
 
 interface JoinCityOptions {
+  cityCode?: string;
   cityRoomKey?: string;
+  inviteCode?: string;
   projectId?: string;
   groupId?: string;
   plotId?: string;
@@ -79,12 +84,13 @@ export class ShopRoom extends Room<ShopRoomState> {
   private storeControllers = new Map<string, StoreController>();
   private leaderboardAccum = 0;
   private cityPedAccum = 0;
+  private trafficElapsedMs = 0;
   private cityPeds: CityPedestrianSim[] = [];
   private pedSeq = 0;
 
   async onCreate(options: JoinCityOptions) {
     const state = new ShopRoomState();
-    const rawCityKey = normalizeInviteCode(options.cityRoomKey || "");
+    const rawCityKey = normalizeInviteCode(options.cityCode || options.cityRoomKey || "");
     if (rawCityKey) {
       await projectService.warmupCityFromDb(rawCityKey);
     }
@@ -137,11 +143,14 @@ export class ShopRoom extends Room<ShopRoomState> {
       });
     }
 
-    this.onMessage("move", (client, msg: { x: number; z: number; inStreet?: boolean }) => {
+    this.onMessage("move", (client, msg: { x: number; z: number; yaw?: number; inStreet?: boolean }) => {
       const p = this.state.players.get(client.sessionId);
       if (!p) return;
       if (typeof msg?.inStreet === "boolean") {
         p.inStreet = msg.inStreet;
+      }
+      if (typeof msg?.yaw === "number" && Number.isFinite(msg.yaw)) {
+        p.yaw = msg.yaw;
       }
       if (p.inStreet) {
         p.x = clamp(Number(msg?.x) || 0, -70, 70);
@@ -151,6 +160,28 @@ export class ShopRoom extends Room<ShopRoomState> {
         p.x = clamp(Number(msg?.x) || 0, -70, 70);
         p.z = clamp(Number(msg?.z) || 0, -42, 70);
       }
+    });
+
+    this.onMessage("ping", (client, msg: { clientTime?: number }) => {
+      client.send("pong", {
+        clientTime: Number(msg?.clientTime) || 0,
+        serverTime: Date.now(),
+      });
+    });
+
+    this.onMessage("player_emote", (client, msg: { emoteId?: string }) => {
+      const p = this.state.players.get(client.sessionId);
+      if (!p) return;
+      const allowed = new Set(["bravo", "laugh", "hustle", "box"]);
+      const emoteId = allowed.has(String(msg?.emoteId || "")) ? String(msg.emoteId) : "bravo";
+      this.broadcast("player_emote", {
+        sessionId: client.sessionId,
+        storeId: p.storeId,
+        name: p.name,
+        emoteId,
+        x: p.x,
+        z: p.z,
+      });
     });
 
     this.onMessage("set_location_mode", (client, msg: { mode: "street" | "shop"; storeId?: string }) => {
@@ -284,6 +315,7 @@ export class ShopRoom extends Room<ShopRoomState> {
       "take_from_shelf_slot",
       "take_box_from_rack",
       "dispose_empty_box",
+      "throw_box",
       "set_product_price",
       "claim_cashier_customer",
       "scan_customer_coupon",
@@ -318,6 +350,7 @@ export class ShopRoom extends Room<ShopRoomState> {
       "start_vote",
       "cast_vote",
       "reset_project",
+      "toggle_boombox",
     ];
     for (const msgType of storeMessageTypes) {
       this.onMessage(msgType, (client, payload) => {
@@ -413,15 +446,30 @@ export class ShopRoom extends Room<ShopRoomState> {
     } else if (options?.targetStoreId && this.state.stores.has(options.targetStoreId)) {
       assignedStoreId = options.targetStoreId;
       assignedLotId = (this.state.stores.get(assignedStoreId)?.lotId as SupermarketLotId) || OWNER_LOT_ID;
-    } else if (
-      options?.projectId &&
-      existingRivalInMemory &&
-      existingRivalInMemory.projectId === options.projectId
-    ) {
-      // Re-launching a saved competitive project directly puts them back in their saved rival lot
-      assignedStoreId = existingRivalInMemory.storeId;
-      assignedLotId = existingRivalInMemory.lotId as SupermarketLotId;
-      joinMode = "competitive";
+    } else {
+      // Match an existing store by projectId / groupId / inviteCode so Co-op partners always share one StoreState!
+      const reqInvite = normalizeInviteCode(options?.inviteCode || options?.cityCode || "");
+      const matchedCoopStore = Array.from(this.state.stores.values()).find(
+        (st) =>
+          (options?.projectId && st.projectId === options.projectId) ||
+          (options?.groupId && st.groupId === options.groupId) ||
+          (reqInvite && st.inviteCode && normalizeInviteCode(st.inviteCode) === reqInvite),
+      );
+      if (matchedCoopStore) {
+        assignedStoreId = matchedCoopStore.storeId;
+        assignedLotId = (matchedCoopStore.lotId as SupermarketLotId) || OWNER_LOT_ID;
+        if (isRivalLotId(matchedCoopStore.lotId) && existingRivalInMemory?.storeId === matchedCoopStore.storeId) {
+          joinMode = "competitive";
+        }
+      } else if (
+        options?.projectId &&
+        existingRivalInMemory &&
+        existingRivalInMemory.projectId === options.projectId
+      ) {
+        assignedStoreId = existingRivalInMemory.storeId;
+        assignedLotId = existingRivalInMemory.lotId as SupermarketLotId;
+        joinMode = "competitive";
+      }
     }
 
     const assignedStore = this.state.stores.get(assignedStoreId);
@@ -432,6 +480,16 @@ export class ShopRoom extends Room<ShopRoomState> {
       fpSpawn.spawnLocalZ,
       assignedLot,
     );
+
+    // Prevent ghost/duplicate player entries if the same userId reconnects rapidly
+    if (userId) {
+      for (const [oldSid, oldPl] of Array.from(this.state.players.entries())) {
+        if (oldSid !== client.sessionId && oldPl.userId === userId) {
+          this.storeControllers.get(oldPl.storeId)?.dropHeldBoxForSession(oldSid);
+          this.state.players.delete(oldSid);
+        }
+      }
+    }
 
     const p = new ShopPlayerState();
     p.sessionId = client.sessionId;
@@ -644,6 +702,13 @@ export class ShopRoom extends Room<ShopRoomState> {
       ctrl.tick(dt, weights.get(storeId) ?? 1.0);
     }
 
+    // Deterministic synchronized city traffic light cycle
+    this.trafficElapsedMs += dt;
+    const nextLight = stepTrafficCyclePhase(this.trafficElapsedMs);
+    if (this.state.trafficLightPhase !== nextLight) {
+      this.state.trafficLightPhase = nextLight;
+    }
+
     // Shared city pedestrian simulation routing walkers toward open stores dynamically
     this.cityPedAccum += dt;
     if (this.cityPedAccum >= 500) {
@@ -707,6 +772,8 @@ export class ShopRoom extends Room<ShopRoomState> {
     const primary = this.state.stores.get(this.state.primaryStoreId);
     const availableLots = RIVAL_LOT_IDS.filter((id) => !usedLots.has(id));
     activeCityDirectory.set(this.state.cityRoomKey, {
+      roomId: this.roomId,
+      cityCode: this.state.cityRoomKey,
       cityRoomKey: this.state.cityRoomKey,
       inviteCode: primary?.inviteCode || this.state.cityRoomKey,
       cityName: this.state.cityName,

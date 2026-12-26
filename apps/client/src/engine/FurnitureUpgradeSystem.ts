@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import {
+  getFurnitureTierSlotCount,
   getFurnitureTierSpec,
   getNextFurnitureTierSpec,
   isUpgradeableFurnitureKind,
@@ -285,6 +286,15 @@ export function buildProduceStandTierMesh(target: THREE.Group, tier: FurnitureTi
       basket.position.set(bx, 0.45, 0.02);
       basket.castShadow = true;
       target.add(basket);
+      const col = bx < 0 ? 0xd93c2f : 0xf08524;
+      for (let i = 0; i < 4; i += 1) {
+        const fruit = new THREE.Mesh(
+          new THREE.SphereGeometry(0.062, 10, 8),
+          new THREE.MeshStandardMaterial({ color: col, roughness: 0.44 }),
+        );
+        fruit.position.set(bx + ((i % 2) - 0.5) * 0.12, 0.53, 0.02 + (Math.floor(i / 2) - 0.5) * 0.1);
+        target.add(fruit);
+      }
     }
     return;
   }
@@ -308,6 +318,8 @@ export function buildProduceStandTierMesh(target: THREE.Group, tier: FurnitureTi
       { y: 0.4, z: 0.22 },
       { y: 0.86, z: -0.14 },
     ];
+    const produceColors = [0xd93c2f, 0xf08524, 0x62a844, 0xf2cc3d, 0xe54b38, 0x7cb844];
+    let pIdx = 0;
     for (const t of tiers) {
       const plank = new THREE.Mesh(new THREE.BoxGeometry(1.54, 0.055, 0.44), woodMat);
       plank.position.set(0, t.y, t.z);
@@ -319,6 +331,16 @@ export function buildProduceStandTierMesh(target: THREE.Group, tier: FurnitureTi
         crate.rotation.x = 0.22;
         crate.castShadow = true;
         target.add(crate);
+        const col = produceColors[pIdx % produceColors.length];
+        pIdx += 1;
+        for (let k = 0; k < 3; k += 1) {
+          const fruit = new THREE.Mesh(
+            new THREE.SphereGeometry(0.058, 10, 8),
+            new THREE.MeshStandardMaterial({ color: col, roughness: 0.44 }),
+          );
+          fruit.position.set(cx + (k - 1) * 0.1, t.y + 0.16, t.z + 0.02);
+          target.add(fruit);
+        }
       }
     }
 
@@ -356,21 +378,50 @@ export function buildProduceStandTierMesh(target: THREE.Group, tier: FurnitureTi
   wingPanel.position.set(-0.68, 0.36, 0.42);
   target.add(wingPanel);
 
-  // 4 Wooden Baskets along main counter
-  for (const bx of [-0.82, -0.28, 0.28, 0.82]) {
+  // 4 Wooden Baskets along main counter filled with apples, oranges, bananas, lettuce
+  const mainCols = [0xd93c2f, 0xf08524, 0xf2cc3d, 0x62a844];
+  [-0.82, -0.28, 0.28, 0.82].forEach((bx, idx) => {
     const basket = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.2, 0.16, 12), wickerMat);
     basket.position.set(bx, 0.86, -0.2);
     target.add(basket);
-  }
+    const col = mainCols[idx % mainCols.length];
+    for (let k = 0; k < 4; k += 1) {
+      const fruit = new THREE.Mesh(
+        new THREE.SphereGeometry(0.06, 10, 8),
+        new THREE.MeshStandardMaterial({ color: col, roughness: 0.42 }),
+      );
+      fruit.position.set(bx + ((k % 2) - 0.5) * 0.12, 0.94, -0.2 + (Math.floor(k / 2) - 0.5) * 0.1);
+      target.add(fruit);
+    }
+  });
 
-  // Digital Weighing Scale on the L-wing counter
+  // Striped Mint & Cream Overhead Market Canopy
+  for (const px of [-1.06, 1.06]) {
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 1.48, 10), woodDarkMat);
+    pole.position.set(px, 1.48, -0.58);
+    target.add(pole);
+  }
+  const awning = new THREE.Mesh(new THREE.BoxGeometry(2.38, 0.12, 0.82), mintMat);
+  awning.position.set(0, 2.18, -0.28);
+  awning.rotation.x = 0.22;
+  const awningTrim = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.08, 0.3), creamMat);
+  awningTrim.position.set(0, 2.13, -0.02);
+  awningTrim.rotation.x = 0.22;
+  target.add(awning, awningTrim);
+
+  // Digital Weighing Scale on the L-wing counter with glowing teal screen
   const scaleFoot = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.07, 0.32), creamMat);
   scaleFoot.position.set(-0.68, 0.81, 0.46);
   const scalePost = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.32, 0.05), creamMat);
   scalePost.position.set(-0.68, 0.99, 0.33);
   const scaleDisplay = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.14, 0.06), new THREE.MeshStandardMaterial({ color: 0x1f4b4f }));
   scaleDisplay.position.set(-0.68, 1.15, 0.34);
-  target.add(scaleFoot, scalePost, scaleDisplay);
+  const scaleGlow = new THREE.Mesh(
+    new THREE.BoxGeometry(0.18, 0.08, 0.02),
+    new THREE.MeshStandardMaterial({ color: 0x7fbfb0, emissive: 0x7fbfb0, emissiveIntensity: 0.65 }),
+  );
+  scaleGlow.position.set(-0.68, 1.15, 0.37);
+  target.add(scaleFoot, scalePost, scaleDisplay, scaleGlow);
 
   // Canopy posts + Striped Mint & Cream Awning
   for (const cx of [-1.06, 1.06]) {
@@ -436,7 +487,7 @@ export function getFurnitureTierProductAnchorParams(
   if (kind === "shelf_mint") {
     if (tier === 1) {
       return {
-        plankTopYs: [0.252, 0.672, 1.092],
+        plankTopYs: [0.672, 1.092],
         bayCentersX: [-0.36, 0.36],
         stepX: 0.195,
         frontZ: 0.28,
@@ -453,9 +504,9 @@ export function getFurnitureTierProductAnchorParams(
       };
     }
     return {
-      plankTopYs: [0.2095, 0.5295, 0.8495, 1.1695, 1.4895],
-      bayCentersX: [-0.66, 0.66],
-      stepX: 0.25,
+      plankTopYs: [0.5295, 0.8495, 1.1695, 1.4895],
+      bayCentersX: [-0.82, 0, 0.82],
+      stepX: 0.21,
       frontZ: 0.34,
       backRowOffsetZ: 0.16,
     };
@@ -494,6 +545,7 @@ export function renderBuildModeUpgradeCard(opts: {
   const canAfford = nextSpec ? opts.cash >= nextSpec.upgradeCost : false;
   const levelMet = nextSpec ? opts.shopLevel >= nextSpec.requiredShopLevel : false;
   const canUpgrade = Boolean(nextSpec && canAfford && levelMet);
+  const addedSlots = curSpec && nextSpec ? Math.max(0, nextSpec.slotCount - curSpec.slotCount) : 0;
 
   return `
     <div id="build-upgrade-card" class="clay-card interactive" style="position:fixed; left:16px; bottom:94px; z-index:48; width:min(335px, 92vw); direction:rtl; background:rgba(255,249,238,0.97); border:3px solid #E8B04B; border-radius:22px; padding:12px 14px; box-shadow:0 18px 40px rgba(24,42,44,0.28);">
@@ -518,7 +570,10 @@ export function renderBuildModeUpgradeCard(opts: {
                   <span class="badge" style="background:#FFF8E3; color:#8a5209;">${nextSpec.visualBadgeAr}</span>
                 </div>
                 <div style="font-size:12px; font-weight:800; color:#1F4B4F;">
-                  📦 السعة: <b>${curSpec.slotCapacity}</b> ⬅ <b style="color:#1d7a4a;">${nextSpec.slotCapacity} قطعة لكل خانة</b>
+                  🧩 خانات المنتجات: <b>${curSpec.slotCount} أصناف</b> ⬅ <b style="color:#1d7a4a;">${nextSpec.slotCount} أصناف</b>
+                </div>
+                <div style="font-size:11.5px; font-weight:900; color:#C4623F;">
+                  +${addedSlots} خانات جديدة لمنتجات مختلفة!
                 </div>
                 ${
                   nextSpec.starBonusPct > 0
@@ -546,7 +601,7 @@ export function renderBuildModeUpgradeCard(opts: {
               </button>
             `
             : `<div style="background:linear-gradient(135deg,#FFF4D6,#E8F7F2); border:2px solid #E8B04B; border-radius:14px; padding:9px 11px; font-size:12px; font-weight:900; color:#1F4B4F; text-align:center;">
-                 🏆 وصلت لأعلى مستوى تطوير (المستوى 3 — ${curSpec?.slotCapacity ?? 40} قطعة/خانة)!
+                 🏆 وصلت لأعلى مستوى تطوير (المستوى 3 — ${getFurnitureTierSlotCount(f.kind, 3)} أصناف مختلفة)!
                </div>`
       }
 
@@ -576,7 +631,7 @@ export function renderInlineShelfUpgradeBanner(opts: {
   if (!nextSpec) {
     return `
       <div style="display:flex; align-items:center; justify-content:space-between; background:#FFF6DB; border:2px solid #E8B04B; border-radius:12px; padding:6px 10px; margin-bottom:8px; font-size:11.5px; font-weight:900; color:#6d4707;">
-        <span>👑 ${curSpec.titleAr} (أعلى مستوى · ${curSpec.slotCapacity} قطعة/خانة)</span>
+        <span>👑 ${curSpec.titleAr} (أعلى مستوى · ${curSpec.slotCount} أصناف مختلفة)</span>
         <span class="badge" style="background:#E8B04B; color:#2b1c04;">Lv.3 MAX</span>
       </div>
     `;
@@ -584,11 +639,13 @@ export function renderInlineShelfUpgradeBanner(opts: {
   const canAfford = opts.cash >= nextSpec.upgradeCost;
   const levelMet = opts.shopLevel >= nextSpec.requiredShopLevel;
   const canUpgrade = canAfford && levelMet;
+  const addedSlots = Math.max(0, nextSpec.slotCount - curSpec.slotCount);
   return `
     <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; background:#FFF8E8; border:2px solid #E8B04B; border-radius:12px; padding:6px 10px; margin-bottom:8px;">
       <div style="font-size:11.5px; font-weight:800; color:#1F4B4F;">
         <b>${curSpec.shortLabelAr}</b> ⬅ <b style="color:#C4623F;">المستوى ${nextSpec.tier}</b>
-        · السعة: <b>${curSpec.slotCapacity} ⬅ ${nextSpec.slotCapacity}</b>
+        · خانات المنتجات: <b>${curSpec.slotCount} أصناف ⬅ ${nextSpec.slotCount} أصناف</b>
+        · <span style="color:#1d7a4a;">+${addedSlots} خانات جديدة!</span>
         · <span style="color:#8a5209;">يتطلب Lv.${nextSpec.requiredShopLevel}</span>
       </div>
       <button type="button" data-upgrade-furniture="${f.id}" class="clay-btn ${canUpgrade ? "btn-mustard" : "btn-ghost"}" style="padding:4px 12px; font-size:11.5px;" ${canUpgrade ? "" : "disabled"}>

@@ -251,7 +251,10 @@ export const MARKET_PRODUCTS: MarketProductDef[] = [
   extra("labnita_tub", "لبنة لبنيتا", "🥣", "fridge", "dairy", 320, 10, 40, "#68a346"),
   extra("dina_farms_milk", "لبن مزارع دينا طازج", "🥛", "fridge", "dairy", 450, 10, 54, "#5bb0de"),
   // Coffee & Pantry (10)
-  extra("abu_auf_coffee", "بن أبو عوف محوج", "☕", "shelf", "pantry", 550, 10, 68, "#8c572b"),
+  extra("abu_auf_coffee", "بن أبو عوف محوج", "☕", "shelf", "pantry", 220, 10, 40, "#1F4B4F"),
+  extra("nescafe_classic", "نسكافيه كلاسيك برطمان", "☕", "shelf", "pantry", 350, 10, 62, "#8f241e"),
+  extra("nescafe_3in1", "نسكافيه 3 في 1 علبة", "☕", "shelf", "pantry", 240, 12, 35, "#d6312a"),
+  extra("takeaway_cup", "كوب قهوة جاهز تيك أواي", "🥤", "shelf", "pantry", 144, 12, 25, "#1F4B4F"),
   extra("al_ameed_coffee", "بن العميد وسط", "☕", "shelf", "pantry", 600, 10, 75, "#236b48"),
   extra("nescafe_jar", "برطمان نسكافيه كلاسيك", "☕", "shelf", "pantry", 720, 8, 110, "#bd352c"),
   extra("ahmad_tea", "شاي أحمد إنجليزي", "🫖", "shelf", "pantry", 460, 10, 55, "#20593f"),
@@ -267,6 +270,74 @@ export const MARKET_PRODUCTS: MarketProductDef[] = [
   extra("clorox_colors", "كلوركس ألوان", "🧴", "shelf", "cleaning", 300, 12, 32, "#e87ea6"),
   extra("dettol_liquid", "مطهر ديتول 500مل", "🩺", "shelf", "cleaning", 480, 12, 50, "#995c26"),
   extra("fairy_dish", "سائل أطباق فيري ليمون", "🍋", "shelf", "cleaning", 320, 12, 34, "#67bd45"),
+  // High-Margin Specialty Perishables & Ice Cream (3)
+  extra("croissant_fresh", "كرواسون زبدة طازج", "🥐", "shelf", "essentials", 144, 12, 24, "#e8b04b"),
+  extra("espresso_cup", "إسبريسو وكابتشينو طازج", "☕", "shelf", "essentials", 180, 12, 30, "#7b4b2a"),
+  extra("ice_cream_cup", "آيس كريم جيلاتو فانيليا", "🍨", "fridge", "essentials", 168, 12, 28, "#f07a5b"),
+  // Egyptian Ice Cream Line (4)
+  extra("kimo_kono", "كيمو كونو فانيليا وشوكولاتة", "🍦", "fridge", "drinks", 120, 12, 18, "#1e4b8f"),
+  extra("mega_icecream", "ميجا آيس كريم شوكولاتة", "🍫", "fridge", "drinks", 216, 12, 32, "#6e3e24"),
+  extra("dolphin_mango", "دولفين استيك مانجو", "🥭", "fridge", "drinks", 84, 12, 12, "#f2a322"),
+  extra("nestle_family_tub", "علبة آيس كريم عائلي نستله", "🍨", "fridge", "dairy", 360, 8, 75, "#d83b3e"),
+  // Egyptian Bakery Line (4)
+  extra("baladi_bread", "عيش بلدي طازج (ربطة)", "🫓", "shelf", "essentials", 96, 12, 15, "#d8aa72"),
+  extra("fino_bread", "عيش فينو طازج (كيس)", "🥖", "shelf", "essentials", 120, 12, 18, "#e6b462"),
+  extra("molto_croissant", "مولتو شوكولاتة", "🥐", "shelf", "snacks", 72, 12, 11, "#f2c230"),
+  extra("richbake_sesame", "سميط وبقسماط ريتش بيك", "🥨", "shelf", "essentials", 180, 12, 28, "#c78542"),
+  // Licensed Core & Produce Shortcuts
+  extra("rani_juice", "عصير راني حبيبات", "🍊", "fridge", "drinks", 160, 16, 16, "#f08e2d"),
+  extra("chipsy_bag", "كيس شيبسي", "🥔", "shelf", "snacks", 80, 16, 9, "#e63e32"),
+  extra("windows_snacks", "ويندوز مقرمشات", "🍿", "shelf", "snacks", 64, 16, 7, "#3a89c9"),
+  extra("cadbury_chocolate", "شوكولاتة كادبوري", "🍫", "shelf", "snacks", 144, 12, 20, "#5b3286"),
+  extra("biskrem_biscuit", "بسكويت بسكريم", "🍪", "shelf", "snacks", 72, 12, 10, "#874896"),
+  {
+    id: "apple_fresh",
+    labelAr: "تفاح طازج (كيلو)",
+    emoji: "🍎",
+    category: "produce",
+    department: "essentials",
+    wholesaleCost: 15,
+    wholesaleBoxCost: 150,
+    recommendedPrice: 28,
+    boxCapacity: 10,
+    colorHex: "#d92f34",
+  },
+  {
+    id: "banana_fresh",
+    labelAr: "موز طازج (كيلو)",
+    emoji: "🍌",
+    category: "produce",
+    department: "essentials",
+    wholesaleCost: 12,
+    wholesaleBoxCost: 120,
+    recommendedPrice: 22,
+    boxCapacity: 10,
+    colorHex: "#f2cc3d",
+  },
+  {
+    id: "orange_fresh",
+    labelAr: "برتقال طازج (كيلو)",
+    emoji: "🍊",
+    category: "produce",
+    department: "essentials",
+    wholesaleCost: 8,
+    wholesaleBoxCost: 96,
+    recommendedPrice: 15,
+    boxCapacity: 12,
+    colorHex: "#f28c28",
+  },
+  {
+    id: "tomato_fresh",
+    labelAr: "طماطم طازجة (كيلو)",
+    emoji: "🍅",
+    category: "produce",
+    department: "essentials",
+    wholesaleCost: 7,
+    wholesaleBoxCost: 84,
+    recommendedPrice: 14,
+    boxCapacity: 12,
+    colorHex: "#e53b2c",
+  },
 ];
 
 export const MARKET_PRODUCT_MAP: Record<string, MarketProductDef> = Object.fromEntries(
@@ -280,7 +351,8 @@ export interface FurnitureCatalogItem {
     | "anti_theft_gates"
     | "ac_unit"
     | "ai_cashier"
-    | "warehouse_porter";
+    | "warehouse_porter"
+    | "store_cleaner";
   titleAr: string;
   emoji: string;
   cost: number;
@@ -288,6 +360,7 @@ export interface FurnitureCatalogItem {
   slotCapacity: number;
   requiredLevel?: number;
   catalogGroup?: "furniture" | "utility" | "specialty";
+  deprecatedHidden?: boolean;
 }
 
 export const SHOP_FURNITURE_CATALOG: FurnitureCatalogItem[] = [
@@ -311,12 +384,13 @@ export const SHOP_FURNITURE_CATALOG: FurnitureCatalogItem[] = [
   },
   {
     id: "stand_produce",
-    titleAr: "ستاند خضار وفواكه",
+    titleAr: "ستاند الخضار والفاكهة بالميزان",
     emoji: "🥬",
-    cost: 500,
-    descAr: "لعرض الطماطم والخضار والفواكه.",
+    cost: 550,
+    descAr: "لعرض التفاح والموز والبرتقال والطماطم الطازجة بميزان رقمي.",
     slotCapacity: 12,
-    catalogGroup: "furniture",
+    requiredLevel: 2,
+    catalogGroup: "specialty",
   },
   {
     id: "counter_coral",
@@ -382,6 +456,15 @@ export const SHOP_FURNITURE_CATALOG: FurnitureCatalogItem[] = [
     catalogGroup: "utility",
   },
   {
+    id: "store_cleaner",
+    titleAr: "عامل نظافة المحل",
+    emoji: "🧹",
+    cost: 480,
+    descAr: "ينظف بقع الأرضية تلقائياً ويحافظ على تقييم 5 نجوم (أجر يومي 150ج).",
+    slotCapacity: 0,
+    catalogGroup: "utility",
+  },
+  {
     id: "dept_produce_scale",
     titleAr: "قسم الفاكهة والميزان",
     emoji: "⚖️",
@@ -390,6 +473,7 @@ export const SHOP_FURNITURE_CATALOG: FurnitureCatalogItem[] = [
     slotCapacity: 12,
     requiredLevel: 2,
     catalogGroup: "specialty",
+    deprecatedHidden: true,
   },
   {
     id: "dept_bakery_oven",
@@ -400,15 +484,16 @@ export const SHOP_FURNITURE_CATALOG: FurnitureCatalogItem[] = [
     slotCapacity: 12,
     requiredLevel: 3,
     catalogGroup: "specialty",
+    deprecatedHidden: true,
   },
   {
     id: "dept_deli_cheese",
-    titleAr: "ركن الأجبان والزيتون (ديلي)",
+    titleAr: "تلاجة الجبن والديلي",
     emoji: "🧀",
-    cost: 1650,
-    descAr: "ثلاجة عرض فاخرة بأرباح عالية للجبن واللانشون والزيتون.",
+    cost: 1200,
+    descAr: "تلاجة عرض زجاجية مخصصة للجبن واللانشون والزيتون واللبنة.",
     slotCapacity: 12,
-    requiredLevel: 4,
+    requiredLevel: 3,
     catalogGroup: "specialty",
   },
   {
@@ -419,6 +504,37 @@ export const SHOP_FURNITURE_CATALOG: FurnitureCatalogItem[] = [
     descAr: "ركن مشروبات عند الخروج يزود دخل إضافي مع كل زبون!",
     slotCapacity: 12,
     requiredLevel: 5,
+    catalogGroup: "specialty",
+    deprecatedHidden: true,
+  },
+  {
+    id: "ice_cream_freezer",
+    titleAr: "ثلاجة الآيس كريم (فريزر عرض)",
+    emoji: "🍨",
+    cost: 950,
+    descAr: "بوفيه آيس كريم بربح مضاعف (+تقييم المحل ويجذب الزبائن عند الكاشير!).",
+    slotCapacity: 12,
+    requiredLevel: 2,
+    catalogGroup: "specialty",
+  },
+  {
+    id: "bakery_rack",
+    titleAr: "رف المخبوزات والعيش",
+    emoji: "🥐",
+    cost: 700,
+    descAr: "رف خشبي بزجاج حماية لعرض العيش البلدي والفينو والمولتو وريتش بيك.",
+    slotCapacity: 12,
+    requiredLevel: 2,
+    catalogGroup: "specialty",
+  },
+  {
+    id: "coffee_station",
+    titleAr: "ركن القهوة والمشروبات",
+    emoji: "☕",
+    cost: 1100,
+    descAr: "ركن إسبريسو وقهوة تيك أواي لبيع بن أبو عوف ونسكافيه وكوب القهوة.",
+    slotCapacity: 12,
+    requiredLevel: 3,
     catalogGroup: "specialty",
   },
 ];
@@ -458,9 +574,9 @@ export function createStarterFurniture(): PlacedFurnitureRecord[] {
       gx: 6,
       gz: 5,
       rot: 0,
-      productA: "bread",
+      productA: "chipsy_bag",
       countA: 8,
-      productB: "chips",
+      productB: "windows_snacks",
       countB: 8,
     },
     {
@@ -469,9 +585,9 @@ export function createStarterFurniture(): PlacedFurnitureRecord[] {
       gx: 6,
       gz: 3,
       rot: 0,
-      productA: "coffee",
+      productA: "cadbury_chocolate",
       countA: 6,
-      productB: "snacks",
+      productB: "biskrem_biscuit",
       countB: 8,
     },
     {
@@ -480,21 +596,10 @@ export function createStarterFurniture(): PlacedFurnitureRecord[] {
       gx: 8,
       gz: 3,
       rot: 3,
-      productA: "milk",
+      productA: "pepsi_can",
       countA: 8,
-      productB: "soda",
+      productB: "dina_farms_milk",
       countB: 8,
-    },
-    {
-      id: "furn_produce_1",
-      kind: "stand_produce",
-      gx: 3,
-      gz: 1,
-      rot: 0,
-      productA: "tomato",
-      countA: 6,
-      productB: "fruits",
-      countB: 6,
     },
   ];
 }
@@ -583,6 +688,9 @@ export const FURNITURE_PHYSICAL_DIMS: Record<FurnitureKind, { w: number; d: numb
   dept_bakery_oven: { w: 2.15, d: 1.22, h: 2.15 },
   dept_deli_cheese: { w: 2.25, d: 1.32, h: 1.32 },
   dept_coffee_slushie: { w: 2.05, d: 1.12, h: 1.52 },
+  ice_cream_freezer: { w: 1.75, d: 0.96, h: 1.18 },
+  bakery_rack: { w: 1.95, d: 1.05, h: 1.85 },
+  coffee_station: { w: 1.98, d: 1.08, h: 1.88 },
 };
 
 export function getShopExclusionZonesForGrid(gridSize: number): Array<{

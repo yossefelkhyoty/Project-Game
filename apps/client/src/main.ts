@@ -1,4 +1,5 @@
 import "./styles/theme.css";
+import "./styles/MobileLayout.css";
 import type {
   CityStoreLeaderboardEntry,
   CityStoreSummary,
@@ -14,6 +15,7 @@ import type {
   PlacedDecorRecord,
   PlacedFurnitureRecord,
   PlotSnapshot,
+  ProductMarketInsight,
   RoleId,
   ShelfSlotRecord,
   ShiftSummary,
@@ -28,11 +30,15 @@ import type {
   SidewalkBoxView,
 } from "./ui/MarketModals";
 import { HudLayer } from "./ui/HudLayer";
+import { initMobileRotateOverlay, toggleAppFullscreen } from "./ui/HUDLayout";
 import { bindMultiplayerNotifications } from "./ui/MultiplayerNotifications";
 import { createTouchControls, type TouchControls } from "./engine/input/TouchControls";
 import { isMobileDevice } from "./engine/config";
 import { net, type GroupInfo } from "./net";
 import { sfx } from "./audio/sfx";
+import { audioManager } from "./audio/AudioManager";
+import { StateSyncBinder } from "./sync/StateSync";
+import { NetworkPingMonitor } from "./ui/NetworkHUD";
 
 interface SavedSession {
   joined: boolean;
@@ -70,10 +76,13 @@ const container = document.getElementById("game-container")!;
 let ui: GameUiController;
 let touch: TouchControls | null = null;
 let shopPollTimer: number | undefined;
+let stateSyncBinder: StateSyncBinder | null = null;
+const pingMonitor = new NetworkPingMonitor();
 let cachedPlots: Record<string, PlotSnapshot> = {};
 
 const hud = new HudLayer();
 hud.setVisible(false);
+initMobileRotateOverlay();
 
 const world = new World3D(container, {
   onHud(state) {
@@ -106,13 +115,23 @@ const world = new World3D(container, {
     saveSession({ mode: "street" });
     setTimeout(() => extractStreetState(), 180);
   },
-  onMoveSync(gridX, gridY, worldX, worldZ) {
+  onMoveSync(gridX, gridY, worldX, worldZ, yaw) {
     if (world.mode === "shop") {
-      net.shopRoom?.send("move", { x: worldX ?? 0, z: worldZ ?? -7.2, inStreet: false });
+      net.shopRoom?.send("move", { x: worldX ?? 0, z: worldZ ?? -7.2, yaw, inStreet: false });
     } else {
       net.sendMove(gridX, gridY);
-      net.shopRoom?.send("move", { x: worldX ?? 0, z: worldZ ?? 0, inStreet: true });
+      net.shopRoom?.send("move", { x: worldX ?? 0, z: worldZ ?? 0, yaw, inStreet: true });
     }
+  },
+  onToggleBoombox() {
+    if (world.isVisitorMode) {
+      ui.showToast("👀 وضع الزيارة — للمشاهدة فقط!", "info");
+      return;
+    }
+    net.shopRoom?.send("toggle_boombox");
+  },
+  onSendEmote(emoteId) {
+    net.shopRoom?.send("player_emote", { emoteId });
   },
   onServeOrder(orderId, itemId) {
     net.shopRoom?.send("serve_order", { orderId, itemId });
@@ -154,8 +173,12 @@ const world = new World3D(container, {
       ui.showToast("👀 وضع الزيارة — للمشاهدة فقط!", "info");
       return;
     }
+    if (!world.holdingBox) {
+      ui.showToast("📦 احمل كرتونة فاضية أو غير مرغوبة أولاً لرميها في الصندوق!", "info");
+      return;
+    }
     world.animateDumpster();
-    net.shopRoom?.send("dispose_empty_box", { method: "dumpster" });
+    net.shopRoom?.send("throw_box", { method: "dumpster" });
   },
   onToggleHandTrolley() {
     if (world.isVisitorMode) {
@@ -282,6 +305,7 @@ function extractShopState() {
   const selfPlayerSchema = rootState.players?.get?.(room.sessionId) as Record<string, unknown> | undefined;
   const myStoreId = String(selfPlayerSchema?.storeId || rootState.primaryStoreId || "store_lot_A");
   const viewingStoreId = String(selfPlayerSchema?.viewingStoreId || myStoreId);
+  stateSyncBinder?.refreshBindings(myStoreId, viewingStoreId);
   const s = (
     rootState.stores?.get?.(viewingStoreId) ||
     rootState.stores?.get?.(myStoreId) ||
@@ -328,7 +352,13 @@ function extractShopState() {
   }
   hud.setCityStores(cityStores, myStoreId, String(s.shopName || "سوبر ماركت"));
   world.syncCityStores(cityStores, myStoreId, viewingStoreId);
-  ui.updateCityCompetitionState({ leaderboard, myStoreId, viewingStoreId });
+  world.syncTrafficLightPhase(String(rootState.trafficLightPhase || "ew_green"));
+  ui.updateCityCompetitionState({
+    leaderboard,
+    myStoreId,
+    viewingStoreId,
+    cityRoomKey: String(rootState.cityRoomKey || ""),
+  });
 
   const orders: CustomerOrder[] = [];
   (s.orders as { forEach?: (cb: (v: Record<string, unknown>) => void) => void } | undefined)?.forEach?.((o) => {
@@ -385,8 +415,16 @@ function extractShopState() {
       emoji: String(d.emoji),
       units: Number(d.units),
       secondsLeft: Number(d.secondsLeft),
+      totalSeconds: Number(d.totalSeconds || 12),
     });
   });
+  if (viewingStoreId === myStoreId) {
+    hud.setDeliveries(deliveries);
+    if (deliveries.some((d) => d.secondsLeft <= 5 && d.secondsLeft > 0)) {
+      const myLotId = String(s.lotId || "lot_A") as SupermarketLotId;
+      world.dispatchDeliveryVan(myLotId, deliveries.length);
+    }
+  }
 
   const sidewalkBoxes: SidewalkBoxView[] = [];
   (s.sidewalkBoxes as { forEach?: (cb: (v: Record<string, unknown>) => void) => void } | undefined)?.forEach?.((b) => {
@@ -481,9 +519,11 @@ function extractShopState() {
 
   const shopPlayers: Array<{
     sessionId: string;
+    userId: string;
     name: string;
     x: number;
     y: number;
+    yaw?: number;
     holdingBox: boolean;
     selectedSkin: string;
   }> = [];
@@ -493,9 +533,11 @@ function extractShopState() {
     if (Boolean(pl.inStreet) || pViewStore !== viewingStoreId) return;
     shopPlayers.push({
       sessionId: sid,
+      userId: String(pl.userId || ""),
       name: String(pl.name || "شريك"),
       x: Number(pl.x || 0),
       y: Number(pl.z || -7.2),
+      yaw: Number(pl.yaw || 0),
       holdingBox: Boolean(heldMap?.get?.(sid)),
       selectedSkin: String(pl.selectedSkin || pl.role || "manager"),
     });
@@ -523,15 +565,19 @@ function extractShopState() {
     priceMultiplier: s.priceMultiplier,
     cameraInstalled: s.cameraInstalled,
     shopOpen: s.shopOpen,
+    isClosing: Boolean(s.isClosing),
+    boomboxTrack: Number(s.boomboxTrack ?? 0),
     gridTier: s.gridTier,
     gridSize: s.gridSize,
     dayClockMinutes: s.dayClockMinutes,
     emptyBoxesOnFloor: m.emptyBoxesOnFloor,
     aiCashierHired: m.aiCashierHired,
     warehousePorterHired: Boolean(m.warehousePorterHired),
+    storeCleanerHired: Boolean(m.storeCleanerHired),
     antiTheftGatesInstalled: Boolean(m.antiTheftGatesInstalled),
     acUnitInstalled: Boolean(m.acUnitInstalled),
     porterStatus: String(m.porterStatus || "idle"),
+    cleanerStatus: String(m.cleanerStatus || "idle"),
     liveTasks: (() => {
       try {
         return JSON.parse(String(m.liveTasksJson || "[]")) as LiveTaskRecord[];
@@ -544,6 +590,21 @@ function extractShopState() {
         return JSON.parse(String(m.departmentsJson || '{"essentials":1}')) as Record<string, number>;
       } catch {
         return { essentials: 1 };
+      }
+    })(),
+    unlockedCategories: (() => {
+      try {
+        return JSON.parse(String(m.unlockedCategoriesJson || '["dairy_drinks","snacks_grocery"]')) as string[];
+      } catch {
+        return ["dairy_drinks", "snacks_grocery"];
+      }
+    })(),
+    currentDay: Number(m.currentDay || 1),
+    claimedQuestIds: (() => {
+      try {
+        return JSON.parse(String(m.claimedQuestIdsJson || "[]")) as string[];
+      } catch {
+        return [];
       }
     })(),
     trendingProductId: m.trendingProductId,
@@ -605,6 +666,13 @@ function extractShopState() {
         return [];
       }
     })(),
+    marketInsights: (() => {
+      try {
+        return JSON.parse(String(m.marketInsightsJson || "{}")) as Record<string, ProductMarketInsight>;
+      } catch {
+        return {};
+      }
+    })(),
     shiftNumber: s.shiftNumber,
     shiftActive: s.shiftActive,
     shiftTimeLeft: s.shiftTimeLeft,
@@ -621,7 +689,8 @@ function extractShopState() {
   };
 
   const myStore = (rootState.stores?.get?.(myStoreId) || s) as Record<string, unknown>;
-  if (net.group && net.group.id === myStore.groupId) {
+  if (net.group && myStore) {
+    net.group.id = String(myStore.groupId || net.group.id);
     net.group.cash = Number(myStore.cash);
     net.group.debt = Number(myStore.debt);
     net.group.reputation = Number(myStore.reputation);
@@ -640,6 +709,7 @@ function extractShopState() {
     furniture,
     simCustomers,
   });
+  pingMonitor.render();
   const prices: Record<string, number> = {};
   for (const prod of products) prices[prod.id] = prod.retailPrice;
   world.syncMarketState({
@@ -653,6 +723,8 @@ function extractShopState() {
     nonEssentialPowerOn: m.nonEssentialPowerOn !== false,
     orders,
     shopOpen: Boolean(s.shopOpen),
+    isClosing: Boolean(s.isClosing),
+    boomboxTrack: Number(s.boomboxTrack ?? 0),
     emptyBoxesOnFloor: Number(m.emptyBoxesOnFloor || 0),
     furniture,
     gridSize: Number(s.gridSize || 10),
@@ -674,6 +746,8 @@ function extractShopState() {
     storageBoxesByProduct: products.map((p) => ({ id: p.id, count: p.storageBoxes })),
     warehousePorterHired: Boolean(m.warehousePorterHired),
     porterStatus: (String(m.porterStatus || "idle") as "idle" | "carrying" | "returning"),
+    storeCleanerHired: Boolean(m.storeCleanerHired),
+    cleanerStatus: (String(m.cleanerStatus || "idle") as "idle" | "cleaning" | "returning"),
   });
 }
 
@@ -681,11 +755,13 @@ async function ensureShopRoomConnected(
   plotId?: string,
   projectId?: string,
   cityOpts?: {
+    roomId?: string;
     cityRoomKey?: string;
     joinMode?: "coop" | "competitive";
     lotId?: SupermarketLotId;
     targetStoreId?: string;
     shopName?: string;
+    requireExisting?: boolean;
   },
 ) {
   if (!net.group && !projectId) return null;
@@ -736,6 +812,44 @@ async function ensureShopRoomConnected(
   shopRoom.onMessage("furniture_upgraded", (msg: { x?: number; z?: number; tier?: number }) => {
     world.triggerFurnitureUpgradeEffect(Number(msg.x || 0), Number(msg.z || -10), Number(msg.tier || 2));
   });
+  shopRoom.onMessage("delivery_arrived", (msg: { lotId?: SupermarketLotId; boxCount?: number }) => {
+    world.dispatchDeliveryVan(msg.lotId || "lot_A", Number(msg.boxCount || 1));
+  });
+  shopRoom.onMessage(
+    "player_emote",
+    (msg: { sessionId: string; emoteId: string; x?: number; z?: number }) => {
+      world.showPlayerEmote(
+        msg.sessionId,
+        msg.emoteId,
+        msg.sessionId === shopRoom.sessionId,
+        msg.x,
+        msg.z,
+      );
+    },
+  );
+  shopRoom.onMessage("boombox_changed", (msg: { track?: number; labelAr?: string; byName?: string }) => {
+    audioManager.setBoomboxTrack(Number(msg.track ?? 0));
+    ui.showToast(`📻 ${msg.byName || "شريك"}: ${msg.labelAr || "تبديل الموسيقى"}`, "info");
+  });
+  shopRoom.onMessage("shop_cleaned", () => {
+    world.triggerSpillMopEffect();
+  });
+  shopRoom.onMessage(
+    "vip_checkout",
+    (msg: { customerName?: string; totalEarned?: number }) => {
+      world.triggerVipCashBurst();
+      ui.showToast(
+        `👑 زبون VIP (${msg.customerName || "VIP"}) دفع ×2: +${msg.totalEarned || 0} ج.م!`,
+        "success",
+      );
+    },
+  );
+  shopRoom.onMessage("shift_closing", (msg: { customersRemaining?: number }) => {
+    ui.showToast(
+      `⏰ انتهى وقت الشيفت! خلّص ${msg.customersRemaining || 1} زباين على الكاشير لإغلاق اليوم.`,
+      "info",
+    );
+  });
   shopRoom.onMessage(
     "lot_assigned",
     (msg: { storeId?: string; lotId?: SupermarketLotId; cityRoomKey?: string; joinMode?: "coop" | "competitive" }) => {
@@ -765,6 +879,15 @@ async function ensureShopRoomConnected(
       ui.showToast(`${res.winnerLabelAr} — ${details}`, "info");
     },
   );
+  stateSyncBinder?.dispose();
+  const initMyStoreId = String(
+    (shopRoom.state?.players?.get?.(shopRoom.sessionId) as Record<string, unknown> | undefined)?.storeId ||
+      shopRoom.state?.primaryStoreId ||
+      "store_lot_A",
+  );
+  stateSyncBinder = new StateSyncBinder(() => extractShopState());
+  stateSyncBinder.bindRoom(shopRoom, initMyStoreId, initMyStoreId);
+  pingMonitor.attach(shopRoom);
   shopRoom.onStateChange(() => {
     extractShopState();
   });
@@ -970,6 +1093,9 @@ ui = new GameUiController({
       window.clearInterval(shopPollTimer);
       shopPollTimer = undefined;
     }
+    stateSyncBinder?.dispose();
+    stateSyncBinder = null;
+    pingMonitor.detach();
     clearSession();
     try {
       await net.leaveAllRooms();
@@ -1008,6 +1134,10 @@ ui = new GameUiController({
     world.setPlayerSkin(skin);
   },
 
+  onLocateGridTarget(gx, gz) {
+    return world.getGridDirectionArrow(gx, gz);
+  },
+
   onSkipCinematic() {
     world.skipGrandOpening();
     ui.setCinematicActive(false);
@@ -1029,6 +1159,7 @@ ui = new GameUiController({
 
   async onLaunchCityJoin(req) {
     await launchCityFlow({
+      roomId: req.roomId,
       cityRoomKey: req.cityRoomKey,
       joinMode: req.joinMode,
       role: req.role,
@@ -1036,6 +1167,7 @@ ui = new GameUiController({
       lotId: req.lotId,
       project: req.project,
       isNewProject: req.isNewProject,
+      requireExisting: true,
     });
   },
 
@@ -1045,6 +1177,7 @@ ui = new GameUiController({
 });
 
 async function launchCityFlow(opts: {
+  roomId?: string;
   cityRoomKey: string;
   joinMode: "coop" | "competitive";
   role: RoleId;
@@ -1052,6 +1185,7 @@ async function launchCityFlow(opts: {
   lotId?: SupermarketLotId;
   project: NonNullable<typeof net.activeProject>;
   isNewProject: boolean;
+  requireExisting?: boolean;
 }) {
   try {
     const { project, isNewProject } = opts;
@@ -1073,11 +1207,13 @@ async function launchCityFlow(opts: {
     await net.leaveShop();
     ui.resetOnboardingLocal();
     await ensureShopRoomConnected(undefined, project.id, {
+      roomId: opts.roomId,
       cityRoomKey: opts.cityRoomKey || project.inviteCode,
       joinMode: opts.joinMode,
       lotId: opts.lotId,
       targetStoreId: opts.targetStoreId,
       shopName: project.shopName,
+      requireExisting: opts.requireExisting,
     });
     void net.reportPresence({
       online: true,
@@ -1119,7 +1255,7 @@ async function launchCityFlow(opts: {
     }
   } catch (err) {
     console.error(err);
-    ui.showToast("تعذر فتح غرفة المشروع — تأكد من تشغيل السيرفر!", "error");
+    ui.showToast((err as Error)?.message || "تعذر فتح غرفة المشروع — تأكد من تشغيل السيرفر!", "error");
   }
 }
 
@@ -1138,13 +1274,16 @@ touch = createTouchControls({
   onToggleMap() {
     hud.toggleBigMap();
   },
+  onToggleFullscreen() {
+    void toggleAppFullscreen();
+  },
 });
 world.attachTouchInput(touch);
 // Phones/tablets start with the shop panel collapsed; the HUD eye button (👁)
 // expands it and the touch action buttons step aside while it is open.
 if (touch.enabled) ui.setPanelCollapsed(true);
 
-// Auto-restore Supabase Auth session on reload, or route ?join=INVITE_CODE!
+// Auto-restore Supabase Auth session on reload, or show Onboarding Gate!
 const urlSearch = new URLSearchParams(window.location.search);
 const urlInviteParam = (urlSearch.get("join") || urlSearch.get("code") || "").trim().toUpperCase();
 
@@ -1152,10 +1291,9 @@ void (async () => {
   const restoredAuth = await net.restoreAuthSession();
   if (restoredAuth) {
     world.setPlayerSkin(restoredAuth.profile.selectedSkin);
-    ui.refreshLobby();
   }
-  void ui.refreshMainMenuSocialData();
-  if (urlInviteParam) {
-    ui.openAuthOrHub(true, urlInviteParam);
+  ui.onSessionRestored(Boolean(restoredAuth));
+  if (!restoredAuth && urlInviteParam) {
+    ui.openAuthOrHub(false, urlInviteParam);
   }
 })();

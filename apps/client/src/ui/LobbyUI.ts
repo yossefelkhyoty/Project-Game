@@ -37,7 +37,7 @@ export function renderJoinModeSelectorModal(opts: LobbyModeSelectorOpts): string
   const hasFreeLots = opts.availableLots.some((id) => isRivalLotId(id)) || hasLockedLot;
 
   return `
-    <div class="hub-canvas" id="lobby-mode-modal" style="z-index: 95;">
+    <div class="hub-canvas" id="lobby-mode-modal" style="z-index: 10500;">
       <div class="hub-shell" style="max-width: 880px; border-color: #1F4B4F;">
         <div class="hub-header" style="background: linear-gradient(135deg, #1F4B4F, #2A6369); color: #FFF8EB;">
           <div>
@@ -46,6 +46,7 @@ export function renderJoinModeSelectorModal(opts: LobbyModeSelectorOpts): string
           </div>
           <button type="button" class="clay-btn btn-ghost" id="btn-mode-cancel" style="background:rgba(255,255,255,0.14); color:#FFF8EB; border-color:rgba(255,255,255,0.3); padding: 7px 14px;">رجوع ✕</button>
         </div>
+        <div class="clay-modal-scroll" style="display:flex; flex-direction:column; gap:12px;">
 
         ${
           opts.errorMsg
@@ -157,8 +158,9 @@ export function renderJoinModeSelectorModal(opts: LobbyModeSelectorOpts): string
             </div>
           </div>
         </div>
+        </div>
 
-        <div style="display:flex; justify-content:flex-end; gap:10px; align-items:center; border-top:2px solid rgba(31,75,79,0.1); padding-top:10px;">
+        <div class="clay-modal-footer" style="display:flex; justify-content:flex-end; gap:10px; align-items:center; border-top:2px solid rgba(31,75,79,0.1); padding-top:10px;">
           <button type="button" class="clay-btn btn-coral" id="btn-confirm-join-city" ${opts.loading ? "disabled" : ""} style="padding:10px 24px; font-size:14.5px;">
             ${opts.loading ? "جاري دخول المدينة..." : isCompetitive ? "🏆 افتح محلك المنافس الآن" : "🤝 انضم للفريق الآن"}
           </button>

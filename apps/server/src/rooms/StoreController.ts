@@ -1,7 +1,9 @@
 import type { Client } from "colyseus";
 import {
+  CATEGORY_REQUIREMENTS,
   CHAOS_EVENTS,
   DECOR_PROPS_CATALOG,
+  DEFAULT_UNLOCKED_CATEGORIES,
   FLOOR_THEMES,
   HAND_TROLLEY_CAPACITY,
   MANAGER_DISPUTES,
@@ -25,19 +27,29 @@ import {
   calcReputationDelta,
   calcSafePurchaseCost,
   calcShiftElectricityRates,
+  calcSpecialtySectionsBoost,
   calcStarTrafficMultiplier,
   calcStoreStarRating,
   calcTraffic,
   calcWholesaleBoxCost,
+  checkProductOrderAccess,
+  checkProductRestockCompatibility,
   clamp,
   compactSingleFileQueue,
+  evaluatePerishableSpoilage,
   evaluatePriceSentiment,
+  evaluateShiftClosingTransition,
+  findCheckoutImpulseOffer,
   findGridPath,
   getChapterForXp,
   getCheckoutQueueAnchors,
+  makeQuestKey,
+  rotateDailyQuests,
+  MAX_UNITS_PER_FURNITURE_SLOT,
   getFurnitureFrontTile,
   getFurnitureInteractionAnchor,
   getFurnitureTierSlotCapacity,
+  getFurnitureTierSlotCount,
   getFurnitureTierSpec,
   getFurnitureWorldCenter,
   getGridSizeForTier,
@@ -50,12 +62,13 @@ import {
   normalizeFurnitureTier,
   normalizeRotationIndex,
   pickCashTendered,
-  pickNonRepetitiveTasks,
   snapShopWorldPosition,
+  syncAndPickSmartQuests,
   validateFurniturePlacement,
   worldToShopGrid,
   type CashierCheckoutPayload,
   type CityStoreSummary,
+  type StoreQuestContext,
   type SupermarketLotId,
 } from "@mashro3/shared";
 import type {
@@ -66,6 +79,7 @@ import type {
   LiveTaskRecord,
   PlacedDecorRecord,
   PlacedFurnitureRecord,
+  ProductMarketInsight,
   RoleId,
   ShelfSlotRecord,
   ShiftSummary,
@@ -135,10 +149,16 @@ export class StoreController {
   private shiftWholesaleSpent = 0;
   private shiftEventDelta = 0;
   private porterTimerMs = 0;
+  private cleanerTimerMs = 0;
   private deptLevels: Record<string, number> = { essentials: 1 };
+  private unlockedCategories: string[] = [...DEFAULT_UNLOCKED_CATEGORIES];
+  private currentDay = 1;
+  private claimedQuestIds: string[] = [];
+  private previousDayQuestIds: string[] = [];
   private liveTasks: LiveTaskRecord[] = [];
   private completedTaskIds: string[] = [];
   private placedDecor: PlacedDecorRecord[] = [];
+  private marketInsights: Record<string, ProductMarketInsight> = {};
   private autoSaveAccum = 0;
 
   constructor(state: StoreState, bridge: StoreRoomBridge) {
@@ -219,14 +239,28 @@ export class StoreController {
 
     switch (type) {
       case "toggle_open": {
-        if (!this.state.shopOpen) {
+        if (!this.state.shopOpen && !this.state.isClosing) {
           this.startShift(client);
         } else {
           this.state.shopOpen = false;
-          this.refreshStoreRatingAndPower();
-          this.pushLog("🔒 تم قلب اللوحة إلى (مغلق) — سيتم إنهاء اليوم بعد خروج الزبائن.");
-          if (this.state.customers.size === 0 && this.state.orders.size === 0) {
-            this.finishShift();
+          if (this.state.customers.size > 0) {
+            this.state.isClosing = true;
+            this.refreshStoreRatingAndPower();
+            this.bridge.broadcastToStore(this.state.storeId, "shift_closing", {
+              customersRemaining: this.state.customers.size,
+            });
+            this.pushLog("⏰ تم قلب اللوحة إلى (مغلق) — سيتم إنهاء اليوم بعد حساب الزبائن بالداخل.");
+            client.send("toast", {
+              type: "info",
+              text: `⏰ جاري إغلاق المحل — خلّص ${this.state.customers.size} زباين بالداخل لإغلاق اليوم.`,
+            });
+          } else {
+            this.state.isClosing = false;
+            this.refreshStoreRatingAndPower();
+            this.pushLog("🔒 تم إغلاق المحل.");
+            if (this.state.orders.size === 0 && this.state.shiftActive) {
+              this.finishShift();
+            }
           }
           this.bridge.onStoreMetricsUpdated();
         }
@@ -294,18 +328,20 @@ export class StoreController {
         if (items.length === 0) return true;
         let totalCost = 0;
         const validLines: Array<{ productId: string; boxes: number }> = [];
+        const furnitureList = this.exportFurnitureList();
         for (const line of items) {
           const prod = MARKET_PRODUCT_MAP[line.productId];
           const boxes = Math.round(clamp(Number(line.boxes) || 0, 0, 10));
           if (!prod || boxes <= 0) continue;
-          const dLvl = this.deptLevels[prod.department] || 0;
-          if (dLvl <= 0) {
+          const access = checkProductOrderAccess(prod.id, this.unlockedCategories, furnitureList);
+          if (!access.allowed) {
             client.send("toast", {
               type: "error",
-              text: `قسم "${PRODUCT_DEPARTMENT_MAP[prod.department]?.titleAr || prod.department}" مقفول! اشترِ الرخصة الأول.`,
+              text: access.messageAr || `🔒 المنتج "${prod.labelAr}" مقفول حالياً!`,
             });
             return true;
           }
+          const dLvl = Math.max(1, this.deptLevels[prod.department] || 1);
           totalCost += calcWholesaleBoxCost(prod.id, boxes, dLvl);
           validLines.push({ productId: prod.id, boxes });
         }
@@ -328,13 +364,21 @@ export class StoreController {
             d.labelAr = prod.labelAr;
             d.emoji = prod.emoji;
             d.units = prod.boxCapacity;
-            d.secondsLeft = 12 + b * 2;
+            const eta = 12 + b * 2;
+            d.secondsLeft = eta;
+            d.totalSeconds = eta;
             this.state.deliveries.set(d.id, d);
           }
         }
-        this.pushLog(`🖥️ طلبية جملة (${validLines.length} أصناف) بـ ${totalCost} ج.م — التوصيل خلال 12ث!`);
-        client.send("toast", { type: "success", text: "🚚 تم تأكيد الطلبية! عربية التوصيل في الطريق." });
         const orderedBoxesCount = validLines.reduce((s, l) => s + l.boxes, 0);
+        const maxEta = 12 + Math.max(0, orderedBoxesCount - 1) * 2;
+        this.pushLog(`🖥️ طلبية جملة (${validLines.length} أصناف) بـ ${totalCost} ج.م — التوصيل خلال ${maxEta}ث!`);
+        client.send("toast", { type: "success", text: "🚚 تم تأكيد الطلبية! عربية التوصيل في الطريق." });
+        this.bridge.broadcastToStore(this.state.storeId, "delivery_dispatched", {
+          lotId: this.state.lotId,
+          boxCount: orderedBoxesCount,
+          totalSeconds: maxEta,
+        });
         this.grantShopXp(5);
         this.markOnboardingStep("order");
         this.advanceLiveTasks("order_boxes", orderedBoxesCount);
@@ -448,26 +492,16 @@ export class StoreController {
           return true;
         }
 
-        if (furn.kind === "fridge_double" && prod.category !== "fridge") {
-          client.send("toast", { type: "error", text: "الثلاجة مخصصة للمشروبات والألبان فقط! 🥛🥫" });
-          return true;
-        }
-        if ((furn.kind === "stand_produce" || furn.kind === "dept_produce_scale") && prod.category !== "produce") {
-          client.send("toast", { type: "error", text: "القسم ده للخضار والفواكه الطازجة فقط! 🥬" });
-          return true;
-        }
-        if (furn.kind === "dept_deli_cheese" && prod.department !== "dairy" && prod.category !== "fridge") {
-          client.send("toast", { type: "error", text: "ركن الديلي للأجبان والألبان المبردة فقط! 🧀" });
-          return true;
-        }
-        if ((furn.kind === "shelf_mint" || furn.kind === "dept_bakery_oven") && prod.category !== "shelf") {
+        if (furn.kind === "counter_coral") return true;
+
+        const compat = checkProductRestockCompatibility(held.productId, furn.kind, prod.labelAr);
+        if (!compat.allowed) {
           client.send("toast", {
             type: "error",
-            text: prod.category === "fridge" ? "المنتج ده محتاج ثلاجة! 🧊" : "المنتج ده بيتحط على ستاند الخضار! 🥬",
+            text: compat.reasonAr || `❌ لا يمكن وضع ${prod.labelAr} هنا!`,
           });
           return true;
         }
-        if (furn.kind === "counter_coral") return true;
 
         const slots = this.getFurnitureSlots(furn);
         const slotIdx = clamp(Math.round(Number(msg.slotIndex) || 0), 0, slots.length - 1);
@@ -603,15 +637,39 @@ export class StoreController {
         return true;
       }
 
+      case "throw_box":
       case "dispose_empty_box": {
         const held = this.state.heldBoxes.get(client.sessionId);
-        if (!held) return true;
+        const boxId = String(msg.boxId || "");
+        const method = type === "throw_box" ? "dumpster" : String(msg.method || "dumpster");
+
+        if (!held) {
+          if (boxId && this.state.sidewalkBoxes.has(boxId)) {
+            this.state.sidewalkBoxes.delete(boxId);
+            this.recalculateTotalStock();
+            this.pushLog("🗑️ تم رمي الكرتونة في صندوق الزبالة");
+            client.send("toast", { type: "success", text: "🗑️ تم رمي الكرتونة في الصندوق!" });
+            this.persistGroup();
+          } else {
+            client.send("toast", { type: "info", text: "📦 احمل كرتونة فاضية أو غير مرغوبة أولاً لرميها!" });
+          }
+          return true;
+        }
+
+        const wasEmpty = held.units <= 0;
         this.advanceNextBoxOrClear(client.sessionId, held);
-        if (msg.method === "dumpster") {
-          this.state.cleanliness = clamp(this.state.cleanliness + 2, 0, 100);
-          this.grantShopXp(5);
-          this.advanceLiveTasks("trash_boxes", 1);
-          this.pushLog("🗑️ تم التخلص من الكرتونة الفاضية في الصندوق (+نظافة +5 XP)");
+        this.recalculateTotalStock();
+        if (method === "dumpster") {
+          if (wasEmpty) {
+            this.state.cleanliness = clamp(this.state.cleanliness + 2, 0, 100);
+            this.grantShopXp(5);
+            this.advanceLiveTasks("trash_boxes", 1);
+            this.pushLog("🗑️ تم التخلص من الكرتونة الفاضية في الصندوق (+نظافة +5 XP)");
+            client.send("toast", { type: "success", text: "🗑️ تم رمي الكرتونة (+2 نظافة • +5 XP)" });
+          } else {
+            this.pushLog("🗑️ تم التخلص من كرتونة غير مرغوبة في الصندوق");
+            client.send("toast", { type: "info", text: "🗑️ تم التخلص من الكرتونة في الصندوق!" });
+          }
         } else {
           this.state.meta.emptyBoxesOnFloor += 1;
           this.state.cleanliness = clamp(this.state.cleanliness - 5, 0, 100);
@@ -665,6 +723,44 @@ export class StoreController {
         this.pushLog(`🚨 بطل! مسكت الحرامي ${cust.nameAr} واسترديت البضاعة (+35 ج.م)`);
         client.send("toast", { type: "success", text: "🚨 تم القبض على السارق! (+2 سمعة)" });
         this.persistGroup();
+        return true;
+      }
+
+      case "unlock_category": {
+        const catId = String(msg.categoryId || "");
+        const req = CATEGORY_REQUIREMENTS[catId];
+        if (!req) return true;
+        if (this.unlockedCategories.includes(req.id)) {
+          client.send("toast", { type: "info", text: `رخصة ${req.nameAr} مفعّلة بالفعل ✅` });
+          return true;
+        }
+        if (this.state.level < req.minShopLevel) {
+          client.send("toast", {
+            type: "error",
+            text: `🔒 يتطلب مستوى محل ${req.minShopLevel} لترخيص ${req.nameAr}!`,
+          });
+          return true;
+        }
+        if (this.state.cash < req.unlockCost) {
+          client.send("toast", {
+            type: "error",
+            text: `💸 محتاج ${req.unlockCost} ج.م لشراء ترخيص ${req.nameAr}!`,
+          });
+          return true;
+        }
+        this.state.cash -= req.unlockCost;
+        this.unlockedCategories.push(req.id);
+        this.state.meta.unlockedCategoriesJson = JSON.stringify(this.unlockedCategories);
+        this.state.reputation = clamp(this.state.reputation + 2, 0, 100);
+        this.recordLedger("expense", "furniture", `ترخيص ${req.nameAr}`, req.unlockCost);
+        this.grantShopXp(20);
+        this.advanceLiveTasks("unlock_dept", 1);
+        this.pushLog(`🔓 تم فتح ترخيص ${req.nameAr} (-${req.unlockCost} ج.م)`);
+        client.send("toast", {
+          type: "success",
+          text: `🔓 تم فتح رخصة ${req.nameAr}! تأكد من تركيب ${req.furnitureNameAr} لبدء الطلب.`,
+        });
+        this.persistGroup(true);
         return true;
       }
 
@@ -728,16 +824,27 @@ export class StoreController {
         const idx = this.liveTasks.findIndex((t) => t.id === msg.taskId);
         if (idx < 0) return true;
         const task = this.liveTasks[idx];
+        const taskDay = task.dayNumber ?? this.currentDay;
+        const questKey = makeQuestKey(taskDay, task.milestoneId || task.id);
+        // Atomic Server-Authoritative Single-Claim Guard
+        if (task.claimed || this.claimedQuestIds.includes(questKey)) {
+          return true;
+        }
         if (!task.completed) {
           client.send("toast", { type: "info", text: `كمّل المهمة الأول (${task.progress}/${task.target})!` });
           return true;
         }
-        this.state.cash += task.rewardCash;
-        this.recordLedger("income", "sales", `مكافأة مهمة: ${task.titleAr}`, task.rewardCash);
-        this.grantShopXp(task.rewardXp);
+        task.claimed = true;
+        this.claimedQuestIds.push(questKey);
         if (task.milestoneId && !this.completedTaskIds.includes(task.milestoneId)) {
           this.completedTaskIds.push(task.milestoneId);
         }
+        this.state.meta.claimedQuestIdsJson = JSON.stringify(this.claimedQuestIds);
+        this.state.meta.liveTasksJson = JSON.stringify(this.liveTasks);
+
+        this.state.cash += task.rewardCash;
+        this.recordLedger("income", "sales", `مكافأة مهمة: ${task.titleAr}`, task.rewardCash);
+        this.grantShopXp(task.rewardXp);
         if (task.perkTextAr?.includes("سمعة")) {
           this.state.reputation = clamp(this.state.reputation + 2, 0, 100);
         } else if (task.perkTextAr?.includes("هايب")) {
@@ -750,11 +857,8 @@ export class StoreController {
           xp: task.rewardXp,
           titleAr: task.titleAr,
         });
-        const activeMids = this.liveTasks.map((t) => t.milestoneId || t.id);
-        const [replacement] = pickNonRepetitiveTasks(1, this.completedTaskIds, activeMids);
-        this.liveTasks[idx] = replacement;
-        this.state.meta.liveTasksJson = JSON.stringify(this.liveTasks);
-        this.persistGroup();
+        void databaseService.markQuestClaimed(this.state.projectId, task.id, taskDay);
+        this.persistGroup(true);
         return true;
       }
 
@@ -836,6 +940,23 @@ export class StoreController {
           this.persistGroup();
           return true;
         }
+        if (kind === "store_cleaner") {
+          if (this.state.meta.storeCleanerHired) return true;
+          if (this.state.cash < item.cost) {
+            client.send("toast", { type: "error", text: `محتاج ${item.cost} ج.م لتعيين عامل النظافة!` });
+            return true;
+          }
+          this.state.cash -= item.cost;
+          this.state.meta.storeCleanerHired = true;
+          this.state.meta.cleanerStatus = "idle";
+          this.grantShopXp(15);
+          this.advanceLiveTasks("hire_helper", 1);
+          this.recordLedger("expense", "wages", "تعيين عامل نظافة المحل", item.cost);
+          this.pushLog("🧹 تم تعيين عامل نظافة المحل! سينظف البقع أوتوماتيك للحفاظ على 5 نجوم (150 ج.م/يوم).");
+          client.send("toast", { type: "success", text: "🧹 تم تعيين عامل نظافة المحل!" });
+          this.persistGroup(true);
+          return true;
+        }
         if (kind === "security_camera") {
           if (this.state.cameraInstalled) return true;
           if (this.state.cash < item.cost) {
@@ -890,12 +1011,23 @@ export class StoreController {
         f.gz = gz;
         f.rot = rot;
         f.tier = 1;
-        f.maxPerSlot = getFurnitureTierSlotCapacity(kind, 1) || item.slotCapacity;
-        if (kind.startsWith("dept_")) {
-          const defSlots = this.initDefaultSlots("", 0, "", 0, item.slotCapacity || 12);
+        f.maxPerSlot = getFurnitureTierSlotCapacity(kind, 1) || MAX_UNITS_PER_FURNITURE_SLOT;
+        if (
+          kind === "shelf_mint" ||
+          kind === "fridge_double" ||
+          kind === "stand_produce" ||
+          kind === "ice_cream_freezer" ||
+          kind === "bakery_rack" ||
+          kind === "coffee_station" ||
+          kind.startsWith("dept_")
+        ) {
+          const initialSlots = getFurnitureTierSlotCount(kind, 1);
+          const defSlots = this.initDefaultSlots("", 0, "", 0, f.maxPerSlot, initialSlots);
           f.slotsJson = JSON.stringify(defSlots);
-          if (kind === "dept_bakery_oven") this.state.hype = clamp(this.state.hype + 15, 0, 200);
-          if (kind === "dept_deli_cheese" || kind === "dept_produce_scale") {
+        }
+        if (kind.startsWith("dept_") || kind === "ice_cream_freezer" || kind === "bakery_rack" || kind === "coffee_station") {
+          if (kind === "dept_bakery_oven" || kind === "bakery_rack") this.state.hype = clamp(this.state.hype + 15, 0, 200);
+          if (kind === "dept_deli_cheese" || kind === "dept_produce_scale" || kind === "ice_cream_freezer" || kind === "coffee_station") {
             this.state.reputation = clamp(this.state.reputation + 5, 0, 100);
           }
           this.grantShopXp(25);
@@ -1018,6 +1150,7 @@ export class StoreController {
           targetGz = nudged.gz;
         }
 
+        const prevSlotCount = getFurnitureTierSpec(f.kind, curTier)?.slotCount ?? this.getFurnitureSlots(f).length;
         this.state.cash -= nextSpec.upgradeCost;
         f.gx = targetGx;
         f.gz = targetGz;
@@ -1027,6 +1160,9 @@ export class StoreController {
           ...sl,
           maxCount: nextSpec.slotCapacity,
         }));
+        while (preservedSlots.length < nextSpec.slotCount) {
+          preservedSlots.push({ productId: "", count: 0, maxCount: nextSpec.slotCapacity });
+        }
         this.saveFurnitureSlots(f, preservedSlots);
 
         this.custMeta.forEach((meta) => {
@@ -1046,10 +1182,16 @@ export class StoreController {
           x: finalWorld.x,
           z: finalWorld.z,
         });
-        this.pushLog(`⬆️ تم ترقية ${nextSpec.titleAr} (السعة: ${nextSpec.slotCapacity}/خانة)!`);
+        const addedSlots = Math.max(0, nextSpec.slotCount - prevSlotCount);
+        this.pushLog(
+          `⬆️ تم ترقية ${nextSpec.titleAr} (خانات المنتجات: ${prevSlotCount} ⬅ ${nextSpec.slotCount} أصناف)!`,
+        );
         client.send("toast", {
           type: "success",
-          text: `✨ تمت الترقية إلى ${nextSpec.titleAr} (${nextSpec.slotCapacity} قطعة/خانة)!`,
+          text:
+            addedSlots > 0
+              ? `✨ تمت الترقية إلى ${nextSpec.titleAr}! +${addedSlots} خانات جديدة لمنتجات مختلفة (${nextSpec.slotCount} أصناف)`
+              : `✨ تمت الترقية إلى ${nextSpec.titleAr} (${nextSpec.slotCount} خانات أصناف)!`,
         });
         this.persistGroup(true);
         return true;
@@ -1344,10 +1486,33 @@ export class StoreController {
       }
 
       case "clean_shop": {
-        this.state.cleanliness = clamp(this.state.cleanliness + 25, 0, 100);
+        this.state.cleanliness = clamp(this.state.cleanliness + 22, 0, 100);
         this.state.meta.emptyBoxesOnFloor = 0;
-        this.pushLog("🧹 المحل اتنضف واتشالت الكراتين وبقى يلمع!");
+        this.grantShopXp(15);
+        this.refreshStoreRatingAndPower();
+        this.pushLog("🧹 المحل اتنضف وبقى يلمع! (+15 XP)");
+        client.send("toast", { type: "success", text: "🧹✨ الأرضية بتلمع! (+15 XP وزيادة التقييم)" });
+        this.bridge.broadcastToStore(this.state.storeId, "shop_cleaned", {
+          sessionId: client.sessionId,
+          cleanliness: this.state.cleanliness,
+          x: Number(msg.x) || 0,
+          z: Number(msg.z) || 0,
+        });
         this.persistGroup();
+        return true;
+      }
+
+      case "toggle_boombox": {
+        this.state.boomboxTrack = (Math.round(Number(this.state.boomboxTrack) || 0) + 1) % 4;
+        const trackLabels = ["🎵 لو-فاي كو-أوب", "🎶 إيقاع السوق الحماسي", "🌙 سهرة هادية", "🔇 صامت"];
+        const trackLabel = trackLabels[this.state.boomboxTrack] || trackLabels[0];
+        const byName = this.bridge.getPlayer(client.sessionId)?.name || "شريك";
+        this.pushLog(`📻 ${byName} بدّل موسيقى المحل إلى: ${trackLabel}`);
+        this.bridge.broadcastToStore(this.state.storeId, "boombox_changed", {
+          track: this.state.boomboxTrack,
+          labelAr: trackLabel,
+          byName,
+        });
         return true;
       }
 
@@ -1555,6 +1720,8 @@ export class StoreController {
           this.state.meta.electricityGraceWarning = false;
           this.state.meta.electricityCutOff = false;
           this.state.meta.nonEssentialPowerOn = true;
+          this.marketInsights = {};
+          this.state.meta.marketInsightsJson = "{}";
           this.syncFromGroupAndPlot(this.state, freshGroup, freshPlot);
           this.pushLog("🔄 تم بدء المشروع من جديد برأس مال 5,000 ج.م!");
           this.bridge.broadcastToStore(this.state.storeId, "project_reset");
@@ -1603,7 +1770,13 @@ export class StoreController {
         }
         this.state.deliveries.delete(id);
       }
-      if (arrived.length > 0) this.persistGroup();
+      if (arrived.length > 0) {
+        this.bridge.broadcastToStore(this.state.storeId, "delivery_arrived", {
+          lotId: this.state.lotId,
+          boxCount: arrived.length,
+        });
+        this.persistGroup();
+      }
     }
 
     if (this.state.meta.warehousePorterHired) {
@@ -1635,6 +1808,45 @@ export class StoreController {
       } else if (this.state.meta.porterStatus === "returning") {
         this.porterTimerMs -= dt;
         if (this.porterTimerMs <= 0) this.state.meta.porterStatus = "idle";
+      }
+    }
+
+    if (this.state.meta.storeCleanerHired) {
+      if (this.state.meta.cleanerStatus === "idle") {
+        const needsClean =
+          this.state.cleanliness < 78 ||
+          this.state.meta.emptyBoxesOnFloor > 0 ||
+          (this.state.activeEventId === "spill" && !this.state.eventResolved);
+        if (needsClean) {
+          this.state.meta.cleanerStatus = "cleaning";
+          this.cleanerTimerMs = 3600;
+          this.pushLog("🧹 عامل النظافة رايح يمسح الأرضية ويحافظ على النظافة!");
+        }
+      } else if (this.state.meta.cleanerStatus === "cleaning") {
+        this.cleanerTimerMs -= dt;
+        if (this.cleanerTimerMs <= 0) {
+          this.state.cleanliness = clamp(this.state.cleanliness + 26, 0, 100);
+          this.state.meta.emptyBoxesOnFloor = 0;
+          if (this.state.activeEventId === "spill" && !this.state.eventResolved) {
+            this.state.eventResolved = true;
+          }
+          this.refreshStoreRatingAndPower();
+          this.bridge.broadcastToStore(this.state.storeId, "shop_cleaned", {
+            sessionId: "store_cleaner",
+            cleanliness: this.state.cleanliness,
+            x: 0.2,
+            z: -10.5,
+          });
+          this.state.meta.cleanerStatus = "returning";
+          this.cleanerTimerMs = 2000;
+          this.pushLog("🧹✨ عامل النظافة مسح البقع والأرضية بتلمع!");
+          this.persistGroup();
+        }
+      } else if (this.state.meta.cleanerStatus === "returning") {
+        this.cleanerTimerMs -= dt;
+        if (this.cleanerTimerMs <= 0) {
+          this.state.meta.cleanerStatus = "idle";
+        }
       }
     }
 
@@ -1673,10 +1885,6 @@ export class StoreController {
 
     if (this.state.shopOpen) {
       this.state.dayClockMinutes = Math.min(1260, this.state.dayClockMinutes + 1);
-      if (this.state.dayClockMinutes >= 1260) {
-        this.state.shopOpen = false;
-        this.pushLog("🕘 الساعة 9:00 مساءً — المحل أغلق أبوابه، باقي الزبائن عند الكاشير.");
-      }
     }
 
     const district = gameStore.getDistrict();
@@ -1705,8 +1913,27 @@ export class StoreController {
       baseTraffic * calcStarTrafficMultiplier(this.state.meta.starRating) * clamp(competitiveTrafficFactor, 0.55, 1.85),
     );
 
+    const closingState = evaluateShiftClosingTransition({
+      shopOpen: this.state.shopOpen,
+      isClosing: this.state.isClosing,
+      shiftTimeLeft: this.state.shiftTimeLeft,
+      dayClockMinutes: this.state.dayClockMinutes,
+      customersInsideCount: this.state.customers.size,
+      shiftActive: this.state.shiftActive,
+    });
+    this.state.shopOpen = closingState.nextShopOpen;
+    this.state.isClosing = closingState.nextIsClosing;
+    if (closingState.enteredClosingNow) {
+      this.pushLog("⏰ انتهى وقت الشيفت! خلّص الزباين اللي على الكاشير لإغلاق اليوم.");
+      this.refreshStoreRatingAndPower();
+      this.bridge.broadcastToStore(this.state.storeId, "shift_closing", {
+        customersRemaining: this.state.customers.size,
+      });
+      this.bridge.onStoreMetricsUpdated();
+    }
+
     const spawnIntervalMs = clamp(Math.round(380000 / Math.max(45, traffic)), 1500, 4800);
-    if (this.state.shopOpen && this.spawnAccum >= spawnIntervalMs) {
+    if (closingState.allowNewSpawns && this.spawnAccum >= spawnIntervalMs) {
       this.spawnAccum = 0;
       this.spawnCustomerAgent();
     }
@@ -1725,7 +1952,7 @@ export class StoreController {
       this.state.customers.forEach((cust, id) => {
         if (cust.state === "queued" || cust.state === "checking_out") {
           const baseDrain = cust.mood === "impatient" ? 1.5 : this.state.meta.ambienceScore >= 70 ? 0.85 : 1.0;
-          const drain = acCoolingActive ? baseDrain * 0.75 : baseDrain;
+          const drain = (acCoolingActive ? baseDrain * 0.75 : baseDrain) * (this.state.isClosing ? 0.55 : 1.0);
           cust.patience -= drain;
           if (cust.patience <= 0) expiredCusts.push(id);
         }
@@ -1767,9 +1994,18 @@ export class StoreController {
         this.state.activeDisputeId = d.id;
         this.pushLog(`⚡ خناقة موظفين: ${d.titleAr}`);
       }
-      if ((!this.state.shopOpen && this.state.customers.size === 0) || this.state.shiftTimeLeft <= 0) {
-        this.finishShift();
-      }
+    }
+
+    const postSecondClosing = evaluateShiftClosingTransition({
+      shopOpen: this.state.shopOpen,
+      isClosing: this.state.isClosing,
+      shiftTimeLeft: this.state.shiftTimeLeft,
+      dayClockMinutes: this.state.dayClockMinutes,
+      customersInsideCount: this.state.customers.size,
+      shiftActive: this.state.shiftActive,
+    });
+    if (postSecondClosing.shouldFinalizeShift) {
+      this.finishShift();
     }
   }
 
@@ -1794,6 +2030,7 @@ export class StoreController {
       sm.emptyBoxesOnFloor = this.state.meta.emptyBoxesOnFloor;
       sm.aiCashierHired = this.state.meta.aiCashierHired;
       sm.warehousePorterHired = this.state.meta.warehousePorterHired;
+      sm.storeCleanerHired = this.state.meta.storeCleanerHired;
       sm.antiTheftGatesInstalled = this.state.meta.antiTheftGatesInstalled;
       sm.acUnitInstalled = this.state.meta.acUnitInstalled;
       sm.currentElectricityBill = this.state.meta.currentElectricityBill;
@@ -1810,6 +2047,10 @@ export class StoreController {
       }
       sm.liveTasks = this.liveTasks;
       sm.completedTaskIds = [...this.completedTaskIds];
+      sm.unlockedCategories = [...this.unlockedCategories];
+      sm.currentDay = this.currentDay;
+      sm.claimedQuestIds = [...this.claimedQuestIds];
+      sm.previousDayQuestIds = [...this.previousDayQuestIds];
       sm.placedDecor = [...this.placedDecor];
       sm.departmentLevels = { ...this.deptLevels };
       sm.floorTheme = this.state.meta.floorTheme;
@@ -1849,6 +2090,10 @@ export class StoreController {
       immediate,
       liveTasks: this.liveTasks,
       completedTaskIds: this.completedTaskIds,
+      claimedQuestIds: this.claimedQuestIds,
+      previousDayQuestIds: this.previousDayQuestIds,
+      unlockedCategories: this.unlockedCategories,
+      currentDay: this.currentDay,
       placedDecor: this.placedDecor,
       deptLevels: this.deptLevels,
       retailPrices,
@@ -1886,9 +2131,11 @@ export class StoreController {
     state.meta.emptyBoxesOnFloor = sm.emptyBoxesOnFloor;
     state.meta.aiCashierHired = sm.aiCashierHired;
     state.meta.warehousePorterHired = Boolean(sm.warehousePorterHired);
+    state.meta.storeCleanerHired = Boolean(sm.storeCleanerHired);
     state.meta.antiTheftGatesInstalled = Boolean(sm.antiTheftGatesInstalled);
     state.meta.acUnitInstalled = Boolean(sm.acUnitInstalled);
     state.meta.porterStatus = "idle";
+    state.meta.cleanerStatus = "idle";
     state.meta.porterProductId = "";
     state.meta.onboardingClaimed = Boolean(sm.onboardingClaimed);
     state.meta.onboardingSkipped = Boolean(sm.onboardingSkipped);
@@ -1903,13 +2150,19 @@ export class StoreController {
     this.completedTaskIds = Array.isArray(sm.completedTaskIds) ? [...sm.completedTaskIds] : [];
     this.placedDecor = Array.isArray(sm.placedDecor) ? sm.placedDecor.map((d) => ({ ...d })) : [];
     state.meta.placedDecorJson = JSON.stringify(this.placedDecor);
-    this.liveTasks =
-      Array.isArray(sm.liveTasks) && sm.liveTasks.length >= 3
-        ? sm.liveTasks.map((t) => ({ ...t }))
-        : pickNonRepetitiveTasks(3, this.completedTaskIds);
+    this.liveTasks = Array.isArray(sm.liveTasks) ? sm.liveTasks.map((t) => ({ ...t })) : [];
     state.meta.liveTasksJson = JSON.stringify(this.liveTasks);
     this.deptLevels = { essentials: 1, ...(sm.departmentLevels || {}) };
     state.meta.departmentsJson = JSON.stringify(this.deptLevels);
+    this.unlockedCategories = Array.isArray(sm.unlockedCategories) && sm.unlockedCategories.length > 0
+      ? [...sm.unlockedCategories]
+      : [...DEFAULT_UNLOCKED_CATEGORIES];
+    state.meta.unlockedCategoriesJson = JSON.stringify(this.unlockedCategories);
+    this.currentDay = Math.max(1, Number(sm.currentDay ?? 1));
+    state.meta.currentDay = this.currentDay;
+    this.claimedQuestIds = Array.isArray(sm.claimedQuestIds) ? [...sm.claimedQuestIds] : [];
+    state.meta.claimedQuestIdsJson = JSON.stringify(this.claimedQuestIds);
+    this.previousDayQuestIds = Array.isArray(sm.previousDayQuestIds) ? [...sm.previousDayQuestIds] : [];
     state.meta.floorTheme = sm.floorTheme || "terracotta_cream";
     state.meta.wallTheme = sm.wallTheme || "pastel_cream";
     state.meta.decorProps.clear();
@@ -1960,15 +2213,31 @@ export class StoreController {
       fs.productB = f.productB;
       fs.countB = f.countB;
       fs.maxPerSlot = getFurnitureTierSlotCapacity(f.kind, fs.tier);
+      const expectedSlots = getFurnitureTierSlotCount(f.kind, fs.tier);
       const slots: ShelfSlotRecord[] =
         Array.isArray(f.slots) && f.slots.length > 0
           ? f.slots.map((sl) => ({ ...sl, maxCount: fs.maxPerSlot }))
           : f.kind === "shelf_mint" ||
               f.kind === "fridge_double" ||
               f.kind === "stand_produce" ||
+              f.kind === "ice_cream_freezer" ||
+              f.kind === "bakery_rack" ||
+              f.kind === "coffee_station" ||
               f.kind.startsWith("dept_")
-            ? this.initDefaultSlots(f.productA, f.countA, f.productB, f.countB, fs.maxPerSlot)
+            ? this.initDefaultSlots(f.productA, f.countA, f.productB, f.countB, fs.maxPerSlot, expectedSlots)
             : [];
+      while (
+        (f.kind === "shelf_mint" ||
+          f.kind === "fridge_double" ||
+          f.kind === "stand_produce" ||
+          f.kind === "ice_cream_freezer" ||
+          f.kind === "bakery_rack" ||
+          f.kind === "coffee_station" ||
+          f.kind.startsWith("dept_")) &&
+        slots.length < expectedSlots
+      ) {
+        slots.push({ productId: "", count: 0, maxCount: fs.maxPerSlot });
+      }
       fs.slotsJson = JSON.stringify(slots);
       state.furniture.set(f.id, fs);
     }
@@ -2000,6 +2269,9 @@ export class StoreController {
     }
     this.syncWalkableGrid(state);
     this.refreshStoreRatingAndPower(state);
+    if (state === this.state) {
+      this.evaluateQuestsRetroactively(true);
+    }
   }
 
   private syncWalkableGrid(targetState = this.state) {
@@ -2090,11 +2362,16 @@ export class StoreController {
     productB: string,
     countB: number,
     maxPerSlot: number,
+    slotCount = 4,
   ): ShelfSlotRecord[] {
+    const count = Math.max(2, slotCount);
     const out: ShelfSlotRecord[] = [];
-    for (let i = 0; i < 8; i++) out.push({ productId: "", count: 0, maxCount: maxPerSlot });
+    for (let i = 0; i < count; i++) out.push({ productId: "", count: 0, maxCount: maxPerSlot });
     if (productA || countA > 0) out[0] = { productId: productA, count: countA, maxCount: maxPerSlot };
-    if (productB || countB > 0) out[4] = { productId: productB, count: countB, maxCount: maxPerSlot };
+    if (productB || countB > 0) {
+      const idxB = count >= 5 ? 4 : 1;
+      out[idxB] = { productId: productB, count: countB, maxCount: maxPerSlot };
+    }
     return out;
   }
 
@@ -2103,17 +2380,27 @@ export class StoreController {
       f.kind !== "shelf_mint" &&
       f.kind !== "fridge_double" &&
       f.kind !== "stand_produce" &&
+      f.kind !== "ice_cream_freezer" &&
+      f.kind !== "bakery_rack" &&
+      f.kind !== "coffee_station" &&
       !f.kind.startsWith("dept_")
     ) {
       return [];
     }
+    const expectedCount = getFurnitureTierSlotCount(f.kind, normalizeFurnitureTier(f.tier));
     try {
       const parsed = JSON.parse(f.slotsJson || "[]") as ShelfSlotRecord[];
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        const normalized = parsed.map((sl) => ({ ...sl, maxCount: sl.maxCount || f.maxPerSlot || MAX_UNITS_PER_FURNITURE_SLOT }));
+        while (normalized.length < expectedCount) {
+          normalized.push({ productId: "", count: 0, maxCount: f.maxPerSlot || MAX_UNITS_PER_FURNITURE_SLOT });
+        }
+        return normalized;
+      }
     } catch {
       // fall through
     }
-    return this.initDefaultSlots(f.productA, f.countA, f.productB, f.countB, f.maxPerSlot);
+    return this.initDefaultSlots(f.productA, f.countA, f.productB, f.countB, f.maxPerSlot, expectedCount);
   }
 
   private saveFurnitureSlots(f: FurnitureSlotState, slots: ShelfSlotRecord[]) {
@@ -2202,15 +2489,16 @@ export class StoreController {
     targetState.furniture.forEach((f) => {
       const ftier = normalizeFurnitureTier(f.tier);
       if (ftier >= 3) deluxeFurnitureCount += 1;
-      if (f.kind === "fridge_double") {
+      if (f.kind === "fridge_double" || f.kind === "ice_cream_freezer") {
         if (ftier <= 1) fridgeCountByTier.lvl1 += 1;
         else if (ftier === 2) fridgeCountByTier.lvl2 += 1;
         else fridgeCountByTier.lvl3 += 1;
       }
-      if (f.kind === "dept_bakery_oven") hasBakeryOven = true;
-      if (f.kind === "dept_coffee_slushie") hasCoffeeSlushie = true;
+      if (f.kind === "dept_bakery_oven" || f.kind === "bakery_rack") hasBakeryOven = true;
+      if (f.kind === "dept_coffee_slushie" || f.kind === "coffee_station") hasCoffeeSlushie = true;
     });
 
+    const specialtyAppeal = calcSpecialtySectionsBoost(this.exportFurnitureList());
     const effectivePowerOn = targetState.meta.nonEssentialPowerOn && !targetState.meta.electricityCutOff;
     const acCount = targetState.meta.acUnitInstalled
       ? Math.max(1, this.placedDecor.filter((d) => d.propId === "ac_unit" || d.propId === "util_ac_unit").length)
@@ -2246,6 +2534,7 @@ export class StoreController {
       stockedCategoriesCount: stockedCategories.size,
       unlockedDepartmentCount: unlockedDeptCount,
       deluxeFurnitureCount,
+      specialtyAppealBonus: specialtyAppeal.ambienceBonus,
     });
 
     targetState.meta.starRating = rating.starRating;
@@ -2314,6 +2603,14 @@ export class StoreController {
         if (hypeDelta !== 0) this.state.hype = clamp(this.state.hype + hypeDelta, 0, 100);
         this.state.cleanliness = clamp(this.state.cleanliness + cleanDelta, 10, 100);
       },
+      onVipCheckout: (cust, totalEarned, tipBonus) => {
+        this.bridge.broadcastToStore(this.state.storeId, "vip_checkout", {
+          customerName: cust.nameAr,
+          totalEarned,
+          tipBonus,
+          storeId: this.state.storeId,
+        });
+      },
       pushLog: (m) => this.pushLog(m),
       persistGroup: () => this.persistGroup(true),
     };
@@ -2360,6 +2657,7 @@ export class StoreController {
 
   private startShift(client: Client) {
     this.state.shopOpen = true;
+    this.state.isClosing = false;
     this.state.shiftActive = true;
     this.markOnboardingStep("open");
     this.refreshStoreRatingAndPower();
@@ -2472,6 +2770,9 @@ export class StoreController {
         ? MARKET_PRODUCT_MAP[this.state.meta.trendingProductId]
         : activePool[Math.floor(Math.random() * activePool.length)];
       if (pick) wantedIds.push(pick.id);
+    }
+    for (const pid of wantedIds) {
+      this.bumpMarketInsight(pid, { requests: 1 });
     }
 
     const target = this.findShelfTargetForProduct(wantedIds[0]) ?? this.findCheckoutCounterPos();
@@ -2661,8 +2962,10 @@ export class StoreController {
             if (sentiment.sentiment === "overpriced" && Math.random() < 0.65) {
               c.thoughtBubble = "💸 غالي أوي!";
               this.state.reputation = clamp(this.state.reputation - 1, 0, 100);
+              this.bumpMarketInsight(prodId, { overpricedWalks: 1 });
             } else {
               c.thoughtBubble = sentiment.sentiment === "cheap" ? "😍 سعر ممتاز!" : `🛍️ أخذ ${prodDef.emoji}`;
+              this.bumpMarketInsight(prodId, { sold: 1 });
               const existing = meta.cart.find((x) => x.productId === prodId);
               if (existing) existing.qty += 1;
               else {
@@ -2681,6 +2984,7 @@ export class StoreController {
           } else {
             c.thoughtBubble = "❌ خلص من الرف!";
             this.state.reputation = clamp(this.state.reputation - 1, 0, 100);
+            if (prodId) this.bumpMarketInsight(prodId, { missedStock: 1 });
           }
 
           meta.wantedIdx += 1;
@@ -2710,6 +3014,47 @@ export class StoreController {
             c.state = "queued";
             c.targetGx = counter.gx;
             c.targetGz = counter.gz;
+
+            // Impulse-Buy Checkout Proximity Bonus (<= 3.5 tiles to Coffee/Bakery/Ice Cream station)
+            if (Math.random() < 0.42) {
+              const offer = findCheckoutImpulseOffer(
+                this.exportFurnitureList(),
+                { gx: counter.gx, gz: counter.gz },
+                3.5,
+              );
+              const impFurn = offer ? this.state.furniture.get(offer.furnitureId) : undefined;
+              const impProdState = offer ? this.state.products.get(offer.productId) : undefined;
+              const impProdDef = offer ? MARKET_PRODUCT_MAP[offer.productId] : undefined;
+              if (offer && impFurn && impProdState && impProdDef) {
+                const slots = this.getFurnitureSlots(impFurn);
+                const sl = slots[offer.slotIndex];
+                if (sl && sl.productId === offer.productId && sl.count > 0) {
+                  sl.count -= 1;
+                  if (sl.count <= 0) {
+                    sl.count = 0;
+                    sl.productId = "";
+                  }
+                  this.saveFurnitureSlots(impFurn, slots);
+                  const existingImp = meta.cart.find((x) => x.productId === offer.productId);
+                  if (existingImp) existingImp.qty += 1;
+                  else {
+                    meta.cart.push({
+                      productId: offer.productId,
+                      labelAr: impProdDef.labelAr,
+                      emoji: impProdDef.emoji,
+                      unitPrice: impProdState.retailPrice,
+                      qty: 1,
+                    });
+                  }
+                  c.totalPrice += impProdState.retailPrice;
+                  c.cartItemsJson = JSON.stringify(meta.cart);
+                  this.bumpMarketInsight(offer.productId, { requests: 1, sold: 1 });
+                  this.recalculateTotalStock();
+                  this.pushLog(`🥐 شراء فوري جنب الكاشير: ${c.nameAr} أخذ ${impProdDef.labelAr}!`);
+                }
+              }
+            }
+
             c.paymentMethod = Math.random() < 0.58 ? "cash" : "card";
             c.cashTendered = c.paymentMethod === "cash" ? pickCashTendered(c.totalPrice) : c.totalPrice;
             c.thoughtBubble = c.paymentMethod === "cash" ? "💵 جاهز للدفع" : "💳 فيزا عند الكاشير";
@@ -2859,6 +3204,7 @@ export class StoreController {
   private finishShift() {
     this.state.shiftActive = false;
     this.state.shopOpen = false;
+    this.state.isClosing = false;
     this.state.orders.clear();
     this.state.customers.clear();
     this.custMeta.clear();
@@ -2867,7 +3213,8 @@ export class StoreController {
     const electricityBill = Math.max(10, Math.round(this.electricityAccumFloat || this.state.meta.electricityShiftRate));
     const totalDueElectricity = electricityBill + this.state.meta.unpaidElectricityBill;
     const hiredStaff = Math.max(0, this.state.staffCount - 1);
-    const wagesCost = hiredStaff * 45 + (this.state.meta.aiCashierHired ? 50 : 0);
+    const cleanerWageCost = this.state.meta.storeCleanerHired ? 150 : 0;
+    const wagesCost = hiredStaff * 45 + (this.state.meta.aiCashierHired ? 50 : 0) + cleanerWageCost;
     const rentCost = Math.min(90, Math.max(45, Math.round(this.state.rentPerDay * 0.45)));
     const fixedCosts = wagesCost + rentCost;
     this.state.cash = Math.max(0, this.state.cash - fixedCosts);
@@ -2875,6 +3222,27 @@ export class StoreController {
 
     this.recordLedger("expense", "rent", `إيجار الشيفت #${this.state.shiftNumber}`, rentCost);
     if (wagesCost > 0) this.recordLedger("expense", "wages", `مرتبات الشيفت #${this.state.shiftNumber}`, wagesCost);
+
+    // Overnight freshness check for perishable Bakery & Coffee items
+    const spoilage = evaluatePerishableSpoilage(
+      this.exportFurnitureList(),
+      (pid) => MARKET_PRODUCT_MAP[pid]?.wholesaleCost ?? 12,
+    );
+    if (spoilage.totalSpoiledUnits > 0) {
+      for (const ded of spoilage.deductions) {
+        const furn = this.state.furniture.get(ded.furnitureId);
+        if (!furn) continue;
+        const slots = this.getFurnitureSlots(furn);
+        const sl = slots[ded.slotIndex];
+        if (sl && sl.productId === ded.productId && sl.count > 0) {
+          sl.count = Math.max(0, sl.count - ded.spoiledUnits);
+          if (sl.count === 0) sl.productId = "";
+          this.saveFurnitureSlots(furn, slots);
+        }
+      }
+      this.recalculateTotalStock();
+      this.pushLog(spoilage.warningTextAr);
+    }
 
     let paidElectricity = 0;
     if (this.state.cash >= totalDueElectricity) {
@@ -2969,6 +3337,9 @@ export class StoreController {
       averageCheckoutSeconds: avgSec,
       mistakeCount: this.state.meta.mistakeCount,
       ambienceScore: this.state.meta.ambienceScore,
+      spoiledUnits: spoilage.totalSpoiledUnits,
+      spoilageWarningAr: spoilage.warningTextAr,
+      cleanerWageCost,
     };
 
     this.pushLog(
@@ -2983,6 +3354,18 @@ export class StoreController {
       this.state.meta.shiftHistoryJson = JSON.stringify(sm.shiftHistory);
     }
     this.state.shiftNumber += 1;
+    // Advance to the next day and rotate 3 fresh non-repeating daily quests
+    this.currentDay += 1;
+    this.state.meta.currentDay = this.currentDay;
+    this.previousDayQuestIds = this.liveTasks.map((t) => t.milestoneId || t.id);
+    const rotated = rotateDailyQuests(
+      this.currentDay,
+      this.buildQuestContext(),
+      this.previousDayQuestIds,
+      3,
+    );
+    this.liveTasks = rotated.tasks;
+    this.state.meta.liveTasksJson = JSON.stringify(this.liveTasks);
     this.persistGroup(true);
     this.bridge.broadcastToStore(this.state.storeId, "shift_summary", summary);
   }
@@ -3053,6 +3436,80 @@ export class StoreController {
     }
   }
 
+  private buildQuestContext(targetState = this.state): StoreQuestContext {
+    const furniture: StoreQuestContext["furniture"] = [];
+    targetState.furniture.forEach((f) => {
+      furniture.push({
+        kind: f.kind,
+        tier: f.tier,
+        slots: this.getFurnitureSlots(f),
+      });
+    });
+    const unlockedDepartments = Object.entries(this.deptLevels)
+      .filter(([, lvl]) => Number(lvl) > 0)
+      .map(([id]) => id);
+    return {
+      furniture,
+      unlockedDepartments,
+      unlockedCategories: this.unlockedCategories,
+      currentDay: this.currentDay,
+      claimedQuestIds: this.claimedQuestIds,
+      previousDayQuestIds: this.previousDayQuestIds,
+      gridTier: targetState.gridTier,
+      level: targetState.level,
+      reputation: targetState.reputation,
+      ambienceScore: targetState.meta.ambienceScore,
+      starRating: targetState.meta.starRating,
+      cash: targetState.cash,
+      cleanliness: targetState.cleanliness,
+      decorCount: this.placedDecor.length,
+      cameraInstalled: targetState.cameraInstalled,
+      acInstalled: targetState.meta.acUnitInstalled,
+      securityGatesInstalled: targetState.meta.antiTheftGatesInstalled,
+      aiCashierHired: targetState.meta.aiCashierHired,
+      porterHired: targetState.meta.warehousePorterHired,
+      customersServedToday: targetState.customersServed,
+      shiftProfit: targetState.shiftRevenue - this.shiftCogs - targetState.shiftCosts,
+      overpricedComplaints: targetState.meta.mistakeCount,
+      completedMilestoneIds: this.completedTaskIds,
+    };
+  }
+
+  private evaluateQuestsRetroactively(fillMissing = true) {
+    const result = syncAndPickSmartQuests(
+      this.liveTasks,
+      this.buildQuestContext(),
+      3,
+    );
+    for (const skippedId of result.newlySkippedStarterIds) {
+      if (!this.completedTaskIds.includes(skippedId)) {
+        this.completedTaskIds.push(skippedId);
+      }
+    }
+    this.liveTasks = fillMissing ? result.tasks : result.tasks.slice(0, this.liveTasks.length || 3);
+    this.state.meta.liveTasksJson = JSON.stringify(this.liveTasks);
+  }
+
+  private bumpMarketInsight(
+    productId: string,
+    delta: Partial<Omit<ProductMarketInsight, "productId">>,
+  ) {
+    if (!productId) return;
+    const cur = this.marketInsights[productId] || {
+      productId,
+      requests: 0,
+      sold: 0,
+      missedStock: 0,
+      overpricedWalks: 0,
+    };
+    cur.requests += delta.requests ?? 0;
+    cur.sold += delta.sold ?? 0;
+    cur.missedStock += delta.missedStock ?? 0;
+    cur.overpricedWalks += delta.overpricedWalks ?? 0;
+    this.marketInsights[productId] = cur;
+    this.state.meta.marketInsightsJson = JSON.stringify(this.marketInsights);
+  }
+
   private advanceLiveTasks(kind: LiveTaskRecord["kind"], delta = 1, isAbsolute = false) {
     if (this.liveTasks.length === 0) return;
     let changed = false;
@@ -3072,6 +3529,7 @@ export class StoreController {
         changed = true;
       }
     }
+    this.evaluateQuestsRetroactively(false);
     if (changed) {
       this.state.meta.liveTasksJson = JSON.stringify(this.liveTasks);
     }

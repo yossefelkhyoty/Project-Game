@@ -34,6 +34,12 @@ import { createArabicLabelSprite, updateFloatingLabelsForCamera } from "./Floati
 import { audioManager } from "../audio/AudioManager";
 import { sfx } from "../audio/sfx";
 import { GrandOpeningCinematic } from "./GrandOpeningCinematic";
+import { LocalMoveThrottler, RemotePlayerSyncBuffer } from "../sync/PlayerSync";
+import {
+  createEmoteBubbleSprite,
+  stepFloatingEmotes,
+  type FloatingEmoteInstance,
+} from "./InteractiveEvents";
 import {
   CAMERA,
   GROUND_Y,
@@ -59,10 +65,12 @@ export interface WorldCallbacks {
   onCleanSpill: () => void;
   onFixPower: () => void;
   onHoverPrompt: (promptAr: string) => void;
-  onMoveSync?: (gridX: number, gridY: number, worldX?: number, worldZ?: number) => void;
+  onMoveSync?: (gridX: number, gridY: number, worldX?: number, worldZ?: number, yaw?: number) => void;
   onHud?: (state: HudState) => void;
   onOpenMarketPC?: () => void;
   onToggleShopOpen?: () => void;
+  onToggleBoombox?: () => void;
+  onSendEmote?: (emoteId: "bravo" | "laugh" | "hustle" | "box") => void;
   onPickupSidewalkBox?: (boxId?: string) => void;
   onDisposeDumpster?: () => void;
   onToggleHandTrolley?: () => void;
@@ -244,7 +252,9 @@ export class World3D {
   private currentRole: RoleId = "manager";
   private currentSkin: CharacterSkinId | null = null;
   private lastDoorTransitionAt = 0;
-  private lastMoveSyncAt = 0;
+  private readonly moveThrottler = new LocalMoveThrottler(58);
+  private readonly remoteSyncBuffer = new RemotePlayerSyncBuffer();
+  private floatingPlayerEmotes: FloatingEmoteInstance[] = [];
   private streetCamDist: number = CAMERA.streetDistance;
   private shopCamDist: number = CAMERA.shopDistance;
   private camInitialized = false;
@@ -521,6 +531,7 @@ export class World3D {
     this.market.root.rotation.y = lot.rotY;
     this.floorPlane.constant = -(this.mode === "shop" ? GROUND_Y.shop : GROUND_Y.street);
     this.street.setActiveLiveLot(lot.id);
+    this.street.setInteriorTopDownView(this.buildMode, this.mode === "shop");
     this.moveCollidersDirty = true;
     this.cameraVolumesDirty = true;
   }
@@ -547,6 +558,10 @@ export class World3D {
       this.yaw = nextLot.rotY === 0 ? 0.15 : Math.PI + 0.15;
       this.updateCameraTransform(0, true);
     }
+  }
+
+  public syncTrafficLightPhase(phase: string) {
+    this.street.setTrafficLightPhase(phase);
   }
 
   private getActiveLotDef() {
@@ -576,10 +591,10 @@ export class World3D {
         this.buildMode = false;
         this.draggingFurniture = false;
         this.market.setBuildTopDown(false);
-        this.street.setInteriorTopDownView(false);
         this.startFurniturePlacement(null, null);
         this.callbacks.onBuildModeChange?.(false);
       }
+      this.street.setInteriorTopDownView(false, false);
       const lot = explicitLotId ? resolveLotDef(explicitLotId) : this.getActiveLotDef();
       this.char.teleport(lot.doorX, GROUND_Y.street, lot.doorZ);
       this.playerFacingYaw = lot.rotY === 0 ? Math.PI : 0;
@@ -590,6 +605,7 @@ export class World3D {
     } else {
       this.isoOverview = false;
       this.positionMarketAtActiveLot();
+      this.street.setInteriorTopDownView(this.buildMode, true);
       const lot = this.getActiveLotDef();
       const fp = computeStoreBuildingFootprint(this.currentGridSize);
       const wp = storeLocalToWorld(fp.spawnLocalX, fp.spawnLocalZ, lot);
@@ -720,6 +736,10 @@ export class World3D {
     this.street.spawnDeliveryBoxes(this.pendingDeliveryBoxes);
   }
 
+  public dispatchDeliveryVan(lotId: SupermarketLotId, boxCount: number) {
+    this.street.deliverySystem.dispatchForLot(lotId, boxCount);
+  }
+
   public setHoldingBox(holding: boolean, holdingTrolley = this.holdingTrolley, boxCount = this.heldBoxCount) {
     if (this.holdingBox !== holding) {
       this.carryActionLockTimer = 0.4;
@@ -780,6 +800,7 @@ export class World3D {
     this.startFurniturePlacement(null, null);
     this.startDecorPlacement(null, null);
     this.clearRemotePlayers();
+    this.street.deliverySystem.clear();
     this.setMode("street");
     this.setMenuView("cafe");
   }
@@ -793,8 +814,8 @@ export class World3D {
     this.renderer.dispose();
   }
 
-  public animateDumpster() {
-    this.street.animateDumpsterDispose();
+  public animateDumpster(lotId?: SupermarketLotId) {
+    this.street.animateDumpsterDispose(lotId || this.getActiveLotDef().id);
     audioManager.playDumpsterClank();
   }
 
@@ -809,6 +830,8 @@ export class World3D {
     nonEssentialPowerOn?: boolean;
     orders: CustomerOrder[];
     shopOpen?: boolean;
+    isClosing?: boolean;
+    boomboxTrack?: number;
     emptyBoxesOnFloor?: number;
     furniture?: PlacedFurnitureRecord[];
     gridSize?: number;
@@ -830,12 +853,18 @@ export class World3D {
     storageBoxesByProduct?: Array<{ id: string; count: number }>;
     warehousePorterHired?: boolean;
     porterStatus?: "idle" | "carrying" | "returning";
+    storeCleanerHired?: boolean;
+    cleanerStatus?: "idle" | "cleaning" | "returning";
   }) {
     if (typeof opts.dayClockMinutes === "number") {
       this.sky.syncFromClockMinutes(opts.dayClockMinutes);
     }
-    if (typeof opts.shopOpen === "boolean") {
-      this.street.setShopOpenSign(opts.shopOpen);
+    if (typeof opts.shopOpen === "boolean" || typeof opts.isClosing === "boolean") {
+      this.street.setShopOpenSign(Boolean(opts.shopOpen), Boolean(opts.isClosing));
+    }
+    if (typeof opts.boomboxTrack === "number") {
+      this.market.setBoomboxTrack(opts.boomboxTrack);
+      audioManager.setBoomboxTrack(opts.boomboxTrack);
     }
     if (typeof opts.acUnitInstalled === "boolean") {
       this.street.setAcUnitInstalled(opts.acUnitInstalled);
@@ -1024,7 +1053,7 @@ export class World3D {
     }
     this.buildMode = typeof force === "boolean" ? force : !this.buildMode;
     this.market.setBuildTopDown(this.buildMode);
-    this.street.setInteriorTopDownView(this.buildMode);
+    this.street.setInteriorTopDownView(this.buildMode, this.mode === "shop");
     if (!this.buildMode) {
       this.draggingFurniture = false;
       this.selectedBuildFurnitureId = null;
@@ -1047,7 +1076,7 @@ export class World3D {
   }
 
   public syncRemotePlayers(
-    players: Array<{ sessionId: string; name: string; x: number; y: number; holdingBox?: boolean; selectedSkin?: string }>,
+    players: Array<{ sessionId: string; userId?: string; name: string; x: number; y: number; yaw?: number; holdingBox?: boolean; selectedSkin?: string }>,
     selfId?: string,
     isWorldCoords = false,
   ) {
@@ -1055,6 +1084,21 @@ export class World3D {
     for (const p of players) {
       if (p.sessionId === selfId) continue;
       seen.add(p.sessionId);
+
+      // Remove any older stale session mesh belonging to the same canonical userId (prevents duplicate friend clones)
+      if (p.userId) {
+        for (const [oldSid, oldGrp] of Array.from(this.remotePlayers.entries())) {
+          if (oldSid !== p.sessionId && oldGrp.userData.userId === p.userId) {
+            this.despawnRemotePlayer(oldSid);
+          }
+        }
+      }
+
+      const targetPos = isWorldCoords
+        ? new THREE.Vector3(p.x, 0.04, p.y)
+        : new THREE.Vector3((p.x - 18) * 1.4, 0.04, (p.y - 18) * 1.4 - 4);
+      this.remoteSyncBuffer.pushSnapshot(p.sessionId, targetPos.x, targetPos.z, p.yaw);
+
       let grp = this.remotePlayers.get(p.sessionId);
       const wantedSkin =
         p.selectedSkin && p.selectedSkin in SKIN_REGISTRY
@@ -1062,11 +1106,10 @@ export class World3D {
           : ALL_CHARACTER_PRESETS[p.sessionId.split("").reduce((acc, ch) => acc + ch.charCodeAt(0), 0) % ALL_CHARACTER_PRESETS.length];
       if (!grp || grp.userData.selectedSkin !== wantedSkin) {
         if (grp) {
-          (grp.userData.rig as CharacterMeshRig | undefined)?.dispose?.();
-          this.scene.remove(grp);
+          this.despawnRemotePlayer(p.sessionId);
         }
         grp = new THREE.Group();
-        grp.position.set(isWorldCoords ? p.x : 0, 0.04, isWorldCoords ? p.y : 0);
+        grp.position.copy(targetPos);
         const tag = createArabicLabelSprite({
           text: p.name.slice(0, 14),
           bgHex: "#7FBFB0",
@@ -1079,6 +1122,8 @@ export class World3D {
         });
         grp.userData.rig = rig;
         grp.userData.selectedSkin = wantedSkin;
+        grp.userData.userId = p.userId || "";
+        grp.userData.targetPos = targetPos.clone();
         grp.add(rig);
         tag.position.set(0, rig.getNameTagY(), 0);
         const heldBoxMesh = new THREE.Mesh(
@@ -1093,27 +1138,19 @@ export class World3D {
         this.scene.add(grp);
         this.remotePlayers.set(p.sessionId, grp);
       }
+
       const heldBoxMesh = grp.userData.heldBoxMesh as THREE.Mesh | undefined;
       if (heldBoxMesh) heldBoxMesh.visible = Boolean(p.holdingBox);
       (grp.userData.rig as CharacterMeshRig | HeroCharacterRig | undefined)?.setHoldingBox?.(Boolean(p.holdingBox));
 
-      const targetPos = isWorldCoords
-        ? new THREE.Vector3(p.x, 0.04, p.y)
-        : new THREE.Vector3((p.x - 18) * 1.4, 0.04, (p.y - 18) * 1.4 - 4);
-      const prevTarget = grp.userData.targetPos as THREE.Vector3 | undefined;
-      const movedDist = prevTarget ? targetPos.distanceTo(prevTarget) : 0;
+      grp.userData.userId = p.userId || grp.userData.userId || "";
       grp.userData.targetPos = targetPos.clone();
-
-      const rig = grp.userData.rig as CharacterMeshRig | HeroCharacterRig | CharacterRig | undefined;
-      rig?.playLocomotion(movedDist > 0.03 ? 3.2 : 0, 4.6);
-
-      if (movedDist > 0.03 && prevTarget) {
-        const dir = targetPos.clone().sub(prevTarget);
-        grp.rotation.y = Math.atan2(dir.x, dir.z);
+      // Snap only if teleported across a large distance (> 8.0 world units)
+      if (grp.position.distanceTo(targetPos) > 8.0) {
+        grp.position.copy(targetPos);
       }
-
-      grp.position.lerp(targetPos, 0.35);
     }
+    this.remoteSyncBuffer.pruneExcept(seen);
     for (const [id] of this.remotePlayers.entries()) {
       if (!seen.has(id)) {
         this.despawnRemotePlayer(id);
@@ -1143,9 +1180,80 @@ export class World3D {
   }
 
   public clearRemotePlayers() {
+    this.remoteSyncBuffer.clear();
     for (const id of [...this.remotePlayers.keys()]) {
       this.despawnRemotePlayer(id);
     }
+  }
+
+  public showPlayerEmote(sessionId: string, emoteId: string, isSelf = false, worldX?: number, worldZ?: number) {
+    const sprite = createEmoteBubbleSprite(emoteId);
+    let anchor: THREE.Object3D = this.playerGroup;
+    if (!isSelf) {
+      const remote = this.remotePlayers.get(sessionId);
+      if (remote) {
+        anchor = remote;
+      } else if (typeof worldX === "number" && typeof worldZ === "number") {
+        sprite.position.set(worldX, 2.35, worldZ);
+        this.scene.add(sprite);
+        this.floatingPlayerEmotes.push({ sprite, baseY: 2.35, age: 0, duration: 2.3 });
+        audioManager.playEmotePop();
+        return;
+      }
+    }
+    const baseY = 2.42;
+    sprite.position.set(0, baseY, 0);
+    anchor.add(sprite);
+    this.floatingPlayerEmotes.push({ sprite, baseY, age: 0, duration: 2.3 });
+    audioManager.playEmotePop();
+  }
+
+  public triggerSpillMopEffect() {
+    audioManager.playMopClean();
+    this.market.triggerSpillCleanBurst();
+  }
+
+  public triggerVipCashBurst() {
+    audioManager.playVipChime();
+    this.market.triggerVipCounterBurst();
+  }
+
+  public getGridDirectionArrow(
+    gx: number,
+    gz: number,
+  ): { arrow: string; labelAr: string; offScreen: boolean } {
+    const lot = this.getActiveLotDef();
+    const local = this.market.gridToWorld(gx, gz, this.currentGridSize);
+    const world = storeLocalToWorld(local.x, local.z, lot);
+    const targetVec = new THREE.Vector3(world.x, 1.1, world.z);
+    const projected = targetVec.clone().project(this.camera);
+    const offScreen =
+      projected.z > 1 || Math.abs(projected.x) > 0.92 || Math.abs(projected.y) > 0.92;
+
+    const dx = world.x - this.playerPos.x;
+    const dz = world.z - this.playerPos.z;
+    const camYaw = this.cameraMode === "first" ? this.yaw : this.yaw;
+    // Camera forward vector projected onto XZ plane
+    const fwdX = -Math.sin(camYaw);
+    const fwdZ = -Math.cos(camYaw);
+    const rightX = Math.cos(camYaw);
+    const rightZ = -Math.sin(camYaw);
+    const f = dx * fwdX + dz * fwdZ;
+    const r = dx * rightX + dz * rightZ;
+    const ang = Math.atan2(r, f); // 0 = front, +PI/2 = right, -PI/2 = left
+
+    const sectors = [
+      { arrow: "⬆️", labelAr: "أمامك" },
+      { arrow: "↗️", labelAr: "أمام يمين" },
+      { arrow: "➡️", labelAr: "يمينك" },
+      { arrow: "↘️", labelAr: "خلف يمين" },
+      { arrow: "⬇️", labelAr: "خلفك" },
+      { arrow: "↙️", labelAr: "خلف يسار" },
+      { arrow: "⬅️", labelAr: "يسارك" },
+      { arrow: "↖️", labelAr: "أمام يسار" },
+    ];
+    const idx = ((Math.round((ang / (Math.PI * 2)) * 8) % 8) + 8) % 8;
+    return { ...sectors[idx], offScreen };
   }
 
   private bindInputs() {
@@ -1175,6 +1283,12 @@ export class World3D {
       }
       if (e.code === "KeyE") {
         this.interactNearestOrRaycast();
+      }
+      if (!e.repeat && this.menuView === "none" && this.callbacks.onSendEmote) {
+        if (e.code === "Digit1") this.callbacks.onSendEmote("bravo");
+        else if (e.code === "Digit2") this.callbacks.onSendEmote("laugh");
+        else if (e.code === "Digit3") this.callbacks.onSendEmote("hustle");
+        else if (e.code === "Digit4") this.callbacks.onSendEmote("box");
       }
       if (e.code === "KeyV") {
         this.toggleCameraMode();
@@ -1404,6 +1518,15 @@ export class World3D {
     dom.addEventListener(
       "wheel",
       (e) => {
+        if (document.body.classList.contains("modal-open")) return;
+        const target = e.target as HTMLElement | null;
+        if (
+          target?.closest?.(
+            ".modal-backdrop, .mos-backdrop, .cui-backdrop, .competition-backdrop, .hub-canvas, .gate-backdrop, .auth-canvas, .clay-modal-scroll, .mos-scroll-body, .mm-scroll-body, .side-panel, .hud-settings-popover, .scrollable-panel",
+          )
+        ) {
+          return;
+        }
         if ((this.placementKind || this.placementDecorPropId) && this.mode === "shop") {
           this.rotatePlacement(e.deltaY > 0 ? 1 : -1);
           return;
@@ -1731,19 +1854,29 @@ export class World3D {
   private findClosestInteractable(): THREE.Object3D | null {
     const worldPos = this.interactablePos;
     let best: THREE.Object3D | null = null;
-    let bestDist = 2.9;
+    let bestDist = 3.2;
 
     for (const obj of this.getActiveInteractables()) {
       if (!obj.parent) continue;
-      if (!obj.visible && (obj.userData?.action === "clean_spill")) continue;
+      if (!obj.visible && obj.userData?.action === "clean_spill") continue;
       obj.getWorldPosition(worldPos);
       const d = worldPos.distanceTo(this.playerPos);
-      if (d < bestDist) {
+      const maxRange = obj.userData?.action === "dispose_dumpster" ? 3.2 : 2.9;
+      if (d < maxRange && d < bestDist) {
         bestDist = d;
         best = obj;
       }
     }
     return best;
+  }
+
+  private formatInteractLabel(obj: THREE.Object3D): string {
+    if (obj.userData?.action === "dispose_dumpster") {
+      return this.holdingBox
+        ? "رمي الكرتونة 🗑️"
+        : "🗑️ صندوق الكراتين (احمل كرتونة فاضية لرميها)";
+    }
+    return String(obj.userData?.labelAr || "");
   }
 
   private updateHoverPrompt(ndcX: number, ndcY: number) {
@@ -1772,7 +1905,7 @@ export class World3D {
             ? "👀 وضع الزيارة — للمشاهدة فقط"
             : this.isVisitorMode && hit.object.userData.action === "furniture_slot"
               ? "👀 اضغط [E] لعرض الأسعار والمنتجات (للمشاهدة فقط)"
-              : hit.object.userData.labelAr,
+              : this.formatInteractLabel(hit.object),
         );
       }
       return;
@@ -1784,7 +1917,7 @@ export class World3D {
       this.buildMode
         ? "🏗️ وضع التعديل نشط — اضغط على أي رف أو ثلاجة أو كاشير لتحريكه ([B] للخروج)"
         : near?.userData?.labelAr
-          ? `[E] ${near.userData.labelAr}`
+          ? `[E] ${this.formatInteractLabel(near)}`
           : "",
     );
   }
@@ -2100,8 +2233,11 @@ export class World3D {
         }
       }
     } else if (data.action === "clean_spill") {
-      sfx.playSuccess();
+      this.triggerSpillMopEffect();
       this.callbacks.onCleanSpill();
+    } else if (data.action === "toggle_boombox") {
+      sfx.playPop();
+      this.callbacks.onToggleBoombox?.();
     } else if (data.action === "fix_power") {
       sfx.playSuccess();
       this.callbacks.onFixPower();
@@ -2351,11 +2487,19 @@ export class World3D {
         }
       }
 
-      if (this.callbacks.onMoveSync && now - this.lastMoveSyncAt > 180) {
-        this.lastMoveSyncAt = now;
+      if (
+        this.callbacks.onMoveSync &&
+        this.moveThrottler.shouldSend(this.playerPos.x, this.playerPos.z, this.playerFacingYaw, this.mode === "street")
+      ) {
         const gx = Math.round(this.playerPos.x / 1.4 + 18);
         const gy = Math.round((this.playerPos.z + 4) / 1.4 + 18);
-        this.callbacks.onMoveSync(gx, gy, Number(this.playerPos.x.toFixed(2)), Number(this.playerPos.z.toFixed(2)));
+        this.callbacks.onMoveSync(
+          gx,
+          gy,
+          Number(this.playerPos.x.toFixed(2)),
+          Number(this.playerPos.z.toFixed(2)),
+          Number(this.playerFacingYaw.toFixed(3)),
+        );
       }
     }
 
@@ -2390,7 +2534,7 @@ export class World3D {
       const near = this.findClosestInteractable();
       if (near && near.userData?.labelAr) {
         this.hoveredInteractable = near;
-        this.callbacks.onHoverPrompt(`[E] ${near.userData.labelAr}`);
+        this.callbacks.onHoverPrompt(`[E] ${this.formatInteractLabel(near)}`);
       } else if (this.hoveredInteractable && !this.pointerLocked) {
         if (!this.hoveredInteractable.parent) {
           this.hoveredInteractable = null;
@@ -2424,10 +2568,20 @@ export class World3D {
     this.street.update(dt, elapsed, this.menuView === "none" && this.mode === "street" ? this.playerPos : undefined);
     this.market.update(dt, elapsed);
 
-    // Street sidewalk NPCs walking across the expanded city
+    // Street sidewalk NPCs walking across the expanded city (waiting at red crosswalks)
+    const canCrossNS = this.street.canPedestrianCross("ns");
     for (const w of this.streetWalkers) {
-      w.obj.position.x += w.dir * w.speed * dt;
+      const wx = w.obj.position.x;
+      const waitingAtCurb =
+        !canCrossNS &&
+        ((w.dir > 0 && ((wx >= -22.6 && wx <= -21.2) || (wx >= 12.4 && wx <= 13.8))) ||
+          (w.dir < 0 && ((wx >= -13.8 && wx <= -12.4) || (wx >= 21.2 && wx <= 22.6))));
       w.obj.position.y = 0.13;
+      if (waitingAtCurb) {
+        w.obj.play("idle", 0.25);
+        continue;
+      }
+      w.obj.position.x += w.dir * w.speed * dt;
       if (w.obj.position.x > 62) {
         w.dir = -1;
         w.obj.rotation.y = -Math.PI / 2;
@@ -2443,9 +2597,35 @@ export class World3D {
     for (const w of this.streetWalkers) {
       w.obj.update(dt);
     }
-    for (const grp of this.remotePlayers.values()) {
+    // Smooth ~90ms buffered remote player interpolation & locomotion animation
+    const frameNow = performance.now();
+    const yawLerp = 1 - Math.exp(-14 * Math.min(dt, 0.05));
+    for (const [sid, grp] of this.remotePlayers.entries()) {
       const rr = grp.userData.rig as CharacterMeshRig | HeroCharacterRig | CharacterRig | undefined;
+      const targetPos = grp.userData.targetPos as THREE.Vector3 | undefined;
+      if (targetPos) {
+        const sampled = this.remoteSyncBuffer.sample(sid, frameNow, {
+          x: targetPos.x,
+          z: targetPos.z,
+          yaw: grp.rotation.y,
+        });
+        const beforeX = grp.position.x;
+        const beforeZ = grp.position.z;
+        grp.position.set(sampled.x, 0.04, sampled.z);
+        const stepDist = Math.hypot(sampled.x - beforeX, sampled.z - beforeZ);
+        const smoothSpeed = dt > 0 ? stepDist / dt : 0;
+
+        let diff = sampled.yaw - grp.rotation.y;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        grp.rotation.y += diff * yawLerp;
+
+        rr?.playLocomotion(smoothSpeed > 0.12 ? Math.min(smoothSpeed, 5.2) : 0, 4.6);
+      }
       rr?.update(dt);
+    }
+    if (this.floatingPlayerEmotes.length > 0) {
+      stepFloatingEmotes(this.floatingPlayerEmotes, dt);
     }
     this.scene.traverse((o) => {
       const rig = o as CharacterRig;

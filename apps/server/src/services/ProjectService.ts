@@ -55,6 +55,15 @@ function verifyPassword(password: string, stored: string): boolean {
   return crypto.timingSafeEqual(Buffer.from(actual, "hex"), Buffer.from(expected, "hex"));
 }
 
+function getSessionSecret(): string {
+  return (
+    process.env.AUTH_SESSION_SECRET ||
+    process.env.SUPABASE_SECRET_KEY ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    "mashro3-coop-persistent-auth-secret-v1"
+  );
+}
+
 export class ProjectService {
   private tokens = new Map<string, string>();
   private profileCache = new Map<string, PlayerProfile>();
@@ -68,9 +77,35 @@ export class ProjectService {
   }
 
   private issueToken(userId: string): string {
-    const token = `msh_${crypto.randomBytes(20).toString("hex")}`;
+    const payload = Buffer.from(userId, "utf8").toString("base64url");
+    const sig = crypto.createHmac("sha256", getSessionSecret()).update(payload).digest("hex").slice(0, 32);
+    const token = `msh_v1.${payload}.${sig}`;
     this.tokens.set(token, userId);
     return token;
+  }
+
+  private resolveTokenUserId(token?: string): string | undefined {
+    if (!token) return undefined;
+    const cached = this.tokens.get(token);
+    if (cached) return cached;
+    if (!token.startsWith("msh_v1.")) return undefined;
+    const parts = token.split(".");
+    if (parts.length !== 3) return undefined;
+    const [, payload, sig] = parts;
+    if (!payload || !sig) return undefined;
+    const expected = crypto.createHmac("sha256", getSessionSecret()).update(payload).digest("hex").slice(0, 32);
+    const sigBuf = Buffer.from(sig, "utf8");
+    const expBuf = Buffer.from(expected, "utf8");
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+      return undefined;
+    }
+    try {
+      const userId = Buffer.from(payload, "base64url").toString("utf8");
+      if (userId) this.tokens.set(token, userId);
+      return userId || undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   private sanitizeSkin(skin?: string): CharacterSkinId {
@@ -89,10 +124,23 @@ export class ProjectService {
     return prof;
   }
 
-  public async getSessionByToken(token?: string): Promise<AuthSessionInfo | null> {
-    if (!token) return null;
-    const uid = this.tokens.get(token);
-    if (!uid) return null;
+  public async getSessionByToken(token?: string, guestPlayerId?: string): Promise<AuthSessionInfo | null> {
+    let uid = this.resolveTokenUserId(token);
+    if (!uid && guestPlayerId) {
+      const guestProf = await this.getProfileAsync(guestPlayerId);
+      if (guestProf && guestProf.isGuest) {
+        uid = guestProf.userId;
+        const restoredToken = this.issueToken(uid);
+        const projects = await this.getProjectsForUser(uid);
+        return {
+          token: restoredToken,
+          profile: guestProf,
+          projects,
+          supabaseConfigured: this.isSupabaseConfigured(),
+        };
+      }
+    }
+    if (!token || !uid) return null;
     const profile = await this.getProfileAsync(uid);
     if (!profile) return null;
     const projects = await this.getProjectsForUser(uid);
@@ -105,7 +153,11 @@ export class ProjectService {
   }
 
   public async loginGuest(displayName?: string, selectedSkin?: string): Promise<AuthSessionInfo> {
-    const cleanName = String(displayName || "").trim().slice(0, 24) || "لاعب ضيف";
+    const rawName = String(displayName || "").trim().slice(0, 24);
+    const cleanName =
+      !rawName || rawName === "__auto__" || rawName === "لاعب ضيف"
+        ? await this.db.getNextGuestDisplayName()
+        : rawName;
     const profile = await this.db.upsertPlayer({
       displayName: cleanName,
       selectedSkin: this.sanitizeSkin(selectedSkin),
@@ -127,6 +179,7 @@ export class ProjectService {
     mode: "login" | "register" | "google";
     displayName?: string;
     selectedSkin?: string;
+    guestUserId?: string;
   }): Promise<AuthSessionInfo> {
     const email = String(opts.email || "").trim().toLowerCase();
     if (!email || !email.includes("@")) {
@@ -140,6 +193,9 @@ export class ProjectService {
       }
       if (!opts.password || !existing.passwordHash || !verifyPassword(opts.password, existing.passwordHash)) {
         throw new Error("كلمة المرور غير صحيحة.");
+      }
+      if (opts.guestUserId && opts.guestUserId !== existing.profile.userId) {
+        await this.db.migratePlayerOwnership(opts.guestUserId, existing.profile.userId);
       }
       this.profileCache.set(existing.profile.userId, existing.profile);
       const token = this.issueToken(existing.profile.userId);
@@ -157,6 +213,9 @@ export class ProjectService {
     }
 
     if (existing && opts.mode === "google") {
+      if (opts.guestUserId && opts.guestUserId !== existing.profile.userId) {
+        await this.db.migratePlayerOwnership(opts.guestUserId, existing.profile.userId);
+      }
       this.profileCache.set(existing.profile.userId, existing.profile);
       const token = this.issueToken(existing.profile.userId);
       const projects = await this.getProjectsForUser(existing.profile.userId);
@@ -171,6 +230,22 @@ export class ProjectService {
     const password = String(opts.password || (opts.mode === "google" ? crypto.randomBytes(16).toString("hex") : ""));
     if (password.length < 4) {
       throw new Error("كلمة المرور يجب أن تكون 4 حروف على الأقل.");
+    }
+
+    // Upgrade active guest player in place if registering / linking so all guest projects remain intact
+    if (opts.guestUserId) {
+      const guestProf = await this.getProfileAsync(opts.guestUserId);
+      if (guestProf && guestProf.isGuest) {
+        const linked = await this.linkGuestAccount(guestProf.userId, email, password);
+        const token = this.issueToken(linked.userId);
+        const projects = await this.getProjectsForUser(linked.userId);
+        return {
+          token,
+          profile: linked,
+          projects,
+          supabaseConfigured: this.isSupabaseConfigured(),
+        };
+      }
     }
 
     const fallbackName = email.split("@")[0].slice(0, 20) || "شريك";

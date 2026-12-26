@@ -10,7 +10,7 @@ export function ensureAuthStyles() {
   style.id = "mashro3-auth-clay-styles";
   style.textContent = `
     .auth-canvas {
-      position: fixed; inset: 0; z-index: 5000;
+      position: fixed; inset: 0; z-index: 10500;
       background: radial-gradient(circle at 50% 25%, rgba(242,228,203,0.92), rgba(226,202,167,0.94));
       backdrop-filter: blur(8px);
       display: flex; align-items: center; justify-content: center;
@@ -19,6 +19,9 @@ export function ensureAuthStyles() {
     }
     .auth-card {
       width: min(760px, 96vw);
+      max-height: min(88vh, 740px);
+      display: flex; flex-direction: column;
+      overflow: hidden;
       background: #FFF8EB; border: 3px solid #C4623F; border-radius: 26px;
       padding: 18px 22px; color: #1F4B4F;
       box-shadow: 0 24px 52px rgba(24, 42, 44, 0.28), inset 0 2px 0 rgba(255,255,255,0.9);
@@ -147,12 +150,13 @@ export function renderProfileSetupModal(opts: {
 }): string {
   ensureAuthStyles();
   return `
-    <div class="auth-canvas" id="profile-modal-backdrop" style="z-index:5000;">
+    <div class="auth-canvas" id="profile-modal-backdrop" style="z-index:10500;">
       <div class="auth-card" style="width:min(660px, 95vw);">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+        <div class="clay-modal-head" style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
           <h3 style="margin:0; font-size:18px; font-weight:900;">🎨 تعديل البروفايل والسكين</h3>
           <button class="clay-btn btn-ghost" id="btn-profile-modal-close">إغلاق ✕</button>
         </div>
+        <div class="clay-modal-scroll">
 
         ${
           opts.errorMsg
@@ -192,8 +196,10 @@ export function renderProfileSetupModal(opts: {
             : `<div style="font-size:12px; font-weight:800; color:#1d7a4a; margin-bottom:10px;">✅ حساب مربوط ومؤمّن: ${opts.profile.email || ""}</div>`
         }
 
-        <div style="display:flex; justify-content:flex-end; gap:8px;">
+        <div class="clay-modal-footer" style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; padding-top:8px;">
+          <button class="clay-btn btn-ghost" id="btn-profile-logout" style="padding:7px 14px; font-size:12px; color:#b53d2a;">🚪 تسجيل الخروج / تبديل الحساب</button>
           <button class="clay-btn btn-mint" id="btn-profile-save" style="padding:8px 18px; font-size:13.5px;">حفظ التعديلات ✓</button>
+        </div>
         </div>
       </div>
     </div>

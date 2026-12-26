@@ -18,6 +18,13 @@ import {
   validateCashChange,
 } from "./supermarket";
 import { getFurnitureTierSpec, getNextFurnitureTierSpec } from "./FurnitureUpgradeSystem";
+import { syncAndPickSmartQuests, computeRetroactiveQuestProgress, makeQuestKey, rotateDailyQuests } from "./QuestManager";
+import {
+  CATEGORY_REQUIREMENTS,
+  checkProductOrderAccess,
+  checkProductRestockCompatibility,
+} from "./categoryRequirements";
+import { evaluateShiftClosingTransition, getDoorSignState, getShiftClosingBannerText } from "./ShiftSystem";
 import { buildExteriorStaticColliders, getVehicleWorldAABB, resolveSlidingCircleVsBoxes } from "./exteriorCollision";
 import { pickNonRepetitiveTasks, requiredXP } from "./progression";
 import {
@@ -31,11 +38,18 @@ import {
   CITY_LANDMARKS,
   CITY_SUPERMARKET_LOTS,
   buildExpandedCityColliders,
+  getTrafficSignalState,
   pickBestStoreForPedestrian,
   rankCityStoresLeaderboard,
   resolveLotDef,
+  stepTrafficCyclePhase,
   storeLocalToWorld,
 } from "./cityAndStores";
+import {
+  calcSpecialtySectionsBoost,
+  evaluatePerishableSpoilage,
+  findCheckoutImpulseOffer,
+} from "./SpecialtySectionsLogic";
 import { computeStoreBuildingFootprint } from "./StoreLotLayout";
 import { calcBagCount, calcCashierTip, calcComboMultiplier, validateExactChange, validatePosCardAmount } from "./cashier";
 import {
@@ -403,26 +417,253 @@ describe("supermarket simulator shared formulas", () => {
     assert.ok(spawnD.z > 28);
   });
 
-  it("supports Tier 1->2->3 furniture upgrade specs, capacities, costs, and expanded footprint checks", () => {
+  it("supports Tier 1->2->3 furniture upgrade specs, slot-expansion counts, costs, and expanded footprint checks", () => {
     const t1 = getFurnitureTierSpec("shelf_mint", 1)!;
     const t2 = getNextFurnitureTierSpec("shelf_mint", 1)!;
     const t3 = getNextFurnitureTierSpec("shelf_mint", 2)!;
+    assert.equal(t1.slotCount, 4);
+    assert.equal(t2.slotCount, 8);
+    assert.equal(t3.slotCount, 12);
     assert.equal(t1.slotCapacity, 12);
-    assert.equal(t2.slotCapacity, 24);
-    assert.equal(t3.slotCapacity, 40);
+    assert.equal(t2.slotCapacity, 12);
+    assert.equal(t3.slotCapacity, 12);
     assert.equal(t2.requiredShopLevel, 2);
     assert.equal(t3.requiredShopLevel, 4);
     assert.equal(getNextFurnitureTierSpec("shelf_mint", 3), null);
     assert.ok(t3.dims.w > t2.dims.w && t2.dims.w > t1.dims.w);
 
+    const fridgeT1 = getFurnitureTierSpec("fridge_double", 1)!;
+    const fridgeT2 = getFurnitureTierSpec("fridge_double", 2)!;
     const fridgeT3 = getFurnitureTierSpec("fridge_double", 3)!;
+    assert.equal(fridgeT1.slotCount, 4);
+    assert.equal(fridgeT2.slotCount, 8);
+    assert.equal(fridgeT3.slotCount, 12);
+    assert.equal(fridgeT3.slotCapacity, 12);
+
+    const produceT1 = getFurnitureTierSpec("stand_produce", 1)!;
+    const produceT2 = getFurnitureTierSpec("stand_produce", 2)!;
     const produceT3 = getFurnitureTierSpec("stand_produce", 3)!;
-    assert.equal(fridgeT3.slotCapacity, 40);
+    assert.equal(produceT1.slotCount, 2);
+    assert.equal(produceT2.slotCount, 6);
+    assert.equal(produceT3.slotCount, 9);
     assert.equal(produceT3.starBonusPct, 5);
 
     const starter = createStarterFurniture();
     // Upgrading shelf in clear center space must validate cleanly at Tier 2 & Tier 3
     const tier2Check = validateFurniturePlacement(starter, 10, 4, 4, undefined, "shelf_mint", 0, 2);
     assert.equal(tier2Check.valid, true);
+  });
+
+  it("evaluates retroactive quest progress, skips satisfied starter quests, and never repeats completed IDs", () => {
+    const res = syncAndPickSmartQuests(
+      [],
+      {
+        furniture: [
+          { kind: "shelf_mint", slots: [{ productId: "milk", count: 12, maxCount: 12 }] },
+          { kind: "shelf_mint", slots: [{ productId: "chipsy", count: 12, maxCount: 12 }] },
+          { kind: "shelf_mint", slots: [] },
+        ],
+        unlockedDepartments: ["essentials", "snacks"],
+        gridTier: 1,
+        level: 2,
+        reputation: 40,
+        ambienceScore: 30,
+        starRating: 3.5,
+        cash: 3200,
+        cleanliness: 95,
+        decorCount: 0,
+        cameraInstalled: false,
+        aiCashierHired: false,
+        porterHired: false,
+        completedMilestoneIds: ["m_trash_clean"],
+      },
+      3,
+    );
+    // m_buy_shelf (3 shelves > 1) and m_unlock_license (snacks unlocked) are already satisfied -> auto-skipped!
+    assert.ok(res.newlySkippedStarterIds.includes("m_buy_shelf"));
+    assert.ok(res.newlySkippedStarterIds.includes("m_unlock_license"));
+    assert.equal(res.tasks.length, 3);
+    assert.ok(res.tasks.every((t) => t.milestoneId !== "m_trash_clean"));
+    // m_stock_full should reflect 2/3 full slots retroactively!
+    const stockQuest = res.tasks.find((t) => t.milestoneId === "m_stock_full");
+    assert.ok(stockQuest);
+    assert.equal(stockQuest.progress, 2);
+    assert.equal(stockQuest.completed, false);
+    assert.equal(computeRetroactiveQuestProgress("buy_decor", {
+      furniture: [],
+      unlockedDepartments: ["essentials"],
+      gridTier: 1,
+      level: 1,
+      reputation: 20,
+      ambienceScore: 20,
+      starRating: 3,
+      cash: 1000,
+      cleanliness: 100,
+      decorCount: 2,
+      cameraInstalled: false,
+      aiCashierHired: false,
+      porterHired: false,
+      completedMilestoneIds: [],
+    }), 2);
+  });
+
+  it("handles graceful shift closing until remaining customers finish checkout", () => {
+    const enterClosing = evaluateShiftClosingTransition({
+      shopOpen: true,
+      isClosing: false,
+      shiftTimeLeft: 0,
+      dayClockMinutes: 1260,
+      customersInsideCount: 2,
+      shiftActive: true,
+    });
+    assert.equal(enterClosing.enteredClosingNow, true);
+    assert.equal(enterClosing.nextIsClosing, true);
+    assert.equal(enterClosing.nextShopOpen, false);
+    assert.equal(enterClosing.allowNewSpawns, false);
+    assert.equal(enterClosing.shouldFinalizeShift, false);
+
+    const stillWaiting = evaluateShiftClosingTransition({
+      shopOpen: false,
+      isClosing: true,
+      shiftTimeLeft: 0,
+      dayClockMinutes: 1265,
+      customersInsideCount: 1,
+      shiftActive: true,
+    });
+    assert.equal(stillWaiting.shouldFinalizeShift, false);
+    assert.equal(stillWaiting.nextIsClosing, true);
+
+    const doneNow = evaluateShiftClosingTransition({
+      shopOpen: false,
+      isClosing: true,
+      shiftTimeLeft: 0,
+      dayClockMinutes: 1268,
+      customersInsideCount: 0,
+      shiftActive: true,
+    });
+    assert.equal(doneNow.shouldFinalizeShift, true);
+    assert.equal(doneNow.nextIsClosing, false);
+
+    assert.equal(getDoorSignState(false, true).labelAr, "مغلق — جاري إنهاء الحسابات");
+    assert.ok(getShiftClosingBannerText(2).includes("متبقي: 2"));
+  });
+
+  it("cycles synchronized city traffic lights and evaluates specialty perishable/impulse bonuses", () => {
+    assert.equal(stepTrafficCyclePhase(0), "ew_green");
+    assert.equal(stepTrafficCyclePhase(8500), "ew_amber");
+    assert.equal(stepTrafficCyclePhase(11000), "ns_green");
+    assert.equal(stepTrafficCyclePhase(19000), "ns_amber");
+
+    const ewGreen = getTrafficSignalState("ew_green");
+    assert.equal(ewGreen.ewVehicle, "green");
+    assert.equal(ewGreen.nsVehicle, "red");
+    assert.equal(ewGreen.nsPedWalk, true);
+    assert.equal(ewGreen.ewPedWalk, false);
+
+    const specFurn = [
+      {
+        id: "f_bak",
+        kind: "dept_bakery_oven" as const,
+        gx: 4,
+        gz: 7,
+        rot: 0,
+        productA: "croissant_fresh",
+        countA: 10,
+        productB: "",
+        countB: 0,
+        slots: [{ productId: "croissant_fresh", count: 10, maxCount: 12 }],
+      },
+      {
+        id: "f_ice",
+        kind: "ice_cream_freezer" as const,
+        gx: 8,
+        gz: 2,
+        rot: 0,
+        productA: "ice_cream_cup",
+        countA: 6,
+        productB: "",
+        countB: 0,
+        slots: [{ productId: "ice_cream_cup", count: 6, maxCount: 12 }],
+      },
+    ];
+
+    const appeal = calcSpecialtySectionsBoost(specFurn);
+    assert.equal(appeal.stockedSpecialtyCount, 2);
+    assert.equal(appeal.ambienceBonus, 10);
+
+    // Near checkout (dist <= 3.5 tiles) finds impulse offer; far counter returns null
+    const nearOffer = findCheckoutImpulseOffer(specFurn, { gx: 2, gz: 7 }, 3.5);
+    assert.ok(nearOffer);
+    assert.equal(nearOffer?.productId, "croissant_fresh");
+    assert.equal(findCheckoutImpulseOffer(specFurn, { gx: 0, gz: 0 }, 3.5), null);
+
+    // Perishable spoilage at shift end removes ~35% of unsold fresh bakery/coffee units
+    const spoilage = evaluatePerishableSpoilage(specFurn, () => 12);
+    assert.equal(spoilage.totalSpoiledUnits, 3);
+    assert.ok(spoilage.warningTextAr.includes("تلف 3 وحدة"));
+  });
+
+  it("enforces category licenses, floor equipment requirements, strict 3D restocking & anti-repeat daily quests", () => {
+    assert.equal(CATEGORY_REQUIREMENTS.ice_cream.requiredFurnitureType, "ice_cream_freezer");
+    assert.equal(CATEGORY_REQUIREMENTS.bakery.requiredFurnitureType, "bakery_rack");
+    assert.equal(CATEGORY_REQUIREMENTS.coffee.requiredFurnitureType, "coffee_station");
+
+    const starterFurn = createStarterFurniture();
+    // Ice cream locked by license initially
+    const licLock = checkProductOrderAccess("kimo_kono", ["dairy_drinks", "snacks_grocery"], starterFurn);
+    assert.equal(licLock.allowed, false);
+    assert.equal(licLock.lockReason, "license");
+
+    // Unlocked license without physical freezer -> locked by equipment
+    const eqLock = checkProductOrderAccess("kimo_kono", ["dairy_drinks", "snacks_grocery", "ice_cream"], starterFurn);
+    assert.equal(eqLock.allowed, false);
+    assert.equal(eqLock.lockReason, "equipment");
+
+    // With physical ice_cream_freezer active -> allowed
+    const withFreezer = [
+      ...starterFurn,
+      { id: "f_ice", kind: "ice_cream_freezer" as const, gx: 4, gz: 4, rot: 0, productA: "", countA: 0, productB: "", countB: 0 },
+    ];
+    const okOrder = checkProductOrderAccess("kimo_kono", ["dairy_drinks", "snacks_grocery", "ice_cream"], withFreezer);
+    assert.equal(okOrder.allowed, true);
+
+    // Strict restock rules: Kimo Kono rejected on shelf/fridge, allowed only on ice_cream_freezer
+    const badRestock = checkProductRestockCompatibility("kimo_kono", "shelf_mint", "كيمو كونو");
+    assert.equal(badRestock.allowed, false);
+    assert.ok(badRestock.reasonAr?.includes("ثلاجة آيس كريم"));
+    assert.equal(checkProductRestockCompatibility("kimo_kono", "ice_cream_freezer").allowed, true);
+
+    const badCoffee = checkProductRestockCompatibility("nescafe_classic", "fridge_double", "نسكافيه كلاسيك");
+    assert.equal(badCoffee.allowed, false);
+    assert.equal(checkProductRestockCompatibility("nescafe_classic", "coffee_station").allowed, true);
+    assert.equal(checkProductRestockCompatibility("molto_croissant", "bakery_rack").allowed, true);
+
+    // Daily quest rotation excludes previous day quests and respects composite quest key
+    assert.equal(makeQuestKey(3, "m_buy_shelf"), "day_3:m_buy_shelf");
+    const day2 = rotateDailyQuests(
+      2,
+      {
+        furniture: starterFurn,
+        unlockedDepartments: ["essentials"],
+        unlockedCategories: ["dairy_drinks", "snacks_grocery"],
+        gridTier: 1,
+        level: 2,
+        reputation: 25,
+        ambienceScore: 38,
+        starRating: 3.2,
+        cash: 4000,
+        cleanliness: 82,
+        decorCount: 0,
+        cameraInstalled: false,
+        aiCashierHired: false,
+        porterHired: false,
+        completedMilestoneIds: [],
+      },
+      ["m_buy_shelf", "m_stock_full", "m_order_wholesale"],
+      3,
+    );
+    assert.equal(day2.tasks.length, 3);
+    assert.ok(!day2.tasks.some((t) => t.milestoneId === "m_buy_shelf"));
+    assert.ok(day2.tasks.every((t) => t.dayNumber === 2 && !t.claimed));
   });
 });

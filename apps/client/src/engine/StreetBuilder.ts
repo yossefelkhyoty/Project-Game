@@ -10,15 +10,19 @@ import {
   buildExpandedCityColliders,
   buildExteriorStaticColliders,
   computeStoreBuildingFootprint,
+  getDoorSignState,
   getGridSizeForTier,
   getShopFloorBoundsForGrid,
-  getVehicleWorldAABB,
   resolveLotDef,
   storeLocalToWorld,
   type CityStoreSummary,
   type SupermarketLotId,
 } from "@mashro3/shared";
 import { CityMapBuilder } from "./CityMapBuilder";
+import { CityTrafficSystem } from "./CityTrafficSystem";
+import { StreetCleanerController } from "./CleanerNPCSystem";
+import { DeliverySystem } from "./DeliverySystem";
+import { DumpsterSystem } from "./DumpsterSystem";
 import type { PlotSnapshot } from "@mashro3/shared/types";
 import {
   buildCafeAlleySet,
@@ -37,7 +41,6 @@ import {
   addPottedPlant,
   type AwningTheme,
   type RoofStyle,
-  type VehicleKind,
 } from "./CityArchitecture";
 import { createArabicLabelSprite } from "./FloatingLabelFactory";
 import { createSupermarketBuilding } from "./StorefrontBuilder";
@@ -74,27 +77,6 @@ export interface StreetCollider {
   maxZ: number;
   /** Optional height used by the camera spring arm; gameplay collision is 2D. */
   maxY?: number;
-}
-
-export interface MovingCar {
-  kind: VehicleKind;
-  obj: THREE.Object3D;
-  body: THREE.Group;
-  wheels: THREE.Object3D[];
-  brakeLights: THREE.MeshStandardMaterial[];
-  wheelRadius: number;
-  waypoints: Array<[number, number]>;
-  wpIdx: number;
-  cruiseSpeed: number;
-  curSpeed: number;
-  yaw: number;
-  mode: "loop" | "line";
-  axis?: "x" | "z";
-  dir?: number;
-  minBound?: number;
-  maxBound?: number;
-  blockedTime?: number;
-  bypassTime?: number;
 }
 
 interface BuildingSlotDef {
@@ -140,7 +122,10 @@ export class StreetBuilder {
   public interactables: THREE.Object3D[] = [];
   public plotEntries = new Map<string, PlotMeshEntry>();
   public deliveryBoxesGroup = new THREE.Group();
-  public cars: MovingCar[] = [];
+  public deliverySystem = new DeliverySystem();
+  public dumpsterSystem!: DumpsterSystem;
+  public trafficSystem!: CityTrafficSystem;
+  public streetCleanerSystem!: StreetCleanerController;
   public fountainWater?: THREE.Mesh;
   public heroSignMesh?: THREE.Mesh;
   public openSignMesh?: THREE.Mesh;
@@ -167,9 +152,15 @@ export class StreetBuilder {
   constructor(scene: THREE.Scene) {
     scene.add(this.root);
     this.root.add(this.deliveryBoxesGroup);
+    this.root.add(this.deliverySystem.group);
     this.root.add(this.heroRoofGroup);
+    this.dumpsterSystem = new DumpsterSystem(this.root);
+    this.trafficSystem = new CityTrafficSystem(this.root);
+    this.streetCleanerSystem = new StreetCleanerController(this.root);
     this.buildEnvironmentLights();
-    this.cityMap = new CityMapBuilder(this.root);
+    this.cityMap = new CityMapBuilder(this.root, (lotId, lid, body) =>
+      this.dumpsterSystem.registerLot(lotId, lid, body),
+    );
     this.buildCentralFountainPlaza();
     this.buildHeroSupermarketShell();
     this.buildSignatureCityBuildings();
@@ -418,10 +409,12 @@ export class StreetBuilder {
     dumpster.add(binTag);
     binBody.userData = {
       action: "dispose_dumpster",
-      labelAr: "🗑️ اضغط لرمي الكرتونة الفاضية في الصندوق",
+      lotId: "lot_A",
+      labelAr: "رمي الكرتونة في صندوق الزبالة 🗑️",
     };
     heroGroup.add(dumpster);
     this.interactables.push(binBody);
+    this.dumpsterSystem.registerLot("lot_A", this.dumpsterLid, binBody);
 
     // Exterior Mounted AC Condenser Unit (`util_ac_unit`) on front-right exterior storefront wall
     this.outdoorAcGroup = new THREE.Group();
@@ -660,16 +653,19 @@ export class StreetBuilder {
     if (this.outdoorAcGroup) this.outdoorAcGroup.visible = installed;
   }
 
-  public animateDumpsterDispose() {
+  public animateDumpsterDispose(lotId: SupermarketLotId = this.activeLiveLotId) {
     this.dumpsterLidTimer = 1.1;
+    this.dumpsterSystem.animateDispose(lotId);
   }
 
-  public setInteriorTopDownView(active: boolean) {
-    this.heroRoofGroup.visible = !active;
+  public setInteriorTopDownView(active: boolean, insideShop = active) {
+    const hideLotARoof = active || (insideShop && this.activeLiveLotId === "lot_A");
+    this.heroRoofGroup.visible = !hideLotARoof;
     if (this.heroSignMesh) {
-      this.heroSignMesh.visible = !active;
+      this.heroSignMesh.visible = !hideLotARoof;
     }
-    if (active) {
+    this.cityMap.setInteriorCutaway(this.activeLiveLotId, insideShop, active);
+    if (hideLotARoof) {
       this.heroFacadeTier3.visible = false;
     } else {
       this.lastFacadeSig = "";
@@ -712,11 +708,15 @@ export class StreetBuilder {
     this.setAcUnitInstalled(ac);
   }
 
-  public setShopOpenSign(isOpen: boolean) {
+  public setShopOpenSign(isOpen: boolean, isClosing = false) {
     if (!this.openSignMesh) return;
-    const tex = isOpen
-      ? makeSignTexture("🟢 مفتوح", "أهلاً بالزباين", "#1f6c4a", "#E8FFDE")
-      : makeSignTexture("🔴 مغلق", "اضغط للفتح", "#7a231c", "#FFE4B5");
+    const sign = getDoorSignState(isOpen, isClosing);
+    const bgHex =
+      sign.badgeMode === "closing" ? "#9C5214" : sign.badgeMode === "open" ? "#1f6c4a" : "#7a231c";
+    const fgHex =
+      sign.badgeMode === "closing" ? "#FFF2D6" : sign.badgeMode === "open" ? "#E8FFDE" : "#FFE4B5";
+    const icon = sign.badgeMode === "closing" ? "🟠" : sign.badgeMode === "open" ? "🟢" : "🔴";
+    const tex = makeSignTexture(`${icon} ${sign.labelAr}`, sign.subAr, bgHex, fgHex);
     const mat = this.openSignMesh.material as THREE.MeshStandardMaterial;
     mat.map = tex;
     mat.emissiveMap = tex;
@@ -1074,10 +1074,16 @@ export class StreetBuilder {
     }
   }
 
+  public setTrafficLightPhase(phase: string) {
+    this.trafficSystem.setTrafficPhase(phase);
+  }
+
+  public canPedestrianCross(crossingRoadAxis: "ew" | "ns"): boolean {
+    return this.trafficSystem.canPedestrianCross(crossingRoadAxis);
+  }
+
   public getDynamicVehicleColliders(): StreetCollider[] {
-    return this.cars.map((car) =>
-      getVehicleWorldAABB(car.obj.position.x, car.obj.position.z, car.yaw, car.kind, `moving_${car.kind}`),
-    );
+    return this.trafficSystem.getDynamicColliders();
   }
 
   public syncSidewalkBoxes(
@@ -1170,250 +1176,14 @@ export class StreetBuilder {
       propObj.renderOrder = Math.round((sp.z + 40) * 100);
       this.root.add(propObj);
     }
-
-    // Dynamic Right-Hand-Drive City Traffic:
-    // 5 vehicles drive closed turning loops around the Central Plaza & blocks,
-    // 4 vehicles cruise the full avenues — all with braking, wheel spin, & corner roll!
-    const ccwPlazaLoop: Array<[number, number]> = [
-      [19.1, -1.1],
-      [-19.1, -1.1],
-      [-19.1, 28.1],
-      [19.1, 28.1],
-    ];
-    const cwInnerLoop: Array<[number, number]> = [
-      [-15.9, 2.1],
-      [15.9, 2.1],
-      [15.9, 24.9],
-      [-15.9, 24.9],
-    ];
-
-    const loopVehicles: Array<{
-      kind: VehicleKind;
-      waypoints: Array<[number, number]>;
-      startWp: number;
-      t: number;
-      speed: number;
-    }> = [
-      { kind: "van_mint", waypoints: ccwPlazaLoop, startWp: 0, t: 0.25, speed: 6.2 },
-      { kind: "car_pink", waypoints: ccwPlazaLoop, startWp: 2, t: 0.4, speed: 7.4 },
-      { kind: "scooter_red", waypoints: ccwPlazaLoop, startWp: 1, t: 0.55, speed: 8.4 },
-      { kind: "sedan_teal", waypoints: cwInnerLoop, startWp: 0, t: 0.2, speed: 7.0 },
-      { kind: "van_tan", waypoints: cwInnerLoop, startWp: 2, t: 0.45, speed: 5.8 },
-    ];
-
-    for (const lv of loopVehicles) {
-      const built = buildStyledVehicle(lv.kind, true);
-      const a = lv.waypoints[lv.startWp];
-      const b = lv.waypoints[(lv.startWp + 1) % lv.waypoints.length];
-      const sx = THREE.MathUtils.lerp(a[0], b[0], lv.t);
-      const sz = THREE.MathUtils.lerp(a[1], b[1], lv.t);
-      const yaw = Math.atan2(b[0] - a[0], b[1] - a[1]);
-
-      built.root.position.set(sx, 0.06, sz);
-      built.root.rotation.y = yaw;
-      this.root.add(built.root);
-
-      this.cars.push({
-        kind: lv.kind,
-        obj: built.root,
-        body: built.body,
-        wheels: built.wheels,
-        brakeLights: built.brakeLights,
-        wheelRadius: built.wheelRadius,
-        waypoints: lv.waypoints,
-        wpIdx: (lv.startWp + 1) % lv.waypoints.length,
-        cruiseSpeed: lv.speed,
-        curSpeed: lv.speed * 0.6,
-        yaw,
-        mode: "loop",
-      });
-    }
-
-    const lineVehicles: Array<{
-      kind: VehicleKind;
-      axis: "x" | "z";
-      lane: number;
-      start: number;
-      dir: number;
-      speed: number;
-      minBound: number;
-      maxBound: number;
-    }> = [
-      // Right-hand aligned expanded avenues so city traffic patrols across all blocks
-      { kind: "sedan_teal", axis: "x", lane: 2.35, start: -52, dir: 1, speed: 7.4, minBound: -66, maxBound: 66 },
-      { kind: "van_tan", axis: "x", lane: 28.35, start: 44, dir: 1, speed: 6.2, minBound: -66, maxBound: 66 },
-      { kind: "van_mint", axis: "x", lane: -21.65, start: 12, dir: -1, speed: 6.8, minBound: -66, maxBound: 66 },
-      { kind: "car_pink", axis: "x", lane: 54.35, start: -24, dir: 1, speed: 7.0, minBound: -66, maxBound: 66 },
-      { kind: "scooter_red", axis: "z", lane: -19.35, start: -17, dir: 1, speed: 8.6, minBound: -39, maxBound: 66 },
-      { kind: "car_pink", axis: "z", lane: 19.35, start: 38, dir: -1, speed: 7.5, minBound: -39, maxBound: 66 },
-      { kind: "scooter_red", axis: "z", lane: 47.35, start: -12, dir: 1, speed: 8.4, minBound: -39, maxBound: 66 },
-      { kind: "van_tan", axis: "z", lane: -47.35, start: 22, dir: -1, speed: 6.1, minBound: -39, maxBound: 66 },
-    ];
-
-    for (const v of lineVehicles) {
-      const built = buildStyledVehicle(v.kind, true);
-      const yaw =
-        v.axis === "x"
-          ? v.dir > 0
-            ? Math.PI / 2
-            : -Math.PI / 2
-          : v.dir > 0
-            ? 0
-            : Math.PI;
-      if (v.axis === "x") {
-        built.root.position.set(v.start, 0.06, v.lane);
-      } else {
-        built.root.position.set(v.lane, 0.06, v.start);
-      }
-      built.root.rotation.y = yaw;
-      this.root.add(built.root);
-      this.cars.push({
-        kind: v.kind,
-        obj: built.root,
-        body: built.body,
-        wheels: built.wheels,
-        brakeLights: built.brakeLights,
-        wheelRadius: built.wheelRadius,
-        waypoints: [],
-        wpIdx: 0,
-        cruiseSpeed: v.speed,
-        curSpeed: v.speed * 0.7,
-        yaw,
-        mode: "line",
-        axis: v.axis,
-        dir: v.dir,
-        minBound: v.minBound,
-        maxBound: v.maxBound,
-      });
-    }
   }
 
   public update(dt: number, elapsed: number, playerPos?: THREE.Vector3) {
     const safeDt = Math.max(0.001, Math.min(0.05, dt || 0.016));
-    for (let i = 0; i < this.cars.length; i++) {
-      const car = this.cars[i];
-      const pos = car.obj.position;
-      const fwdX = Math.sin(car.yaw);
-      const fwdZ = Math.cos(car.yaw);
-
-      if ((car.bypassTime ?? 0) > 0) {
-        car.bypassTime = Math.max(0, (car.bypassTime ?? 0) - safeDt);
-      }
-
-      // Check forward clearance ONLY for same-heading vehicles ahead (never head-on/cross deadlocks!)
-      let blocked = false;
-      if ((car.bypassTime ?? 0) <= 0) {
-        for (let j = 0; j < this.cars.length; j++) {
-          if (i === j) continue;
-          const otherCar = this.cars[j];
-          const other = otherCar.obj.position;
-          const dx = other.x - pos.x;
-          const dz = other.z - pos.z;
-          const distSq = dx * dx + dz * dz;
-          if (distSq < 34 && distSq > 0.01) {
-            const dist = Math.sqrt(distSq);
-            const forwardDot = (dx * fwdX + dz * fwdZ) / dist;
-            const otherFwdX = Math.sin(otherCar.yaw);
-            const otherFwdZ = Math.cos(otherCar.yaw);
-            const headingDot = fwdX * otherFwdX + fwdZ * otherFwdZ;
-            // Only brake for cars ahead moving in a compatible direction or very close in front
-            if (forwardDot > 0.78 && ((headingDot > 0.4 && dist < 5.4) || dist < 3.1)) {
-              blocked = true;
-              break;
-            }
-          }
-        }
-        if (!blocked && playerPos) {
-          const dx = playerPos.x - pos.x;
-          const dz = playerPos.z - pos.z;
-          const distSq = dx * dx + dz * dz;
-          if (distSq < 18 && distSq > 0.01) {
-            const dist = Math.sqrt(distSq);
-            const forwardDot = (dx * fwdX + dz * fwdZ) / dist;
-            if (forwardDot > 0.8 && dist < 4.0) {
-              blocked = true;
-            }
-          }
-        }
-      }
-
-      // Deadlock breaker: if stopped > 1.3s at an intersection, smoothly creep through
-      if (blocked && car.curSpeed < 0.8) {
-        car.blockedTime = (car.blockedTime ?? 0) + safeDt;
-        if (car.blockedTime > 1.35) {
-          car.blockedTime = 0;
-          car.bypassTime = 1.75;
-          blocked = false;
-        }
-      } else {
-        car.blockedTime = 0;
-      }
-
-      let turnRate = 0;
-      if (car.mode === "loop" && car.waypoints.length > 0) {
-        const wp = car.waypoints[car.wpIdx];
-        const dx = wp[0] - pos.x;
-        const dz = wp[1] - pos.z;
-        const dist = Math.hypot(dx, dz);
-        if (dist < 2.2) {
-          car.wpIdx = (car.wpIdx + 1) % car.waypoints.length;
-        }
-        const nextWp = car.waypoints[car.wpIdx];
-        const desiredYaw = Math.atan2(nextWp[0] - pos.x, nextWp[1] - pos.z);
-        let diff = desiredYaw - car.yaw;
-        while (diff > Math.PI) diff -= Math.PI * 2;
-        while (diff < -Math.PI) diff += Math.PI * 2;
-        const step = Math.min(1, safeDt * 5.6) * diff;
-        car.yaw += step;
-        turnRate = THREE.MathUtils.clamp(diff, -1, 1);
-      }
-
-      // Smooth braking / corner slow-down / acceleration
-      const cornerFactor = Math.abs(turnRate) > 0.25 ? 0.65 : 1.0;
-      const targetSpeed = blocked ? 0 : car.cruiseSpeed * cornerFactor;
-      const prevSpeed = car.curSpeed;
-      car.curSpeed = THREE.MathUtils.lerp(
-        car.curSpeed,
-        targetSpeed,
-        1 - Math.exp(-safeDt * (blocked ? 7.5 : 3.6)),
-      );
-      const isBraking = blocked || car.curSpeed < prevSpeed - 0.02;
-
-      // Advance position along actual heading
-      if (car.mode === "loop") {
-        pos.x += Math.sin(car.yaw) * car.curSpeed * safeDt;
-        pos.z += Math.cos(car.yaw) * car.curSpeed * safeDt;
-      } else if (car.axis === "x") {
-        pos.x += (car.dir ?? 1) * car.curSpeed * safeDt;
-        if (pos.x > (car.maxBound ?? 39)) pos.x = car.minBound ?? -39;
-        if (pos.x < (car.minBound ?? -39)) pos.x = car.maxBound ?? 39;
-      } else {
-        pos.z += (car.dir ?? 1) * car.curSpeed * safeDt;
-        if (pos.z > (car.maxBound ?? 47)) pos.z = car.minBound ?? -21;
-        if (pos.z < (car.minBound ?? -21)) pos.z = car.maxBound ?? 47;
-      }
-
-      car.obj.rotation.y = car.yaw;
-
-      // Spin wheels proportionally to speed
-      const wheelSpin = (car.curSpeed * safeDt) / Math.max(0.1, car.wheelRadius);
-      for (const w of car.wheels) {
-        w.rotation.x += wheelSpin;
-      }
-
-      // Realistic suspension pitch, corner roll & subtle engine idle vibration
-      const targetRoll = -turnRate * 0.08 * (car.curSpeed / Math.max(1, car.cruiseSpeed));
-      const targetPitch = isBraking ? 0.04 : -(car.curSpeed / Math.max(1, car.cruiseSpeed)) * 0.015;
-      car.body.rotation.z = THREE.MathUtils.lerp(car.body.rotation.z, targetRoll, Math.min(1, safeDt * 8));
-      car.body.rotation.x = THREE.MathUtils.lerp(car.body.rotation.x, targetPitch, Math.min(1, safeDt * 8));
-      car.body.position.y = Math.sin(elapsed * 18 + i * 2) * (car.curSpeed > 0.4 ? 0.008 : 0.003);
-
-      // Glow brake lights bright red when slowing or stopped!
-      const brakeGlow = isBraking ? 1.55 : 0.32;
-      for (const bm of car.brakeLights) {
-        bm.emissiveIntensity = THREE.MathUtils.lerp(bm.emissiveIntensity, brakeGlow, Math.min(1, safeDt * 10));
-      }
-    }
+    this.deliverySystem.update(safeDt, elapsed);
+    this.dumpsterSystem.update(safeDt);
+    this.trafficSystem.update(safeDt, elapsed, playerPos);
+    this.streetCleanerSystem.update(safeDt, elapsed);
     if (this.outdoorAcFan && this.outdoorAcGroup?.visible) {
       this.outdoorAcFan.rotation.z += safeDt * 7.5;
     }

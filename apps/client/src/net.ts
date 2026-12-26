@@ -13,8 +13,14 @@ import type {
 } from "@mashro3/shared";
 import type { BusinessType, RoleId } from "@mashro3/shared/types";
 import {
+  clearGuestSessionKeys,
+  clearRememberedAuth,
   clearStoredPlayerId,
+  loadGuestSessionKeys,
+  loadRememberedAuth,
   purgeLegacyLocalSavedData,
+  saveGuestSessionKeys,
+  saveRememberedAuth,
   saveStoredPlayerId,
 } from "./services/ProjectPersistence";
 
@@ -54,6 +60,7 @@ class NetworkClient {
   public role: RoleId = "manager";
   public selectedSkin: CharacterSkinId = "manager";
   public authToken: string | null = localStorage.getItem(AUTH_TOKEN_KEY);
+  public autoRestoredName: string | null = null;
   public profile: PlayerProfile | null = null;
   public projects: ProjectSummary[] = [];
   public activeProject: ProjectSummary | null = null;
@@ -90,6 +97,20 @@ class NetworkClient {
     this.playerName = session.profile.displayName || this.playerName;
     this.selectedSkin = session.profile.selectedSkin || "manager";
     saveStoredPlayerId(session.profile.userId);
+    if (session.profile.isGuest) {
+      saveGuestSessionKeys(session.profile.userId, session.token);
+    } else {
+      clearGuestSessionKeys();
+    }
+    saveRememberedAuth({
+      playerId: session.profile.userId,
+      token: session.token,
+      guestToken: session.profile.isGuest ? session.token : undefined,
+      displayName: session.profile.displayName,
+      selectedSkin: session.profile.selectedSkin || "mr_hazem",
+      isGuest: Boolean(session.profile.isGuest),
+      savedAt: Date.now(),
+    });
     try {
       localStorage.setItem(AUTH_TOKEN_KEY, session.token);
     } catch {
@@ -106,14 +127,33 @@ class NetworkClient {
   }
 
   async restoreAuthSession(): Promise<AuthSessionInfo | null> {
-    if (!this.authToken) return null;
+    const { guestPlayerId, guestToken } = loadGuestSessionKeys();
+    const remembered = loadRememberedAuth();
+    const token = this.authToken || remembered?.token || guestToken;
+    const fallbackGuestId = guestPlayerId || (remembered?.isGuest ? remembered.playerId : null);
+    if (!token && !fallbackGuestId) return null;
     try {
-      const session = await this.requestJson<AuthSessionInfo>(
-        `/api/auth/session?token=${encodeURIComponent(this.authToken)}`,
-      );
+      const q = new URLSearchParams();
+      if (token) q.set("token", token);
+      if (fallbackGuestId) q.set("guestPlayerId", fallbackGuestId);
+      const session = await this.requestJson<AuthSessionInfo>(`/api/auth/session?${q.toString()}`);
       this.applySession(session);
+      this.autoRestoredName = session.profile.displayName || null;
       return session;
     } catch {
+      // If dev server restarted in-memory without Supabase and only a guest existed locally, recover the guest seamlessly
+      if (remembered?.isGuest && remembered.displayName) {
+        try {
+          const recovered = await this.loginGuest(
+            remembered.displayName,
+            remembered.selectedSkin as CharacterSkinId,
+          );
+          this.autoRestoredName = recovered.profile.displayName || null;
+          return recovered;
+        } catch {
+          // Server unreachable
+        }
+      }
       this.authToken = null;
       this.profile = null;
       try {
@@ -141,9 +181,13 @@ class NetworkClient {
     displayName?: string;
     selectedSkin?: CharacterSkinId;
   }): Promise<AuthSessionInfo> {
+    const { guestPlayerId } = loadGuestSessionKeys();
     const session = await this.requestJson<AuthSessionInfo>("/api/auth/login", {
       method: "POST",
-      body: JSON.stringify(opts),
+      body: JSON.stringify({
+        ...opts,
+        guestUserId: guestPlayerId || (this.profile?.isGuest ? this.profile.userId : undefined),
+      }),
     });
     this.applySession(session);
     return session;
@@ -156,6 +200,17 @@ class NetworkClient {
       body: JSON.stringify({ userId: this.profile.userId, email, password }),
     });
     this.profile = res.profile;
+    clearGuestSessionKeys();
+    if (this.authToken) {
+      saveRememberedAuth({
+        playerId: res.profile.userId,
+        token: this.authToken,
+        displayName: res.profile.displayName,
+        selectedSkin: res.profile.selectedSkin,
+        isGuest: false,
+        savedAt: Date.now(),
+      });
+    }
     return res.profile;
   }
 
@@ -172,6 +227,17 @@ class NetworkClient {
     this.profile = res.profile;
     this.playerName = res.profile.displayName;
     this.selectedSkin = res.profile.selectedSkin;
+    if (this.authToken) {
+      saveRememberedAuth({
+        playerId: res.profile.userId,
+        token: this.authToken,
+        guestToken: res.profile.isGuest ? this.authToken : undefined,
+        displayName: res.profile.displayName,
+        selectedSkin: res.profile.selectedSkin,
+        isGuest: Boolean(res.profile.isGuest),
+        savedAt: Date.now(),
+      });
+    }
     return res.profile;
   }
 
@@ -237,12 +303,15 @@ class NetworkClient {
 
   logoutAuth() {
     this.authToken = null;
+    this.autoRestoredName = null;
     this.profile = null;
     this.myFriendCode = "";
     this.friends = [];
     this.projects = [];
     this.activeProject = null;
     clearStoredPlayerId();
+    clearGuestSessionKeys();
+    clearRememberedAuth();
     try {
       localStorage.removeItem(AUTH_TOKEN_KEY);
       localStorage.removeItem(RECONN_TOKEN_KEY);
@@ -295,6 +364,8 @@ class NetworkClient {
   }
 
   async fetchCityRoom(code: string): Promise<{
+    roomId?: string;
+    cityCode?: string;
     cityRoomKey: string;
     inviteCode: string;
     cityName: string;
@@ -309,18 +380,22 @@ class NetworkClient {
     plotId?: string,
     projectId?: string,
     cityOpts?: {
+      roomId?: string;
       cityRoomKey?: string;
       joinMode?: MultiplayerJoinMode;
       lotId?: SupermarketLotId;
       targetStoreId?: string;
       shopName?: string;
+      requireExisting?: boolean;
     },
   ): Promise<Room> {
     const resolvedProjectId = projectId || this.activeProject?.id || groupId;
-    const resolvedCityKey =
-      cityOpts?.cityRoomKey?.trim().toUpperCase() ||
+    const rawCityInput =
+      cityOpts?.cityRoomKey ||
+      this.activeProject?.cityRoomKey ||
       this.activeProject?.inviteCode ||
       resolvedProjectId;
+    const resolvedCityKey = String(rawCityInput).trim().toUpperCase();
     if (this.shopRoom) {
       await this.shopRoom.leave();
     }
@@ -328,7 +403,7 @@ class NetworkClient {
     // Attempt Colyseus reconnectionToken recovery if dropped within the last 24 seconds
     try {
       const rawReconn = localStorage.getItem(RECONN_TOKEN_KEY);
-      if (rawReconn) {
+      if (rawReconn && !cityOpts?.roomId) {
         const parsed = JSON.parse(rawReconn) as {
           projectId?: string;
           cityRoomKey?: string;
@@ -351,25 +426,52 @@ class NetworkClient {
         }
       }
     } catch {
-      // Reconnect window expired or room restarted; fall through to joinOrCreate
+      // Reconnect window expired or room restarted; fall through to joinById / joinOrCreate
     }
 
-    this.shopRoom = await this.withRetry(() =>
-      this.client.joinOrCreate("shop", {
-        projectId: resolvedProjectId,
-        groupId,
-        plotId,
-        cityRoomKey: resolvedCityKey,
-        joinMode: cityOpts?.joinMode || "coop",
-        lotId: cityOpts?.lotId,
-        targetStoreId: cityOpts?.targetStoreId,
-        shopName: cityOpts?.shopName,
-        playerName: this.profile?.displayName || this.playerName,
-        role: this.role,
-        userId: this.profile?.userId || "",
-        selectedSkin: this.profile?.selectedSkin || this.selectedSkin || this.role,
-      }),
-    );
+    let targetRoomId = cityOpts?.roomId;
+    if (!targetRoomId && resolvedCityKey) {
+      try {
+        const liveDir = await this.fetchCityRoom(resolvedCityKey);
+        if (liveDir?.roomId) targetRoomId = liveDir.roomId;
+      } catch (err) {
+        if (cityOpts?.requireExisting) {
+          throw new Error((err as Error).message || "كود المدينة غير صحيح أو غير نشط");
+        }
+      }
+    }
+
+    const joinPayload = {
+      projectId: resolvedProjectId,
+      groupId,
+      plotId,
+      cityCode: resolvedCityKey,
+      cityRoomKey: resolvedCityKey,
+      joinMode: cityOpts?.joinMode || "coop",
+      lotId: cityOpts?.lotId,
+      targetStoreId: cityOpts?.targetStoreId,
+      shopName: cityOpts?.shopName,
+      playerName: this.profile?.displayName || this.playerName,
+      role: this.role,
+      userId: this.profile?.userId || "",
+      selectedSkin: this.profile?.selectedSkin || this.selectedSkin || this.role,
+    };
+
+    if (targetRoomId) {
+      try {
+        this.shopRoom = await this.withRetry(() => this.client.joinById(targetRoomId!, joinPayload), 2);
+      } catch (err) {
+        if (cityOpts?.requireExisting) {
+          throw new Error("تعذر الانضمام لكود المدينة — تأكد أن السيرفر أو الغرفة ما زالت نشطة");
+        }
+        this.shopRoom = await this.withRetry(() => this.client.joinOrCreate("shop", joinPayload));
+      }
+    } else {
+      if (cityOpts?.requireExisting) {
+        throw new Error("كود المدينة غير صحيح أو غير نشط");
+      }
+      this.shopRoom = await this.withRetry(() => this.client.joinOrCreate("shop", joinPayload));
+    }
     this.reconnectionStatus = "connected";
     this.saveShopReconnectionToken(resolvedProjectId, this.shopRoom.reconnectionToken);
 

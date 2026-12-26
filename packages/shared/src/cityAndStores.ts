@@ -439,6 +439,15 @@ export function buildExpandedCityColliders(
         maxY: 4.5,
         tag: `${lotId}_backroom`,
       },
+      // Outdoor Wheeled Trash Dumpster matching StorefrontBuilder (-5.7, frontWallZ + 1.0)
+      {
+        minX: -6.42,
+        maxX: -4.98,
+        minZ: fp.frontWallZ + 0.47,
+        maxZ: fp.frontWallZ + 1.53,
+        maxY: 1.5,
+        tag: `${lotId}_dumpster`,
+      },
     ];
     for (const lb of localBoxes) {
       boxes.push(transformLocalBoxToWorld(lb, lot));
@@ -556,4 +565,48 @@ export function rankCityStoresLeaderboard(
   });
 
   return scored.map((entry, idx) => ({ ...entry, rank: idx + 1 }));
+}
+
+export type TrafficLightPhase = "ew_green" | "ew_amber" | "ns_green" | "ns_amber";
+
+export const TRAFFIC_LIGHT_CYCLE: ReadonlyArray<{ phase: TrafficLightPhase; durationMs: number }> = [
+  { phase: "ew_green", durationMs: 8000 },
+  { phase: "ew_amber", durationMs: 2200 },
+  { phase: "ns_green", durationMs: 8000 },
+  { phase: "ns_amber", durationMs: 2200 },
+];
+
+export interface TrafficSignalState {
+  phase: TrafficLightPhase;
+  ewVehicle: "green" | "amber" | "red";
+  nsVehicle: "green" | "amber" | "red";
+  ewPedWalk: boolean;
+  nsPedWalk: boolean;
+}
+
+export function getTrafficSignalState(phaseRaw?: string): TrafficSignalState {
+  const phase: TrafficLightPhase =
+    phaseRaw === "ew_amber" || phaseRaw === "ns_green" || phaseRaw === "ns_amber"
+      ? phaseRaw
+      : "ew_green";
+  if (phase === "ew_green") {
+    return { phase, ewVehicle: "green", nsVehicle: "red", ewPedWalk: false, nsPedWalk: true };
+  }
+  if (phase === "ew_amber") {
+    return { phase, ewVehicle: "amber", nsVehicle: "red", ewPedWalk: false, nsPedWalk: false };
+  }
+  if (phase === "ns_green") {
+    return { phase, ewVehicle: "red", nsVehicle: "green", ewPedWalk: true, nsPedWalk: false };
+  }
+  return { phase, ewVehicle: "red", nsVehicle: "amber", ewPedWalk: false, nsPedWalk: false };
+}
+
+export function stepTrafficCyclePhase(elapsedMs: number): TrafficLightPhase {
+  const totalMs = TRAFFIC_LIGHT_CYCLE.reduce((s, c) => s + c.durationMs, 0);
+  let cursor = ((Math.round(elapsedMs) % totalMs) + totalMs) % totalMs;
+  for (const step of TRAFFIC_LIGHT_CYCLE) {
+    if (cursor < step.durationMs) return step.phase;
+    cursor -= step.durationMs;
+  }
+  return "ew_green";
 }

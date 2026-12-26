@@ -42,6 +42,7 @@ export class DeliveryOrderState extends Schema {
   @type("string") emoji = "📦";
   @type("number") units = 12;
   @type("number") secondsLeft = 12;
+  @type("number") totalSeconds = 12;
 }
 
 export class SidewalkBoxState extends Schema {
@@ -113,6 +114,7 @@ export class ShopPlayerState extends Schema {
   @type("string") role: RoleId = "ops";
   @type("number") x = 0;
   @type("number") z = 3.2;
+  @type("number") yaw = 0;
   @type("boolean") holdingTrolley = false;
   @type("string") storeId = "store_lot_A";
   @type("string") viewingStoreId = "store_lot_A";
@@ -125,9 +127,11 @@ export class ShopMetaState extends Schema {
   @type("number") emptyBoxesOnFloor = 0;
   @type("boolean") aiCashierHired = false;
   @type("boolean") warehousePorterHired = false;
+  @type("boolean") storeCleanerHired = false;
   @type("boolean") antiTheftGatesInstalled = false;
   @type("boolean") acUnitInstalled = false;
   @type("string") porterStatus: "idle" | "carrying" | "returning" = "idle";
+  @type("string") cleanerStatus: "idle" | "cleaning" | "returning" = "idle";
   @type("string") porterProductId = "";
   @type("string") departmentsJson = '{"essentials":1}';
   @type("string") trendingProductId = "";
@@ -143,6 +147,7 @@ export class ShopMetaState extends Schema {
   @type("string") shiftHistoryJson = "[]";
   @type("string") liveTasksJson = "[]";
   @type("string") placedDecorJson = "[]";
+  @type("string") marketInsightsJson = "{}";
   @type("string") walkableGridJson = "[]";
   @type(["string"]) decorProps = new ArraySchema<string>();
   @type("number") starRating = 3.2;
@@ -154,6 +159,9 @@ export class ShopMetaState extends Schema {
   @type("boolean") electricityCutOff = false;
   @type("boolean") nonEssentialPowerOn = true;
   @type("string") electricityBreakdownJson = "{}";
+  @type("string") unlockedCategoriesJson = '["dairy_drinks","snacks_grocery"]';
+  @type("number") currentDay = 1;
+  @type("string") claimedQuestIdsJson = "[]";
   @type("string") ownerId = "";
   @type("string") ownerName = "فريق الصحاب";
   @type("string") teamTag = "أ";
@@ -187,6 +195,8 @@ export class StoreState extends Schema {
   @type("boolean") cameraInstalled = false;
 
   @type("boolean") shopOpen = false;
+  @type("boolean") isClosing = false;
+  @type("number") boomboxTrack = 0;
   @type("number") gridTier = 1;
   @type("number") gridSize = 10;
   @type("number") dayClockMinutes = 540;
@@ -229,6 +239,7 @@ export class ShopRoomState extends Schema {
   @type("string") primaryStoreId = "store_lot_A";
   @type("string") leaderboardJson = "[]";
   @type("string") cityPedestriansJson = "[]";
+  @type("string") trafficLightPhase = "ew_green";
   @type({ map: StoreState }) stores = new MapSchema<StoreState>();
   @type({ map: ShopPlayerState }) players = new MapSchema<ShopPlayerState>();
 }

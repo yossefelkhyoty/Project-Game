@@ -51,6 +51,7 @@ export interface CashierRoomContext {
   incrementMistakeCount: () => void;
   addXp: (amount: number) => void;
   adjustMoodMetrics: (repDelta: number, hypeDelta: number, cleanDelta: number) => void;
+  onVipCheckout?: (cust: CashierCustomerRecord, totalEarned: number, tipBonus: number) => void;
   pushLog: (msg: string) => void;
   persistGroup: () => void;
 }
@@ -116,33 +117,38 @@ export function handleCompleteCheckout(
   const mood = (cust.mood || (cust.isVip ? "vip" : "normal")) as CustomerMood;
   const baseTip = calcCashierTip(dueTotal, patienceRatio, comboPeak, mood, true);
   const tipBonus = Math.round(baseTip * calcStarTipBonusMultiplier(ctx.starRating ?? 1));
-  const totalEarned = Math.round((dueTotal + tipBonus) * 2) / 2;
+  const saleAmount = cust.isVip ? Math.round(dueTotal * 2 * 2) / 2 : dueTotal;
+  const totalEarned = Math.round((saleAmount + tipBonus) * 2) / 2;
   const cogsCost = ctx.getCartWholesaleCost(msg.customerId);
 
   ctx.addCash(totalEarned);
   ctx.addShiftRevenue(totalEarned);
   ctx.addTipsEarned(tipBonus);
-  ctx.recordCheckoutFinancials(dueTotal, tipBonus, cogsCost, cust.nameAr);
+  ctx.recordCheckoutFinancials(saleAmount, tipBonus, cogsCost, cust.nameAr);
   ctx.incrementCustomersServed();
-  ctx.addXp(Math.round(12 * comboMult));
+  ctx.addXp(Math.round((cust.isVip ? 20 : 12) * comboMult));
   ctx.checkoutDurations.push(clamp(Number(msg.elapsedSeconds) || 8, 2, 120));
 
   let repGain = 0;
   let hypeGain = 0;
-  if (cust.isVip && patienceRatio > 0.6) {
-    repGain = 1;
-    hypeGain = 3;
-    ctx.pushLog(`🌟 المؤثر ${cust.nameAr} انبسط بالخدمة السريعة! (+3 هايب، +1 سمعة)`);
+  if (cust.isVip) {
+    repGain = patienceRatio > 0.5 ? 2 : 1;
+    hypeGain = patienceRatio > 0.5 ? 4 : 2;
+    ctx.pushLog(`👑 زبون VIP (${cust.nameAr}) دفع ×2: +${totalEarned} ج.م! (+${hypeGain} هايب)`);
+    ctx.onVipCheckout?.(cust, totalEarned, tipBonus);
   }
   ctx.adjustMoodMetrics(repGain, hypeGain, -1);
 
   ctx.removeCustomer(msg.customerId);
   const tipLabel = tipBonus > 0 ? ` (بقشيش +${tipBonus} 🪙)` : "";
+  const vipTag = cust.isVip ? " 👑×2" : "";
   const comboLabel = comboMult > 1 ? ` · كومبو ×${comboMult}` : "";
-  ctx.pushLog(`💳 كاشير لـ ${cust.nameAr}: +${totalEarned} ج.م${tipLabel}${comboLabel}`);
+  ctx.pushLog(`💳 كاشير لـ ${cust.nameAr}: +${totalEarned} ج.م${vipTag}${tipLabel}${comboLabel}`);
   client.send("toast", {
     type: "success",
-    text: `✅ تم الحساب +${totalEarned} ج.م!${tipLabel}`,
+    text: cust.isVip
+      ? `👑 صفقة VIP ×2! +${totalEarned} ج.م${tipLabel}`
+      : `✅ تم الحساب +${totalEarned} ج.م!${tipLabel}`,
   });
   ctx.persistGroup();
 }

@@ -230,4 +230,53 @@ describe("ProjectService auth, 3-project limit & invite co-op routing", () => {
     await db.deleteProject(created.id, p1.userId);
     assert.equal((await db.listPlayerProjects(p1.userId)).length, 0);
   });
+
+  it("restores guest session by guestPlayerId after restart and migrates guest projects on email login", async () => {
+    const db = new DatabaseService({ memoryOnlyForTests: true });
+    const svc1 = new ProjectService(db);
+    const guest = await svc1.loginGuest("زائر مستمر", "abdelaty");
+    const guestProj = await svc1.createProject({
+      userId: guest.profile.userId,
+      shopName: "ماركت الزائر",
+      role: "manager",
+    });
+
+    // Simulate server restart (fresh ProjectService with empty RAM token map, sharing DB)
+    const svc2 = new ProjectService(db);
+    const restored = await svc2.getSessionByToken("stale-token", guest.profile.userId);
+    assert.ok(restored);
+    assert.equal(restored.profile.userId, guest.profile.userId);
+    assert.equal(restored.projects.length, 1);
+    assert.equal(restored.projects[0].id, guestProj.id);
+
+    // Register / link email with guestUserId preserves project seamlessly
+    const accountEmail = `guest_upgrade_${Date.now()}@mashro3.test`;
+    const upgraded = await svc2.loginWithEmail({
+      email: accountEmail,
+      password: "secret123",
+      mode: "register",
+      guestUserId: guest.profile.userId,
+    });
+    assert.equal(upgraded.profile.isGuest, false);
+    assert.equal(upgraded.projects.length, 1);
+    assert.equal(upgraded.projects[0].id, guestProj.id);
+
+    // Simulate another server restart and verify HMAC token auto-restores the email account directly
+    const svc3 = new ProjectService(db);
+    const restoredEmail = await svc3.getSessionByToken(upgraded.token);
+    assert.ok(restoredEmail);
+    assert.equal(restoredEmail.profile.userId, upgraded.profile.userId);
+    assert.equal(restoredEmail.profile.isGuest, false);
+    assert.equal(restoredEmail.projects.length, 1);
+  });
+
+  it("auto-numbers anonymous guests sequentially as Guest 1, Guest 2", async () => {
+    const db = new DatabaseService({ memoryOnlyForTests: true });
+    const svc = new ProjectService(db);
+    const g1 = await svc.loginGuest(undefined, "mr_hazem");
+    const g2 = await svc.loginGuest("", "abdelaty");
+    assert.equal(g1.profile.displayName, "Guest 1");
+    assert.equal(g2.profile.displayName, "Guest 2");
+    assert.equal(g1.profile.isGuest, true);
+  });
 });

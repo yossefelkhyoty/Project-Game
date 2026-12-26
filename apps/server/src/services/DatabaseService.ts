@@ -75,12 +75,20 @@ export interface LoadedProjectState {
   furniture: PlacedFurnitureRecord[];
   quests: LiveTaskRecord[];
   completedQuestIds: string[];
+  unlockedCategories: string[];
+  hiredCleaner: boolean;
+  currentDay: number;
+  claimedQuestIds: string[];
   storeMeta: Record<string, unknown>;
 }
 
 export interface SaveProjectExtras {
   liveTasks?: LiveTaskRecord[];
   completedTaskIds?: string[];
+  claimedQuestIds?: string[];
+  previousDayQuestIds?: string[];
+  unlockedCategories?: string[];
+  currentDay?: number;
   placedDecor?: PlacedDecorRecord[];
   deptLevels?: Record<string, number>;
   retailPrices?: Record<string, number>;
@@ -109,6 +117,11 @@ interface MemoryProjectRow {
   unpaid_electricity_bill: number;
   customers_served_total: number;
   is_open: boolean;
+  unlocked_categories: string[];
+  hired_cleaner: boolean;
+  current_day: number;
+  completed_quest_ids: string[];
+  claimed_quest_ids: string[];
   store_meta: Record<string, unknown>;
   updated_at: string;
   created_at: string;
@@ -188,6 +201,36 @@ export class DatabaseService {
   // ------------------------------------------------------------------
   // Players
   // ------------------------------------------------------------------
+  public async getNextGuestDisplayName(): Promise<string> {
+    let maxNum = 0;
+    const scanName = (raw: string) => {
+      const m = /^(?:Guest|زائر)\s+(\d+)$/i.exec(raw.trim());
+      if (m) {
+        const n = Number(m[1]);
+        if (Number.isFinite(n) && n > maxNum) maxNum = n;
+      }
+    };
+    for (const p of this.memPlayers.values()) {
+      scanName(p.displayName);
+    }
+    const sb = this.client();
+    if (sb) {
+      try {
+        const { data } = await sb
+          .from("players")
+          .select("display_name")
+          .ilike("display_name", "Guest %")
+          .limit(500);
+        for (const row of data || []) {
+          scanName(String((row as { display_name?: string }).display_name || ""));
+        }
+      } catch {
+        // ignore query error and fall back to memory counter
+      }
+    }
+    return `Guest ${maxNum + 1}`;
+  }
+
   public async upsertPlayer(input: UpsertPlayerInput): Promise<PlayerProfile> {
     const id = isValidUuid(input.id) ? input.id! : crypto.randomUUID();
     const existingMem = this.memPlayers.get(id);
@@ -484,6 +527,13 @@ export class DatabaseService {
       unpaid_electricity_bill: Number(raw.unpaid_electricity_bill ?? 0),
       customers_served_total: Number(raw.customers_served_total ?? 0),
       is_open: Boolean(raw.is_open),
+      unlocked_categories: Array.isArray(raw.unlocked_categories)
+        ? (raw.unlocked_categories as string[])
+        : ["dairy_drinks", "snacks_grocery"],
+      hired_cleaner: Boolean(raw.hired_cleaner),
+      current_day: Math.max(1, Number(raw.current_day ?? 1)),
+      completed_quest_ids: Array.isArray(raw.completed_quest_ids) ? (raw.completed_quest_ids as string[]) : [],
+      claimed_quest_ids: Array.isArray(raw.claimed_quest_ids) ? (raw.claimed_quest_ids as string[]) : [],
       store_meta: (raw.store_meta && typeof raw.store_meta === "object"
         ? (raw.store_meta as Record<string, unknown>)
         : {}),
@@ -538,6 +588,11 @@ export class DatabaseService {
       unpaid_electricity_bill: 0,
       customers_served_total: 0,
       is_open: false,
+      unlocked_categories: ["dairy_drinks", "snacks_grocery"],
+      hired_cleaner: false,
+      current_day: 1,
+      completed_quest_ids: [],
+      claimed_quest_ids: [],
       store_meta: {
         retailPrices: defaultSm.retailPrices,
         storageBoxes: defaultSm.storageBoxes,
@@ -590,6 +645,11 @@ export class DatabaseService {
         unpaid_electricity_bill: row.unpaid_electricity_bill,
         customers_served_total: row.customers_served_total,
         is_open: row.is_open,
+        unlocked_categories: row.unlocked_categories,
+        hired_cleaner: row.hired_cleaner,
+        current_day: row.current_day,
+        completed_quest_ids: row.completed_quest_ids,
+        claimed_quest_ids: row.claimed_quest_ids,
         store_meta: row.store_meta,
       });
       if (projErr) {
@@ -613,7 +673,7 @@ export class DatabaseService {
       if (starterQuests.length > 0) {
         await sb.from("project_quests").upsert(
           starterQuests.map((q) => this.toQuestDbRow(id, q)),
-          { onConflict: "project_id,quest_id" },
+          { onConflict: "project_id,quest_id,day_number" },
         );
       }
     }
@@ -732,6 +792,58 @@ export class DatabaseService {
     }
   }
 
+  /**
+   * Migrates projects & co-op memberships from a temporary guest player UUID
+   * to a newly authenticated player UUID (respecting the 3-slot limit).
+   */
+  public async migratePlayerOwnership(fromGuestId: string, toPlayerId: string): Promise<number> {
+    if (!fromGuestId || !toPlayerId || fromGuestId === toPlayerId) return 0;
+    const targetExisting = await this.listPlayerProjects(toPlayerId);
+    let remainingSlots = Math.max(0, MAX_PROJECTS_PER_USER - targetExisting.length);
+    if (remainingSlots <= 0) return 0;
+
+    let migrated = 0;
+    const sb = this.client();
+    if (sb && isValidUuid(fromGuestId) && isValidUuid(toPlayerId)) {
+      const { data: guestProjs } = await sb
+        .from("projects")
+        .select("id")
+        .eq("owner_id", fromGuestId)
+        .order("updated_at", { ascending: false });
+      for (const row of (guestProjs || []) as Array<{ id: string }>) {
+        if (remainingSlots <= 0) break;
+        const { error: upErr } = await sb
+          .from("projects")
+          .update({ owner_id: toPlayerId })
+          .eq("id", row.id);
+        if (!upErr) {
+          await sb
+            .from("project_members")
+            .update({ player_id: toPlayerId })
+            .eq("project_id", row.id)
+            .eq("player_id", fromGuestId);
+          migrated += 1;
+          remainingSlots -= 1;
+        }
+      }
+      return migrated;
+    }
+
+    for (const proj of this.memProjects.values()) {
+      if (remainingSlots <= 0) break;
+      if (proj.owner_id === fromGuestId) {
+        proj.owner_id = toPlayerId;
+        const mems = this.memMembers.get(proj.id) || [];
+        for (const m of mems) {
+          if (m.player_id === fromGuestId) m.player_id = toPlayerId;
+        }
+        migrated += 1;
+        remainingSlots -= 1;
+      }
+    }
+    return migrated;
+  }
+
   // ------------------------------------------------------------------
   // Project Hydration & Debounced/Immediate Persistence
   // ------------------------------------------------------------------
@@ -752,17 +864,23 @@ export class DatabaseService {
             : [];
           const quests: LiveTaskRecord[] = [];
           const completedQuestIds: string[] = [];
+          const dbClaimedKeys: string[] = [];
           if (Array.isArray(questRows)) {
             for (const q of questRows as Array<Record<string, unknown>>) {
               const qData = (q.quest_data && typeof q.quest_data === "object"
                 ? (q.quest_data as Record<string, unknown>)
                 : {});
               const completed = Boolean(q.completed);
-              if (completed) completedQuestIds.push(String(q.quest_id));
-              if (qData.titleAr) {
+              const claimed = Boolean(q.claimed);
+              const dayNum = Math.max(1, Number(q.day_number ?? qData.dayNumber ?? row.current_day ?? 1));
+              const qId = String(q.quest_id);
+              const mId = qData.milestoneId ? String(qData.milestoneId) : undefined;
+              if (completed) completedQuestIds.push(mId || qId);
+              if (claimed) dbClaimedKeys.push(`day_${dayNum}:${mId || qId}`);
+              if (qData.titleAr && dayNum === row.current_day) {
                 quests.push({
-                  id: String(q.quest_id),
-                  milestoneId: qData.milestoneId ? String(qData.milestoneId) : undefined,
+                  id: qId,
+                  milestoneId: mId,
                   kind: String(qData.kind || "stock_items") as LiveTaskRecord["kind"],
                   titleAr: String(qData.titleAr),
                   emoji: String(qData.emoji || "🎯"),
@@ -772,6 +890,8 @@ export class DatabaseService {
                   rewardXp: Number(qData.rewardXp ?? 100),
                   perkTextAr: qData.perkTextAr ? String(qData.perkTextAr) : undefined,
                   completed,
+                  claimed,
+                  dayNumber: dayNum,
                 });
               }
             }
@@ -784,7 +904,13 @@ export class DatabaseService {
           const metaIds = Array.isArray(row.store_meta.completedTaskIds)
             ? (row.store_meta.completedTaskIds as string[])
             : [];
-          const mergedCompleted = Array.from(new Set([...metaIds, ...completedQuestIds]));
+          const mergedCompleted = Array.from(new Set([...row.completed_quest_ids, ...metaIds, ...completedQuestIds]));
+          const metaClaimed = Array.isArray(row.store_meta.claimedQuestIds)
+            ? (row.store_meta.claimedQuestIds as string[])
+            : [];
+          const mergedClaimed = Array.from(new Set([...row.claimed_quest_ids, ...metaClaimed, ...dbClaimedKeys]));
+          row.completed_quest_ids = mergedCompleted;
+          row.claimed_quest_ids = mergedClaimed;
 
           // Sync loaded DB snapshot straight into gameStore group so StoreController hydrates identically
           this.applyLoadedSnapshotToGroup(row, furniture, quests, mergedCompleted);
@@ -811,6 +937,10 @@ export class DatabaseService {
             furniture,
             quests,
             completedQuestIds: mergedCompleted,
+            unlockedCategories: row.unlocked_categories,
+            hiredCleaner: row.hired_cleaner,
+            currentDay: row.current_day,
+            claimedQuestIds: mergedClaimed,
             storeMeta: row.store_meta,
           };
         }
@@ -849,6 +979,10 @@ export class DatabaseService {
       furniture,
       quests,
       completedQuestIds: metaCompleted,
+      unlockedCategories: memRow.unlocked_categories,
+      hiredCleaner: memRow.hired_cleaner,
+      currentDay: memRow.current_day,
+      claimedQuestIds: memRow.claimed_quest_ids,
       storeMeta: memRow.store_meta,
     };
   }
@@ -877,6 +1011,12 @@ export class DatabaseService {
     if (furniture.length > 0) sm.furniture = furniture;
     if (quests.length > 0) sm.liveTasks = quests;
     if (completedTaskIds.length > 0) sm.completedTaskIds = completedTaskIds;
+    if (Array.isArray(row.unlocked_categories) && row.unlocked_categories.length > 0) {
+      sm.unlockedCategories = [...row.unlocked_categories];
+    }
+    if (row.hired_cleaner) sm.storeCleanerHired = true;
+    sm.currentDay = Math.max(1, Number(row.current_day || 1));
+    if (Array.isArray(row.claimed_quest_ids)) sm.claimedQuestIds = [...row.claimed_quest_ids];
 
     const meta = row.store_meta || {};
     if (meta.retailPrices && typeof meta.retailPrices === "object") {
@@ -901,6 +1041,7 @@ export class DatabaseService {
     if (typeof meta.onboardingSkipped === "boolean") sm.onboardingSkipped = meta.onboardingSkipped;
     if (typeof meta.aiCashierHired === "boolean") sm.aiCashierHired = meta.aiCashierHired;
     if (typeof meta.warehousePorterHired === "boolean") sm.warehousePorterHired = meta.warehousePorterHired;
+    if (typeof meta.storeCleanerHired === "boolean") sm.storeCleanerHired = meta.storeCleanerHired;
     if (typeof meta.antiTheftGatesInstalled === "boolean") sm.antiTheftGatesInstalled = meta.antiTheftGatesInstalled;
     if (typeof meta.acUnitInstalled === "boolean") sm.acUnitInstalled = meta.acUnitInstalled;
     gameStore.updateGroupProgress(grp);
@@ -964,11 +1105,49 @@ export class DatabaseService {
     return {
       project_id: projectId,
       quest_id: q.id,
+      day_number: Math.max(1, Number(q.dayNumber ?? 1)),
       progress: Math.round(q.progress || 0),
       completed: Boolean(q.completed),
+      claimed: Boolean(q.claimed),
+      claimed_at: q.claimed ? new Date().toISOString() : null,
       quest_data: q,
       updated_at: new Date().toISOString(),
     };
+  }
+
+  public async markQuestClaimed(projectId: string, questId: string, dayNumber: number): Promise<void> {
+    if (!projectId || !questId) return;
+    const safeDay = Math.max(1, Math.floor(dayNumber || 1));
+    const nowIso = new Date().toISOString();
+
+    const memList = this.memQuests.get(projectId);
+    if (memList) {
+      for (const q of memList) {
+        if (q.id === questId) {
+          q.claimed = true;
+          q.completed = true;
+        }
+      }
+    }
+
+    const sb = this.client();
+    if (sb && isValidUuid(projectId)) {
+      try {
+        await sb
+          .from("project_quests")
+          .update({
+            claimed: true,
+            claimed_at: nowIso,
+            completed: true,
+            updated_at: nowIso,
+          })
+          .eq("project_id", projectId)
+          .eq("quest_id", questId)
+          .eq("day_number", safeDay);
+      } catch (err) {
+        console.warn("[DatabaseService] markQuestClaimed warning:", (err as Error).message);
+      }
+    }
   }
 
   private extractStoreSnapshot(storeState: StoreState, extras?: SaveProjectExtras) {
@@ -1047,10 +1226,32 @@ export class DatabaseService {
       shiftHistory = [];
     }
 
+    let unlockedCategories = extras?.unlockedCategories || [];
+    if (unlockedCategories.length === 0) {
+      try {
+        unlockedCategories = JSON.parse(storeState.meta.unlockedCategoriesJson || "[]") as string[];
+      } catch {
+        unlockedCategories = ["dairy_drinks", "snacks_grocery"];
+      }
+    }
+    let claimedQuestIds = extras?.claimedQuestIds || [];
+    if (claimedQuestIds.length === 0) {
+      try {
+        claimedQuestIds = JSON.parse(storeState.meta.claimedQuestIdsJson || "[]") as string[];
+      } catch {
+        claimedQuestIds = [];
+      }
+    }
+    const currentDay = Math.max(1, Number(extras?.currentDay ?? storeState.meta.currentDay ?? 1));
+
     const storeMeta: Record<string, unknown> = {
       retailPrices,
       storageBoxes,
       departmentLevels: deptLevels,
+      unlockedCategories,
+      currentDay,
+      claimedQuestIds,
+      previousDayQuestIds: extras?.previousDayQuestIds || [],
       floorTheme: storeState.meta.floorTheme,
       wallTheme: storeState.meta.wallTheme,
       decorProps: Array.from(storeState.meta.decorProps).filter(Boolean),
@@ -1061,6 +1262,7 @@ export class DatabaseService {
       onboardingSkipped: storeState.meta.onboardingSkipped,
       aiCashierHired: storeState.meta.aiCashierHired,
       warehousePorterHired: storeState.meta.warehousePorterHired,
+      storeCleanerHired: storeState.meta.storeCleanerHired,
       antiTheftGatesInstalled: storeState.meta.antiTheftGatesInstalled,
       acUnitInstalled: storeState.meta.acUnitInstalled,
       ledger: ledger.slice(0, 60),
@@ -1092,6 +1294,11 @@ export class DatabaseService {
         unpaid_electricity_bill: Math.round(storeState.meta.unpaidElectricityBill || 0),
         customers_served_total: Math.round(storeState.customersServed || 0),
         is_open: Boolean(storeState.shopOpen),
+        unlocked_categories: unlockedCategories,
+        hired_cleaner: Boolean(storeState.meta.storeCleanerHired),
+        current_day: currentDay,
+        completed_quest_ids: extras?.completedTaskIds || [],
+        claimed_quest_ids: claimedQuestIds,
         store_meta: storeMeta,
         updated_at: new Date().toISOString(),
         created_at: existingMem?.created_at || new Date().toISOString(),
@@ -1167,6 +1374,11 @@ export class DatabaseService {
           unpaid_electricity_bill: snap.row.unpaid_electricity_bill,
           customers_served_total: snap.row.customers_served_total,
           is_open: snap.row.is_open,
+          unlocked_categories: snap.row.unlocked_categories,
+          hired_cleaner: snap.row.hired_cleaner,
+          current_day: snap.row.current_day,
+          completed_quest_ids: snap.row.completed_quest_ids,
+          claimed_quest_ids: snap.row.claimed_quest_ids,
           store_meta: snap.row.store_meta,
           updated_at: snap.row.updated_at,
         })
@@ -1200,7 +1412,7 @@ export class DatabaseService {
       if (snap.quests.length > 0) {
         await sb.from("project_quests").upsert(
           snap.quests.map((q) => this.toQuestDbRow(snap.projectId, q)),
-          { onConflict: "project_id,quest_id" },
+          { onConflict: "project_id,quest_id,day_number" },
         );
       }
     } catch (err) {

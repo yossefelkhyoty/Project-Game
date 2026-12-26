@@ -1,8 +1,11 @@
 import {
+  MAX_UNITS_PER_FURNITURE_SLOT,
   SHOP_EXPANSIONS,
   SHOP_FURNITURE_CATALOG,
   calcWholesaleBoxCost,
+  checkProductRestockCompatibility,
   evaluatePriceSentiment,
+  getFurnitureTierSlotCount,
 } from "@mashro3/shared";
 import type {
   CustomerCartItem,
@@ -34,6 +37,7 @@ export interface DeliveryView {
   emoji: string;
   units: number;
   secondsLeft: number;
+  totalSeconds?: number;
 }
 
 export interface SidewalkBoxView {
@@ -387,11 +391,12 @@ export function renderShelfInspectModal(opts: {
     const stored = opts.products.filter((p) => p.storageBoxes > 0);
     return `
       <div class="modal-backdrop" id="shelf-backdrop">
-        <div class="clay-card" style="width:min(760px, 96vw); overflow:visible;">
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+        <div class="clay-card clay-modal-shell" style="width:min(760px, 96vw);">
+          <div class="clay-modal-head" style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
             <h3 style="font-weight:900; color:var(--teal); margin:0;">📦 غرفة المخزن الخلفي (${stored.length} أصناف)</h3>
             <button class="clay-btn btn-ghost" id="btn-shelf-close" style="padding:5px 12px;">إغلاق ✕</button>
           </div>
+          <div class="clay-modal-scroll">
           ${
             opts.heldBox && opts.heldBox.units > 0
               ? `<button class="clay-btn btn-primary" style="width:100%; margin-bottom:10px;" id="btn-store-held-box">
@@ -415,38 +420,42 @@ export function renderShelfInspectModal(opts: {
                     .join("")
             }
           </div>
+          </div>
         </div>
       </div>
     `;
   }
 
-  const slots =
+  const targetSlotCount = Math.max(2, getFurnitureTierSlotCount(f.kind, f.tier) || 4);
+  const rawSlots =
     Array.isArray(f.slots) && f.slots.length > 0
       ? f.slots
-      : [
-          { productId: f.productA, count: f.countA, maxCount: 12 },
-          { productId: "", count: 0, maxCount: 12 },
-          { productId: "", count: 0, maxCount: 12 },
-          { productId: "", count: 0, maxCount: 12 },
-          { productId: f.productB, count: f.countB, maxCount: 12 },
-          { productId: "", count: 0, maxCount: 12 },
-          { productId: "", count: 0, maxCount: 12 },
-          { productId: "", count: 0, maxCount: 12 },
-        ];
+      : Array.from({ length: targetSlotCount }, (_, idx) => {
+          if (idx === 0 && (f.productA || f.countA > 0)) {
+            return { productId: f.productA, count: f.countA, maxCount: MAX_UNITS_PER_FURNITURE_SLOT };
+          }
+          if (idx === Math.floor(targetSlotCount / 2) && (f.productB || f.countB > 0)) {
+            return { productId: f.productB, count: f.countB, maxCount: MAX_UNITS_PER_FURNITURE_SLOT };
+          }
+          return { productId: "", count: 0, maxCount: MAX_UNITS_PER_FURNITURE_SLOT };
+        });
+  const slots = rawSlots.map((sl) => ({
+    ...sl,
+    maxCount: sl.maxCount || MAX_UNITS_PER_FURNITURE_SLOT,
+  }));
+  const gridCols = slots.length <= 2 ? 2 : slots.length === 9 ? 3 : 4;
   const canStock = Boolean(opts.heldBox && opts.heldBox.units > 0);
-  const compatibleCategory =
-    f.kind === "fridge_double" || f.kind === "dept_deli_cheese"
-      ? "fridge"
-      : f.kind === "stand_produce" || f.kind === "dept_produce_scale"
-        ? "produce"
-        : "shelf";
   const heldProdDef = opts.heldBox ? opts.products.find((p) => p.id === opts.heldBox!.productId) : undefined;
-  const heldCompatible = !heldProdDef || heldProdDef.category === compatibleCategory;
-  const storageReady = opts.products.filter((p) => p.category === compatibleCategory && p.storageBoxes > 0);
-  const sidewalkReady = (opts.sidewalkBoxes ?? []).filter((b) => {
-    const prod = opts.products.find((p) => p.id === b.productId);
-    return !prod || prod.category === compatibleCategory;
-  });
+  const heldRestockCheck = opts.heldBox
+    ? checkProductRestockCompatibility(opts.heldBox.productId, f.kind, heldProdDef?.labelAr || opts.heldBox.labelAr)
+    : undefined;
+  const heldCompatible = heldRestockCheck ? heldRestockCheck.allowed : true;
+  const storageReady = opts.products.filter(
+    (p) => p.storageBoxes > 0 && checkProductRestockCompatibility(p.id, f.kind, p.labelAr).allowed,
+  );
+  const sidewalkReady = (opts.sidewalkBoxes ?? []).filter((b) =>
+    checkProductRestockCompatibility(b.productId, f.kind, b.labelAr).allowed,
+  );
 
   const totalCount = slots.reduce((s, x) => s + (x.count || 0), 0);
   const totalCap = slots.reduce((s, x) => s + (x.maxCount || 12), 0);
@@ -461,6 +470,9 @@ export function renderShelfInspectModal(opts: {
     fridge_double: "🧊 الثلاجة",
     stand_produce: "🥬 ستاند الخضار",
     shelf_mint: "🗄️ الرف",
+    ice_cream_freezer: "🍨 ثلاجة الآيس كريم",
+    bakery_rack: "🥐 رف المخبوزات والعيش",
+    coffee_station: "☕ ركن القهوة والمشروبات",
     dept_produce_scale: "⚖️ قسم الفاكهة والميزان",
     dept_bakery_oven: "🥖 قسم المخبز والفرن البلدي",
     dept_deli_cheese: "🧀 ركن الأجبان والزيتون (ديلي)",
@@ -470,8 +482,8 @@ export function renderShelfInspectModal(opts: {
 
   return `
     <div class="modal-backdrop" id="shelf-backdrop">
-      <div class="clay-card" style="width:min(1020px, 97vw); overflow:visible; background:#F2E4CB; border:3px solid #7FBFB0; padding:12px 16px;">
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:8px; background:#FFF9EE; padding:8px 12px; border-radius:14px; border:2px solid #C4623F;">
+      <div class="clay-card clay-modal-shell" style="width:min(1020px, 97vw); background:#F2E4CB; border:3px solid #7FBFB0; padding:12px 16px;">
+        <div class="clay-modal-head" style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:8px; background:#FFF9EE; padding:8px 12px; border-radius:14px; border:2px solid #C4623F;">
           <div style="display:flex; align-items:center; gap:10px;">
             <img src="${headerSpriteUrl}" alt="Shelf" style="width:44px; height:44px; object-fit:contain; filter:drop-shadow(0 3px 5px rgba(0,0,0,0.2));" />
             <div>
@@ -483,6 +495,7 @@ export function renderShelfInspectModal(opts: {
           </div>
           <button class="clay-btn btn-ghost" id="btn-shelf-close" style="padding:5px 12px;">✕ إغلاق</button>
         </div>
+        <div class="clay-modal-scroll">
 
         ${
           !opts.readOnly
@@ -506,7 +519,7 @@ export function renderShelfInspectModal(opts: {
                    ${
                      heldCompatible
                        ? `📦 في إيدك كرتونة <b>${opts.heldBox!.labelAr}</b> (${opts.heldBox!.units} قطعة) — اضغط <b>+1</b> أو <b>املأ الكل</b> على أي خانة!`
-                       : `⚠️ كرتونة <b>${opts.heldBox!.labelAr}</b> ${heldProdDef?.category === "fridge" ? "تحتاج 🧊 ثلاجة مشروبات!" : "تتحط على 🗄️ الرف الجاف!"}`
+                       : heldRestockCheck?.reasonAr || `❌ لا يمكن وضع ${opts.heldBox!.labelAr} هنا!`
                    }
                  </span>
                </div>`
@@ -534,12 +547,13 @@ export function renderShelfInspectModal(opts: {
                    </div>`
         }
 
-        <div style="display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:8px; background:linear-gradient(180deg, #9ad4c6 0%, #7bbcb0 88%, #C4623F 88%); padding:9px; border-radius:16px; border:2px solid #1F4B4F;">
+        <div style="display:grid; grid-template-columns:repeat(${gridCols}, minmax(0, 1fr)); gap:8px; background:linear-gradient(180deg, #9ad4c6 0%, #7bbcb0 88%, #C4623F 88%); padding:9px; border-radius:16px; border:2px solid #1F4B4F;">
           ${slots
             .map((sl, idx) => {
               const prod = sl.productId ? opts.products.find((p) => p.id === sl.productId) : undefined;
-              const tier = 4 - Math.floor(idx / 2);
-              const cap = sl.maxCount || 12;
+              const tierRows = Math.max(1, Math.ceil(slots.length / gridCols));
+              const tier = tierRows - Math.floor(idx / gridCols);
+              const cap = sl.maxCount || MAX_UNITS_PER_FURNITURE_SLOT;
               const sameOrEmpty = !sl.productId || sl.count === 0 || (opts.heldBox && sl.productId === opts.heldBox.productId);
               const canPlaceHere = canStock && heldCompatible && sameOrEmpty && sl.count < cap;
               const quickStorageMatch =
@@ -556,7 +570,7 @@ export function renderShelfInspectModal(opts: {
               <div style="background:#FFF9EE; border-radius:12px; padding:7px 8px; border:2px solid ${canPlaceHere ? "#2f8a74" : "rgba(31,75,79,0.16)"}; display:flex; flex-direction:column; gap:5px;" data-slot-card="${idx}">
                 <div style="display:flex; justify-content:space-between; align-items:center; gap:4px;">
                   <div style="display:flex; align-items:center; gap:5px; font-weight:900; font-size:11.5px; color:var(--teal); min-width:0;">
-                    ${prod ? `${renderSpriteThumb(prod.id, prod.emoji, 24, "product")} <span style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${prod.labelAr}</span>` : `⬜ دور ${tier}-${(idx % 2) + 1}`}
+                    ${prod ? `${renderSpriteThumb(prod.id, prod.emoji, 24, "product")} <span style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${prod.labelAr}</span>` : `⬜ خانة #${idx + 1} (دور ${tier})`}
                   </div>
                   <span class="badge" style="background:#f1e4cb; color:#7c4324; font-size:10px; padding:1px 6px;">${sl.count}/${cap}</span>
                 </div>
@@ -569,7 +583,7 @@ export function renderShelfInspectModal(opts: {
                       ? `<div style="display:flex; align-items:center; justify-content:center;">
                            <b style="font-size:11px; color:#1F4B4F; background:#eef8f5; padding:2px 8px; border-radius:999px;">💰 السعر: ${prod.retailPrice} ج.م</b>
                          </div>`
-                      : `<div style="font-size:10px; color:#8ba1a3; text-align:center;">خانة فاضية</div>`
+                      : `<div style="font-size:10px; color:#8ba1a3; text-align:center;">خانة فاضية — اضغط أو احمل كرتونة للرص</div>`
                     : canStock
                     ? canPlaceHere
                       ? `<div style="display:flex; gap:3px;">
@@ -592,12 +606,13 @@ export function renderShelfInspectModal(opts: {
                              <button class="clay-btn btn-coral" style="padding:2px 6px; font-size:10.5px;" data-take-slot="${idx}">-1 ↩️</button>
                              <button class="clay-btn btn-mint" style="padding:2px 6px; font-size:10.5px;" data-price-step="${prod.id}:1">+1ج</button>
                            </div>`
-                        : `<div style="font-size:10px; color:#8ba1a3; text-align:center;">خانة فاضية</div>`
+                        : `<div style="font-size:10px; color:#6b8385; font-weight:700; text-align:center;">خانة فاضية — اضغط أو احمل كرتونة للرص</div>`
                 }
               </div>
             `;
             })
             .join("")}
+        </div>
         </div>
       </div>
     </div>

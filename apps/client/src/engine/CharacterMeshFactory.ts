@@ -8,6 +8,15 @@ import { resolveSkinDef, type CharacterSkinModelDef, type PlayableSkinKey } from
 
 export type ClipState = "Idle" | "Walk" | "CarryBox" | "PushTrolley";
 
+export interface CharacterVisualVariation {
+  clothingTintHex?: number;
+  tintStrength?: number;
+  heightScale?: number;
+}
+
+const NON_TINTABLE_PART_RE = /skin|head|face|hair|curl|eye|brow|lash|beard|mustache|stubble|mouth|teeth|lip|nose|ear|glass|rim|frame|hand|arm|neck/i;
+const CLOTHING_PART_RE = /shirt|jacket|hoodie|overshirt|coat|polo|tee|vest|apron|pant|trouser|jean|chino|short|shoe|boot|sneaker|cap|beanie|hat|belt|tie|collar|suspender|cloth|outfit/i;
+
 interface CachedCharacterGlb {
   scene: THREE.Group;
   animations: THREE.AnimationClip[];
@@ -147,6 +156,7 @@ export class CharacterMeshRig extends THREE.Group {
 
   private isMoving = false;
   private holdingBox = false;
+  private holdingBag = false;
   private pushingTrolley = false;
   private animSpeed = 1;
   private animPhase = 0;
@@ -154,17 +164,23 @@ export class CharacterMeshRig extends THREE.Group {
   private hasGlb = false;
   private nameTagY = 2.08;
   private disposed = false;
+  private readonly variation?: CharacterVisualVariation;
+  private readonly heightScale: number;
 
   private readonly tmpRootWorld = new THREE.Vector3();
 
   constructor(
     skinOrPreset: PlayableSkinKey | string,
     onReady?: (rig: CharacterMeshRig) => void,
+    variation?: CharacterVisualVariation,
   ) {
     super();
+    this.variation = variation;
+    this.heightScale = variation?.heightScale ?? 1;
     this.skinDef = resolveSkinDef(skinOrPreset);
-    const fallbackTop = this.skinDef.fallbackPreset === "director" ? 1.80 : 1.75;
+    const fallbackTop = (this.skinDef.fallbackPreset === "director" ? 1.80 : 1.75) * this.heightScale;
     this.nameTagY = fallbackTop + 0.42;
+    this.motionRoot.scale.setScalar(this.heightScale);
     this.add(this.motionRoot);
 
     // Mount fallback immediately so characters appear cleanly with zero pop-in gap
@@ -193,14 +209,36 @@ export class CharacterMeshRig extends THREE.Group {
       pivotWrap.rotation.y = this.skinDef.facingOffsetY;
     }
 
-    // Locate stowable props (`clipboard`, etc.)
+    // Locate stowable props (`clipboard`, etc.) and apply optional subtle clothing tints
     const propSet = new Set(this.skinDef.stowablePropNames.map((n) => n.toLowerCase()));
     this.stowableMeshes = [];
+    const tintHex = this.variation?.clothingTintHex;
+    const tintStrength = THREE.MathUtils.clamp(this.variation?.tintStrength ?? 0.24, 0, 0.45);
+    const tintColor = tintHex !== undefined ? new THREE.Color(tintHex) : null;
 
     cloned.traverse((obj) => {
       const low = obj.name.toLowerCase();
       if (propSet.has(low) || [...propSet].some((p) => low.includes(p))) {
         this.stowableMeshes.push(obj);
+      }
+      if (tintColor && (obj as THREE.Mesh).isMesh) {
+        const mesh = obj as THREE.Mesh;
+        const applySafeTint = (mat: THREE.Material): THREE.Material => {
+          const matLabel = `${low} ${(mat.name || "").toLowerCase()}`;
+          if (NON_TINTABLE_PART_RE.test(matLabel) || !CLOTHING_PART_RE.test(matLabel)) {
+            return mat;
+          }
+          const clonedMat = mat.clone() as THREE.MeshStandardMaterial;
+          if (clonedMat.color) {
+            clonedMat.color.lerp(tintColor, tintStrength);
+          }
+          return clonedMat;
+        };
+        if (Array.isArray(mesh.material)) {
+          mesh.material = mesh.material.map(applySafeTint);
+        } else if (mesh.material) {
+          mesh.material = applySafeTint(mesh.material);
+        }
       }
     });
 
@@ -212,7 +250,7 @@ export class CharacterMeshRig extends THREE.Group {
     this.motionRoot.add(pivotWrap);
     this.hasGlb = true;
     this.updateMatrixWorld(true);
-    this.recomputeNameTagY(pivotWrap, tpl.normalizedHeight);
+    this.recomputeNameTagY(pivotWrap, tpl.normalizedHeight * this.heightScale);
 
     if (tpl.animations.length > 0) {
       this.isRiggedGlb = true;
@@ -262,6 +300,15 @@ export class CharacterMeshRig extends THREE.Group {
     }
   }
 
+  public setHoldingBag(carrying: boolean): void {
+    if (this.holdingBag === carrying) return;
+    this.holdingBag = carrying;
+    this.fallbackRig?.setHoldingBox(carrying);
+    if (this.isRiggedGlb) {
+      this.syncAnimationState(0.15);
+    }
+  }
+
   public setPushingTrolley(pushing: boolean): void {
     this.pushingTrolley = pushing;
     this.syncStowableProps();
@@ -305,7 +352,7 @@ export class CharacterMeshRig extends THREE.Group {
 
   private resolveDesiredClip(): ClipState {
     if (this.pushingTrolley) return "PushTrolley";
-    if (this.holdingBox) return "CarryBox";
+    if (this.holdingBox || this.holdingBag) return "CarryBox";
     return this.isMoving ? "Walk" : "Idle";
   }
 

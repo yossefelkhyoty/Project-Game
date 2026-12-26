@@ -12,6 +12,7 @@ export interface TouchControlsOptions {
   onInteract(): void;
   onToggleCamera(): void;
   onToggleMap(): void;
+  onToggleFullscreen?: () => void;
   /** Force the overlay even on desktop (used by ?touch=1 for QA). */
   force?: boolean;
 }
@@ -85,6 +86,7 @@ export class TouchControls implements TouchInputSource {
         <button id="tc-sprint" class="tc-btn tc-sprint" type="button" aria-label="جري">🏃</button>
         <button id="tc-cam" class="tc-btn tc-mini" type="button" aria-label="تبديل المنظور">📷</button>
         <button id="tc-map" class="tc-btn tc-mini" type="button" aria-label="الخريطة">🗺️</button>
+        <button id="tc-fs" class="tc-btn tc-mini" type="button" aria-label="ملء الشاشة">⛶</button>
       </div>
     `;
 
@@ -354,6 +356,10 @@ export class TouchControls implements TouchInputSource {
     press(this.pad.querySelector<HTMLButtonElement>("#tc-map")!, () => {
       this.vibrate(10);
       this.options.onToggleMap();
+    });
+    press(this.pad.querySelector<HTMLButtonElement>("#tc-fs")!, () => {
+      this.vibrate(10);
+      this.options.onToggleFullscreen?.();
     });
   }
 }

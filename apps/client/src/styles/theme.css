@@ -213,6 +213,24 @@ body,
 .hud-open-switch.is-open .hud-open-knob { background: #2f9e7e; color: #fff; }
 .hud-open-switch.is-closed .hud-open-knob { background: #e65f45; color: #fff; }
 
+.hud-ping-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  border-radius: 999px;
+  border: 2px solid #D8C5A5;
+  background: rgba(242, 228, 203, 0.96);
+  color: #1F4B4F;
+  padding: 4px 9px;
+  font-weight: 900;
+  font-size: 11px;
+  line-height: 1;
+  box-shadow: 0 3px 0 rgba(168, 122, 80, 0.14), inset 0 1px 0 rgba(255,255,255,0.85);
+  transition: opacity 0.15s ease;
+}
+
 .hud-circle-btn {
   width: 38px;
   height: 38px;
@@ -237,10 +255,14 @@ body,
   right: 16px;
   z-index: 45;
   width: 215px;
+  max-height: min(80vh, 520px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   background: #FFF8EB;
   border: 2.5px solid rgba(196, 98, 63, 0.35);
   border-radius: 18px;
-  padding: 8px;
+  padding: 8px 8px 14px;
   box-shadow: 0 16px 34px rgba(20, 38, 40, 0.22);
   display: flex;
   flex-direction: column;
@@ -449,10 +471,16 @@ body,
   max-width: calc(100vw - 44px);
   max-height: calc(100vh - 180px);
   overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #1F4B4F #F2E4CB;
+  scrollbar-gutter: stable;
+  -webkit-overflow-scrolling: touch;
   pointer-events: auto;
   border-radius: 20px 0 0 20px;
   border-right: none;
-  padding: 11px 13px;
+  padding: 11px 13px 22px;
 }
 
 .right-stack {
@@ -463,6 +491,10 @@ body,
   max-width: 242px;
   max-height: calc(100vh - 280px);
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #1F4B4F #F2E4CB;
+  scrollbar-gutter: stable;
   pointer-events: none;
 }
 
@@ -476,12 +508,84 @@ body,
   inset: 0;
   background: rgba(31, 75, 79, 0.56);
   backdrop-filter: blur(5px);
-  z-index: 5000;
+  z-index: 10500;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 16px;
+  padding: 14px;
   pointer-events: auto;
+}
+
+/* Reusable Cozy Clay Flex Scroll Modal Shell */
+.clay-modal-shell {
+  display: flex;
+  flex-direction: column;
+  max-height: min(86vh, 720px);
+  overflow: hidden !important;
+}
+.clay-modal-head,
+.clay-modal-footer {
+  flex-shrink: 0;
+}
+.clay-modal-scroll,
+.scrollable-panel {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #1F4B4F #F2E4CB;
+  scrollbar-gutter: stable;
+  padding-bottom: 24px;
+  padding-left: 6px;
+}
+
+/* Warm Clay Scrollbar Styling */
+.clay-modal-scroll::-webkit-scrollbar,
+.mos-scroll-body::-webkit-scrollbar,
+.mm-scroll-body::-webkit-scrollbar,
+.competition-list::-webkit-scrollbar,
+.side-panel::-webkit-scrollbar,
+.right-stack::-webkit-scrollbar,
+.hud-settings-popover::-webkit-scrollbar,
+.scrollable-panel::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.clay-modal-scroll::-webkit-scrollbar-track,
+.mos-scroll-body::-webkit-scrollbar-track,
+.mm-scroll-body::-webkit-scrollbar-track,
+.competition-list::-webkit-scrollbar-track,
+.side-panel::-webkit-scrollbar-track,
+.right-stack::-webkit-scrollbar-track,
+.hud-settings-popover::-webkit-scrollbar-track,
+.scrollable-panel::-webkit-scrollbar-track {
+  background: #F2E4CB;
+  border-radius: 999px;
+}
+.clay-modal-scroll::-webkit-scrollbar-thumb,
+.mos-scroll-body::-webkit-scrollbar-thumb,
+.mm-scroll-body::-webkit-scrollbar-thumb,
+.competition-list::-webkit-scrollbar-thumb,
+.side-panel::-webkit-scrollbar-thumb,
+.right-stack::-webkit-scrollbar-thumb,
+.hud-settings-popover::-webkit-scrollbar-thumb,
+.scrollable-panel::-webkit-scrollbar-thumb {
+  background: #1F4B4F;
+  border-radius: 999px;
+  border: 1.5px solid #F2E4CB;
+}
+.clay-modal-scroll::-webkit-scrollbar-thumb:hover,
+.mos-scroll-body::-webkit-scrollbar-thumb:hover,
+.mm-scroll-body::-webkit-scrollbar-thumb:hover,
+.competition-list::-webkit-scrollbar-thumb:hover,
+.side-panel::-webkit-scrollbar-thumb:hover,
+.right-stack::-webkit-scrollbar-thumb:hover,
+.hud-settings-popover::-webkit-scrollbar-thumb:hover,
+.scrollable-panel::-webkit-scrollbar-thumb:hover {
+  background: #7FBFB0;
 }
 
 .lobby-modal {
@@ -919,6 +1023,65 @@ body.fps-mode #hud3d .xhair {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.order-tracker-pill {
+  position: absolute;
+  top: 236px;
+  left: 14px;
+  width: 210px;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border-radius: 16px;
+  background: rgba(255, 248, 235, 0.96);
+  border: 2.5px solid #E8B04B;
+  box-shadow: 0 5px 0 rgba(168, 122, 80, 0.16), 0 10px 22px rgba(24, 41, 43, 0.15);
+  color: #1F4B4F;
+  direction: rtl;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+.order-tracker-pill.hidden {
+  display: none;
+}
+.order-tracker-pill.arrived {
+  background: #E8F7F2;
+  border-color: #7FBFB0;
+}
+.order-tracker-pill .otp-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11.5px;
+  font-weight: 900;
+}
+.order-tracker-pill .otp-row b {
+  background: #1F4B4F;
+  color: #FFF6DF;
+  padding: 1px 6px;
+  border-radius: 8px;
+  font-size: 11px;
+}
+.order-tracker-pill .otp-track {
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(31, 75, 79, 0.14);
+  overflow: hidden;
+}
+.order-tracker-pill .otp-fill {
+  height: 100%;
+  width: 10%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #E8B04B, #7FBFB0);
+  transition: width 0.25s linear;
+}
+.order-tracker-pill .otp-count {
+  font-size: 10.5px;
+  font-weight: 800;
+  color: #6a3d20;
 }
 
 .mini-head kbd,
@@ -2200,6 +2363,8 @@ body.touch-ui-on.hud-panel-open #touch-pad .tc-actions {
 
 /* Hide floating HUD widgets, minimap & world prompts cleanly whenever ANY modal is open */
 body.modal-open #mini-wrap,
+body.modal-open #hud-ping-pill,
+body.modal-open #order-tracker-pill,
 body.modal-open .keycap-row,
 body.modal-open .hover-prompt,
 body.modal-open .contextual-action-banner,
@@ -2216,7 +2381,7 @@ body.modal-open #hud3d .xhair {
 .competition-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 5000;
+  z-index: 10500;
   background: rgba(18, 38, 40, 0.56);
   backdrop-filter: blur(6px);
   display: flex;
@@ -2229,7 +2394,7 @@ body.modal-open #hud3d .xhair {
 
 .competition-modal {
   width: min(760px, 92vw);
-  max-height: 75vh;
+  max-height: min(86vh, 720px);
   background: #FFF8EB;
   border: 3px solid #E8B04B;
   border-radius: 24px;
@@ -2243,6 +2408,7 @@ body.modal-open #hud3d .xhair {
 }
 
 .competition-modal-head {
+  flex-shrink: 0;
   background: linear-gradient(135deg, #1F4B4F, #2B676D);
   color: #FFF8EB;
   border-radius: 16px;
@@ -2254,11 +2420,17 @@ body.modal-open #hud3d .xhair {
 }
 
 .competition-list {
+  flex: 1 1 auto;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
   overflow-y: auto;
-  padding-left: 2px;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  padding-bottom: 24px;
+  padding-left: 4px;
 }
 
 .competition-row {

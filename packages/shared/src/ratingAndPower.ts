@@ -29,6 +29,7 @@ export interface CalcStoreRatingInput {
   stockedCategoriesCount: number;
   unlockedDepartmentCount: number;
   deluxeFurnitureCount?: number;
+  specialtyAppealBonus?: number;
 }
 
 export function calcStoreStarRating(input: CalcStoreRatingInput): StoreRatingBreakdown {
@@ -39,6 +40,9 @@ export function calcStoreStarRating(input: CalcStoreRatingInput): StoreRatingBre
   if (input.gridTier >= 2) decorScore += 8;
   if ((input.deluxeFurnitureCount ?? 0) > 0) {
     decorScore += Math.min(20, (input.deluxeFurnitureCount ?? 0) * 5);
+  }
+  if ((input.specialtyAppealBonus ?? 0) > 0) {
+    decorScore += Math.min(15, Math.round(input.specialtyAppealBonus ?? 0));
   }
   decorScore = Math.max(10, Math.min(100, Math.round(decorScore)));
 

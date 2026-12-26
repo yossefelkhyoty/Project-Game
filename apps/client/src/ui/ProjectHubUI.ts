@@ -16,7 +16,7 @@ export function ensureProjectHubStyles() {
   style.id = "mashro3-hub-clay-styles";
   style.textContent = `
     .hub-canvas {
-      position: fixed; inset: 0; z-index: 86;
+      position: fixed; inset: 0; z-index: 10500;
       background: radial-gradient(circle at 50% 15%, rgba(242,228,203,0.93), rgba(226,200,165,0.95));
       backdrop-filter: blur(8px);
       display: flex; align-items: center; justify-content: center;
@@ -25,12 +25,15 @@ export function ensureProjectHubStyles() {
     }
     .hub-shell {
       width: min(1080px, 97vw);
+      max-height: min(88vh, 740px);
+      overflow: hidden;
       background: #FFF8EB; border: 3px solid #C4623F; border-radius: 26px;
       padding: 16px 20px; color: #1F4B4F;
       box-shadow: 0 24px 54px rgba(24, 42, 44, 0.28), inset 0 2px 0 rgba(255,255,255,0.9);
       display: flex; flex-direction: column; gap: 12px;
     }
     .hub-header {
+      flex-shrink: 0;
       display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;
       background: #F4E7CF; border-radius: 18px; padding: 10px 14px;
       border: 2px solid rgba(31,75,79,0.14);
@@ -118,6 +121,7 @@ export function renderProjectHub(opts: ProjectHubOpts): string {
             <button class="clay-btn btn-ghost" id="btn-hub-logout" style="padding:7px 12px; font-size:12px; color:#b53d2a;">تسجيل الخروج 🚪</button>
           </div>
         </div>
+        <div class="clay-modal-scroll" style="display:flex; flex-direction:column; gap:12px;">
 
         ${
           opts.errorMsg
@@ -231,6 +235,7 @@ export function renderProjectHub(opts: ProjectHubOpts): string {
               `;
             })
             .join("")}
+        </div>
         </div>
       </div>
     </div>

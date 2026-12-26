@@ -18,7 +18,7 @@ export function ensureCashierStyles() {
   style.id = "cashier-clay-styles";
   style.textContent = `
     .cui-backdrop {
-      position: fixed; inset: 0; z-index: 92;
+      position: fixed; inset: 0; z-index: 10500;
       background: rgba(18, 35, 37, 0.34);
       backdrop-filter: blur(4px);
       display: flex; align-items: center; justify-content: center;
@@ -26,7 +26,10 @@ export function ensureCashierStyles() {
       pointer-events: auto;
     }
     .cui-card {
-      width: min(1090px, 97vw); overflow: visible;
+      width: min(1090px, 97vw);
+      max-height: min(90vh, 760px);
+      display: flex; flex-direction: column;
+      overflow: hidden;
       background: linear-gradient(180deg, #F6EBDC 0%, #EFE0C6 100%);
       color: #1F4B4F;
       border-radius: 22px; border: 3px solid #E97B5E;
@@ -42,6 +45,7 @@ export function ensureCashierStyles() {
     }
     .cui-card.cui-shake { animation: cuiShake 0.36s ease; border-color: #d63c2f; }
     .cui-arch-header {
+      flex-shrink: 0;
       display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;
       background: #FFF9EE; border: 2px solid #7FBFB0; border-radius: 18px; padding: 8px 12px;
       margin-bottom: 8px;
@@ -289,6 +293,7 @@ export function renderCashierUI(opts: CashierUIProps): string {
             <button class="clay-btn btn-ghost" id="btn-cashier-close" style="padding:6px 11px;">✕ إغلاق</button>
           </div>
         </div>
+        <div class="clay-modal-scroll">
 
         ${
           queue.length > 1
@@ -505,6 +510,7 @@ export function renderCashierUI(opts: CashierUIProps): string {
               </div>
             </div>
           </div>
+        </div>
         </div>
       </div>
     </div>

@@ -37,6 +37,7 @@ const SODA_CAN_IDS = new Set([
   "redbull",
   "redbull_can",
   "rani_float",
+  "rani_juice",
 ]);
 
 const CLEANING_JUG_IDS = new Set([
@@ -56,15 +57,19 @@ const CLEANING_JUG_IDS = new Set([
 const CHIPS_POUCH_IDS = new Set([
   "chips",
   "chipsy",
+  "chipsy_bag",
   "chipsy_cheese",
   "chipsy_chili",
   "windows",
+  "windows_snacks",
   "molto",
+  "molto_croissant",
   "tiger",
   "tiger_chips",
   "lays_classic",
   "big_chips",
   "bread",
+  "croissant_fresh",
   "snacks",
 ]);
 
@@ -72,6 +77,7 @@ const CHOC_BAR_IDS = new Set([
   "galaxy",
   "galaxy_choc",
   "cadbury",
+  "cadbury_chocolate",
   "dairymilk_choc",
   "moro_bar",
   "flake_choc",
@@ -81,21 +87,26 @@ const CHOC_BAR_IDS = new Set([
   "oreo",
   "oreo_pack",
   "biskrem",
+  "biskrem_biscuit",
   "biskrem_pack",
   "chupa_chups",
 ]);
 
 const FRESH_FRUIT_IDS = new Set([
   "tomato",
+  "tomato_fresh",
   "fruits",
   "apple",
+  "apple_fresh",
   "banana",
+  "banana_fresh",
   "orange",
+  "orange_fresh",
   "watermelon",
   "cucumber",
 ]);
 
-const PANTRY_JAR_IDS = new Set(["nescafe_jar", "el_rashidi_tahini"]);
+const PANTRY_JAR_IDS = new Set(["nescafe_jar", "nescafe_classic", "el_rashidi_tahini", "espresso_cup", "ice_cream_cup"]);
 
 export function classifyProductShape(productId: string): ProductShapeKind {
   if (SODA_BOTTLE_IDS.has(productId)) return "soda_bottle";
@@ -161,6 +172,29 @@ function makeSolidFaceCanvasTexture(
   tex.anisotropy = 4;
 
   const url = productSpriteUrl(productId);
+  const prodDef = MARKET_PRODUCT_MAP[productId];
+  const drawFallbackBranding = () => {
+    const label = prodDef?.labelAr || productId;
+    const drawBadge = (cx: number, cy: number, maxW: number) => {
+      ctx.fillStyle = prodDef?.colorHex || "#1F4B4F";
+      ctx.beginPath();
+      ctx.roundRect(cx - maxW * 0.44, cy - 34, maxW * 0.88, 68, 12);
+      ctx.fill();
+      ctx.fillStyle = "#FFF8EB";
+      ctx.font = "bold 20px Cairo, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(label.slice(0, 14), cx, cy);
+    };
+    if (aspectLabel === "box") {
+      drawBadge(W * 0.5, H * 0.5, W - 40);
+    } else {
+      drawBadge(W * 0.25, H * 0.5, 132);
+      drawBadge(W * 0.75, H * 0.5, 132);
+    }
+  };
+  drawFallbackBranding();
+
   if (url) {
     const img = new Image();
     img.crossOrigin = "anonymous";
@@ -487,11 +521,13 @@ export class Product3DMeshFactory {
       const capHex =
         productId === "aquafina_water"
           ? "#1e74c9"
-          : productId === "sting_energy" || productId === "sting"
-            ? "#b51828"
-            : productId === "spiro_grape" || productId === "spiro_spathis"
-              ? "#5e2a78"
-              : baseHex;
+          : productId === "nescafe_classic" || productId === "nescafe_jar"
+            ? "#d62b30"
+            : productId === "sting_energy" || productId === "sting"
+              ? "#b51828"
+              : productId === "spiro_grape" || productId === "spiro_spathis"
+                ? "#5e2a78"
+                : baseHex;
       const capMat = new THREE.MeshStandardMaterial({
         color: adjustHexColor(capHex, 0.96 * tintMul),
         roughness: 0.38,
@@ -539,7 +575,7 @@ export class Product3DMeshFactory {
 
   private buildFreshFruitMesh(productId: string, backRow: boolean, renderOrd: number): THREE.Object3D {
     const group = new THREE.Group();
-    let kind = productId;
+    let kind = productId.replace(/_fresh$/, "");
     if (productId === "fruits") {
       const cycle = ["apple", "orange", "banana", "watermelon"];
       kind = cycle[this.fruitClusterIdx % cycle.length];
@@ -589,6 +625,168 @@ export class Product3DMeshFactory {
     return group;
   }
 
+  private buildEgyptianSpecialtyMesh(
+    productId: string,
+    backRow: boolean,
+    renderOrd: number,
+  ): THREE.Object3D | null {
+    const mul = backRow ? 0.86 : 1.0;
+    const grp = new THREE.Group();
+
+    if (productId === "kimo_kono") {
+      // Wrapped dark blue & red waffle cone + swirled vanilla/chocolate top & nut chips
+      const cone = new THREE.Mesh(
+        new THREE.ConeGeometry(0.052, 0.14, 14),
+        new THREE.MeshStandardMaterial({ color: adjustHexColor("#1d4587", mul), roughness: 0.45 }),
+      );
+      cone.rotation.x = Math.PI;
+      cone.position.y = 0.07;
+      const redBand = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.054, 0.036, 0.04, 14),
+        new THREE.MeshStandardMaterial({ color: adjustHexColor("#d6322f", mul), roughness: 0.42 }),
+      );
+      redBand.position.y = 0.12;
+      const swirl = new THREE.Mesh(
+        new THREE.SphereGeometry(0.05, 12, 10),
+        new THREE.MeshStandardMaterial({ color: adjustHexColor("#fff4dd", mul), roughness: 0.55 }),
+      );
+      swirl.scale.set(1, 1.25, 1);
+      swirl.position.y = 0.165;
+      const drizzle = new THREE.Mesh(
+        new THREE.SphereGeometry(0.025, 10, 8),
+        new THREE.MeshStandardMaterial({ color: adjustHexColor("#4f2918", mul), roughness: 0.35 }),
+      );
+      drizzle.position.set(0.01, 0.2, 0.015);
+      grp.add(cone, redBand, swirl, drizzle);
+    } else if (productId === "mega_icecream" || productId === "dolphin_mango") {
+      // Foil ice-cream bar on protruding wooden stick
+      const isMega = productId === "mega_icecream";
+      const stick = new THREE.Mesh(
+        new THREE.BoxGeometry(0.022, 0.07, 0.008),
+        new THREE.MeshStandardMaterial({ color: adjustHexColor("#d9af77", mul), roughness: 0.72 }),
+      );
+      stick.position.y = 0.035;
+      const bar = new THREE.Mesh(
+        this.getChocBarGeometry(0.095, 0.155, 0.038),
+        new THREE.MeshStandardMaterial({
+          color: adjustHexColor(isMega ? "#6b3b22" : "#f59e1d", mul),
+          roughness: 0.32,
+          metalness: isMega ? 0.22 : 0.06,
+        }),
+      );
+      bar.position.y = 0.06;
+      const accent = new THREE.Mesh(
+        new THREE.BoxGeometry(0.098, 0.045, 0.042),
+        new THREE.MeshStandardMaterial({
+          color: adjustHexColor(isMega ? "#e8b04b" : "#40a998", mul),
+          roughness: 0.3,
+          metalness: isMega ? 0.4 : 0.08,
+        }),
+      );
+      accent.position.y = 0.155;
+      grp.add(stick, bar, accent);
+    } else if (productId === "nestle_family_tub") {
+      // Rounded plastic tub with signature red Nestlé lid
+      const tub = new THREE.Mesh(
+        new THREE.BoxGeometry(0.17, 0.095, 0.12),
+        new THREE.MeshStandardMaterial({ color: adjustHexColor("#fff8ee", mul), roughness: 0.38 }),
+      );
+      tub.position.y = 0.048;
+      const lid = new THREE.Mesh(
+        new THREE.BoxGeometry(0.18, 0.022, 0.13),
+        new THREE.MeshStandardMaterial({ color: adjustHexColor("#d62b30", mul), roughness: 0.3 }),
+      );
+      lid.position.y = 0.105;
+      const label = new THREE.Mesh(
+        new THREE.BoxGeometry(0.11, 0.055, 0.125),
+        new THREE.MeshStandardMaterial({ color: adjustHexColor("#e33b42", mul), roughness: 0.35 }),
+      );
+      label.position.y = 0.052;
+      grp.add(tub, lid, label);
+    } else if (productId === "baladi_bread") {
+      // Bran-dusted stacked puffy pita loaves in kraft paper sleeve
+      const loafMat = new THREE.MeshStandardMaterial({ color: adjustHexColor("#ddb076", mul), roughness: 0.78 });
+      for (let i = 0; i < 4; i += 1) {
+        const pita = new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.072, 0.028, 14), loafMat);
+        pita.position.y = 0.016 + i * 0.029;
+        grp.add(pita);
+      }
+      const sleeve = new THREE.Mesh(
+        new THREE.BoxGeometry(0.052, 0.122, 0.152),
+        new THREE.MeshStandardMaterial({ color: adjustHexColor("#b68452", mul), roughness: 0.8 }),
+      );
+      sleeve.position.y = 0.062;
+      grp.add(sleeve);
+    } else if (productId === "fino_bread") {
+      // Clear-wrapped plump bag of golden soft rolls with teal/yellow label ribbon
+      const bag = new THREE.Mesh(
+        this.getChipsPouchGeometry(0.14, 0.21, 0.1),
+        new THREE.MeshPhysicalMaterial({ color: 0xffffff, transparent: true, opacity: 0.34, roughness: 0.15 }),
+      );
+      const rollMat = new THREE.MeshStandardMaterial({ color: adjustHexColor("#e5ac55", mul), roughness: 0.68 });
+      for (const rx of [-0.035, 0, 0.035]) {
+        const roll = new THREE.Mesh(new THREE.CapsuleGeometry(0.019, 0.11, 6, 8), rollMat);
+        roll.position.set(rx, 0.095, 0);
+        grp.add(roll);
+      }
+      const band = new THREE.Mesh(
+        new THREE.BoxGeometry(0.142, 0.045, 0.095),
+        new THREE.MeshStandardMaterial({ color: adjustHexColor("#2e8ba8", mul), roughness: 0.45 }),
+      );
+      band.position.y = 0.088;
+      grp.add(bag, band);
+    } else if (productId === "richbake_sesame") {
+      // Clear-packaged golden sesame Boqsomat / Simit sticks tray
+      const tray = new THREE.Mesh(
+        new THREE.BoxGeometry(0.16, 0.075, 0.115),
+        new THREE.MeshPhysicalMaterial({ color: 0xfffaf0, transparent: true, opacity: 0.42, roughness: 0.2 }),
+      );
+      tray.position.y = 0.04;
+      const stickMat = new THREE.MeshStandardMaterial({ color: adjustHexColor("#c9883e", mul), roughness: 0.7 });
+      for (let i = -2; i <= 2; i += 1) {
+        const bs = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.011, 0.14, 8), stickMat);
+        bs.rotation.z = Math.PI / 2;
+        bs.position.set(0, 0.042 + (Math.abs(i) % 2) * 0.018, i * 0.018);
+        grp.add(bs);
+      }
+      const logo = new THREE.Mesh(
+        new THREE.BoxGeometry(0.09, 0.012, 0.055),
+        new THREE.MeshStandardMaterial({ color: adjustHexColor("#3a8a3e", mul), roughness: 0.4 }),
+      );
+      logo.position.y = 0.082;
+      grp.add(tray, logo);
+    } else if (productId === "takeaway_cup") {
+      // Tapered cream cup + deep teal ribbed sleeve + domed cream sipper lid
+      const cup = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.052, 0.036, 0.155, 16),
+        new THREE.MeshStandardMaterial({ color: adjustHexColor("#f5ecdb", mul), roughness: 0.55 }),
+      );
+      cup.position.y = 0.078;
+      const sleeve = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.048, 0.042, 0.07, 16),
+        new THREE.MeshStandardMaterial({ color: adjustHexColor("#1f4b4f", mul), roughness: 0.65 }),
+      );
+      sleeve.position.y = 0.08;
+      const lid = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.05, 0.055, 0.028, 16),
+        new THREE.MeshStandardMaterial({ color: adjustHexColor("#fff8eb", mul), roughness: 0.4 }),
+      );
+      lid.position.y = 0.165;
+      grp.add(cup, sleeve, lid);
+    } else {
+      return null;
+    }
+
+    grp.traverse((o) => {
+      if ((o as THREE.Mesh).isMesh) {
+        o.castShadow = true;
+        o.receiveShadow = true;
+        o.renderOrder = renderOrd;
+      }
+    });
+    return grp;
+  }
+
   /**
    * Builds a solid category-specific volumetric 3D product Object3D anchored
    * strictly at local `y = 0` and facing outward along `+Z`.
@@ -597,10 +795,17 @@ export class Product3DMeshFactory {
     productId: string,
     options?: { scale?: number; backRow?: boolean; renderOrder?: number },
   ): THREE.Object3D {
-    const shape = classifyProductShape(productId);
     const scale = options?.scale ?? 1.0;
     const backRow = Boolean(options?.backRow);
     const renderOrd = options?.renderOrder ?? 4;
+
+    const specialtyMesh = this.buildEgyptianSpecialtyMesh(productId, backRow, renderOrd);
+    if (specialtyMesh) {
+      if (scale !== 1) specialtyMesh.scale.setScalar(scale);
+      return specialtyMesh;
+    }
+
+    const shape = classifyProductShape(productId);
 
     if (shape === "fresh_fruit") {
       const fruitObj = this.buildFreshFruitMesh(productId, backRow, renderOrd);

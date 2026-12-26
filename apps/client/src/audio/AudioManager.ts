@@ -39,6 +39,7 @@ export class AudioManager {
   private musicDucked = false;
   private musicTimer: number | null = null;
   private chordStep = 0;
+  private boomboxTrack = 0; // 0: Cozy Lo-Fi, 1: Upbeat Market, 2: Chill Night, 3: Muted
   private lastFootstepAt = 0;
   private stepParity = false;
 
@@ -226,10 +227,26 @@ export class AudioManager {
 
   // ==================== Cozy Background Shopping Music ====================
 
+  public get currentBoomboxTrack(): number {
+    return this.boomboxTrack;
+  }
+
+  public setBoomboxTrack(trackIndex: number) {
+    const normalized = ((Math.round(trackIndex) % 4) + 4) % 4;
+    if (normalized === this.boomboxTrack) return;
+    this.boomboxTrack = normalized;
+    if (this.boomboxTrack === 3) {
+      this.stopMusicLoop();
+    } else if (this.musicPlaying) {
+      this.stopMusicLoop();
+      this.startMusicLoop();
+    }
+  }
+
   public setShopMusicActive(active: boolean) {
     if (active === this.musicPlaying) return;
     this.musicPlaying = active;
-    if (active) {
+    if (active && this.boomboxTrack !== 3) {
       this.startMusicLoop();
     } else {
       this.stopMusicLoop();
@@ -237,38 +254,52 @@ export class AudioManager {
   }
 
   private startMusicLoop() {
-    if (this.musicTimer !== null || typeof window === "undefined") return;
+    if (this.musicTimer !== null || typeof window === "undefined" || this.boomboxTrack === 3) return;
     this.chordStep = 0;
+    const track = this.boomboxTrack;
+    const intervalMs = track === 1 ? 1320 : track === 2 ? 2200 : 1750;
     const playStep = () => {
-      if (!this.musicPlaying) return;
-      // Cozy Bossa-Nova / Lo-Fi progression: Cmaj9 -> Am9 -> Dm9 -> G13
-      const progressions: Array<{ bass: number; notes: number[]; melody: number[] }> = [
-        { bass: 130.81, notes: [261.63, 329.63, 392.0, 493.88, 587.33], melody: [659.25, 587.33, 523.25] },
-        { bass: 110.0, notes: [220.0, 261.63, 329.63, 392.0, 493.88], melody: [587.33, 523.25, 493.88] },
-        { bass: 146.83, notes: [293.66, 349.23, 440.0, 523.25, 659.25], melody: [659.25, 587.33, 523.25] },
-        { bass: 98.0, notes: [246.94, 293.66, 349.23, 440.0, 523.25], melody: [587.33, 493.88, 392.0] },
-      ];
+      if (!this.musicPlaying || this.boomboxTrack === 3) return;
+      // Select chord palette per Boombox track
+      const progressions: Array<{ bass: number; notes: number[]; melody: number[] }> =
+        track === 1
+          ? [
+              { bass: 146.83, notes: [293.66, 369.99, 440.0, 587.33], melody: [880.0, 739.99, 659.25] },
+              { bass: 164.81, notes: [329.63, 415.3, 493.88, 659.25], melody: [987.77, 880.0, 739.99] },
+              { bass: 130.81, notes: [261.63, 329.63, 392.0, 523.25], melody: [783.99, 659.25, 587.33] },
+              { bass: 196.0, notes: [293.66, 392.0, 493.88, 587.33], melody: [880.0, 783.99, 659.25] },
+            ]
+          : track === 2
+            ? [
+                { bass: 110.0, notes: [220.0, 261.63, 329.63, 392.0], melody: [523.25, 493.88, 440.0] },
+                { bass: 98.0, notes: [196.0, 246.94, 293.66, 349.23], melody: [493.88, 440.0, 392.0] },
+              ]
+            : [
+                { bass: 130.81, notes: [261.63, 329.63, 392.0, 493.88, 587.33], melody: [659.25, 587.33, 523.25] },
+                { bass: 110.0, notes: [220.0, 261.63, 329.63, 392.0, 493.88], melody: [587.33, 523.25, 493.88] },
+                { bass: 146.83, notes: [293.66, 349.23, 440.0, 523.25, 659.25], melody: [659.25, 587.33, 523.25] },
+                { bass: 98.0, notes: [246.94, 293.66, 349.23, 440.0, 523.25], melody: [587.33, 493.88, 392.0] },
+              ];
       const bar = progressions[this.chordStep % progressions.length];
-      // Warm bass pluck (beat 1 & syncopated beat 2.5)
-      this.tone(bar.bass, 0.55, "sine", 0.09, 0, "music");
-      this.tone(bar.bass * 1.5, 0.35, "sine", 0.05, 0.72, "music");
-      // Soft Rhodes/Marimba chord voicing
+      this.tone(bar.bass, 0.55, "sine", 0.085, 0, "music");
+      this.tone(bar.bass * 1.5, 0.35, "sine", 0.048, intervalMs * 0.4, "music");
       bar.notes.forEach((f, idx) => {
-        this.tone(f, 0.95, "triangle", 0.032, idx * 0.045, "music");
+        this.tone(f, 0.9, track === 1 ? "sine" : "triangle", track === 2 ? 0.024 : 0.032, idx * 0.04, "music");
       });
-      // Gentle marimba melody & soft shaker brush
-      this.tone(bar.melody[0], 0.34, "sine", 0.038, 0.36, "music");
-      this.tone(bar.melody[1], 0.28, "sine", 0.034, 0.88, "music");
-      this.tone(bar.melody[2], 0.42, "sine", 0.032, 1.32, "music");
-      this.noiseBurst(0.05, 4200, 0.015, 0.24, "music");
-      this.noiseBurst(0.05, 4500, 0.014, 0.72, "music");
-      this.noiseBurst(0.05, 4200, 0.015, 1.2, "music");
+      this.tone(bar.melody[0], 0.32, "sine", 0.036, intervalMs * 0.2, "music");
+      this.tone(bar.melody[1], 0.28, "sine", 0.032, intervalMs * 0.5, "music");
+      this.tone(bar.melody[2], 0.4, "sine", 0.03, intervalMs * 0.75, "music");
+      if (track !== 2) {
+        this.noiseBurst(0.05, 4200, 0.015, intervalMs * 0.14, "music");
+        this.noiseBurst(0.05, 4500, 0.014, intervalMs * 0.42, "music");
+        this.noiseBurst(0.05, 4200, 0.015, intervalMs * 0.7, "music");
+      }
 
       this.chordStep += 1;
     };
 
     playStep();
-    this.musicTimer = window.setInterval(playStep, 1750);
+    this.musicTimer = window.setInterval(playStep, intervalMs);
   }
 
   private stopMusicLoop() {
@@ -414,6 +445,44 @@ export class AudioManager {
   playBuzzer() {
     this.tone(155, 0.16, "sawtooth", 0.07, 0);
     this.tone(125, 0.2, "sawtooth", 0.07, 0.12);
+  }
+
+  /** Friendly dual-tone clay delivery van horn ("بيب بيب"). */
+  playDeliveryHorn() {
+    this.tone(523.25, 0.11, "triangle", 0.08, 0);
+    this.tone(659.25, 0.11, "sine", 0.04, 0);
+    this.tone(523.25, 0.14, "triangle", 0.08, 0.16);
+    this.tone(659.25, 0.14, "sine", 0.04, 0.16);
+  }
+
+  playEmotePop() {
+    this.tone(520, 0.06, "sine", 0.055, 0);
+    this.tone(780, 0.08, "triangle", 0.05, 0.045);
+  }
+
+  playMopClean() {
+    this.noiseBurst(0.14, 1600, 0.075, 0);
+    this.noiseBurst(0.12, 2200, 0.06, 0.12);
+    this.tone(660, 0.11, "sine", 0.05, 0.18);
+    this.tone(990, 0.14, "triangle", 0.05, 0.25);
+  }
+
+  playVipChime() {
+    [659.25, 830.61, 987.77, 1318.51].forEach((f, idx) => {
+      this.tone(f, 0.2, "triangle", 0.075, idx * 0.06);
+    });
+  }
+
+  playSirenBlip() {
+    this.tone(880, 0.11, "triangle", 0.08, 0);
+    this.tone(660, 0.11, "triangle", 0.075, 0.12);
+    this.tone(880, 0.13, "triangle", 0.08, 0.24);
+  }
+
+  playPowerZap() {
+    this.tone(190, 0.09, "sawtooth", 0.065, 0);
+    this.noiseBurst(0.08, 2600, 0.065, 0.04);
+    this.tone(140, 0.12, "sawtooth", 0.055, 0.11);
   }
 }
 
