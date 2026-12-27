@@ -427,6 +427,10 @@ export class World3D {
     this.setPlayerRole(this.currentRole);
   }
 
+  public getPlayerWorldPosition(): { x: number; z: number; yaw: number } {
+    return { x: this.playerPos.x, z: this.playerPos.z, yaw: this.playerFacingYaw };
+  }
+
   public setPlayerRole(role: RoleId) {
     this.currentRole = role;
     if (this.playerRingMesh) {

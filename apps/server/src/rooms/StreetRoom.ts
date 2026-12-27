@@ -4,6 +4,7 @@ import { Schema, type, MapSchema } from "@colyseus/schema";
 import { BUSINESSES } from "@mashro3/shared";
 import type { BusinessType, RoleId } from "@mashro3/shared/types";
 import { gameStore } from "../store";
+import { normalizeSelectedSkin } from "./playerPresence";
 
 export class PlotState extends Schema {
   @type("string") id = "";
@@ -33,12 +34,15 @@ export class PlotState extends Schema {
 
 export class StreetPlayerState extends Schema {
   @type("string") sessionId = "";
+  @type("string") userId = "";
   @type("string") name = "";
+  @type("string") selectedSkin = "manager";
   @type("string") groupId = "";
   @type("string") groupName = "";
   @type("string") role: RoleId = "manager";
   @type("number") x = 18;
   @type("number") y = 17;
+  @type("boolean") inStreet = true;
   @type("string") chatBubble = "";
 }
 
@@ -62,11 +66,14 @@ export class StreetState extends Schema {
 }
 
 interface JoinOptions {
+  userId?: string;
   playerName?: string;
   role?: RoleId;
+  selectedSkin?: string;
   groupId?: string;
   inviteCode?: string;
   createGroupName?: string;
+  inStreet?: boolean;
 }
 
 export class StreetRoom extends Room<StreetState> {
@@ -109,10 +116,38 @@ export class StreetRoom extends Room<StreetState> {
       const ny = Math.max(-42, Math.min(70, Number(msg.y) || 0));
       const dx = Math.abs(nx - p.x);
       const dy = Math.abs(ny - p.y);
-      if (dx + dy <= 24) {
+      const returningFromShop = !p.inStreet;
+      if (returningFromShop || dx + dy <= 24) {
         p.x = nx;
         p.y = ny;
+        p.inStreet = true;
       }
+    });
+
+    this.onMessage(
+      "set_location_mode",
+      (client, msg: { mode?: "street" | "shop"; gx?: number; gy?: number }) => {
+        const p = this.state.players.get(client.sessionId);
+        if (!p) return;
+        if (msg?.mode === "shop") {
+          p.inStreet = false;
+          return;
+        }
+        if (msg?.mode !== "street") return;
+        p.inStreet = true;
+        if (typeof msg.gx === "number" && Number.isFinite(msg.gx)) {
+          p.x = Math.max(-70, Math.min(70, msg.gx));
+        }
+        if (typeof msg.gy === "number" && Number.isFinite(msg.gy)) {
+          p.y = Math.max(-42, Math.min(70, msg.gy));
+        }
+      },
+    );
+
+    this.onMessage("set_skin", (client, msg: { selectedSkin?: string; skin?: string }) => {
+      const p = this.state.players.get(client.sessionId);
+      if (!p) return;
+      p.selectedSkin = normalizeSelectedSkin(msg?.selectedSkin ?? msg?.skin, p.selectedSkin);
     });
 
     this.onMessage("set_role", (client, msg: { role: RoleId }) => {
@@ -300,14 +335,26 @@ export class StreetRoom extends Room<StreetState> {
 
     const p = new StreetPlayerState();
     p.sessionId = client.sessionId;
+    p.userId = String(options.userId || "").trim().slice(0, 64);
     p.name = String(options.playerName || `صاحب_${client.sessionId.slice(0, 3)}`).trim().slice(0, 20);
     p.role = ["manager", "marketing", "ops", "finance"].includes(String(options.role))
       ? (options.role as RoleId)
       : "manager";
+    p.selectedSkin = normalizeSelectedSkin(options.selectedSkin, p.role);
     p.groupId = group.id;
     p.groupName = group.name;
     p.x = 16 + Math.floor(Math.random() * 5);
     p.y = 17;
+    p.inStreet = options.inStreet !== false;
+
+    // Keep one visible avatar per account when a lobby/reconnect session overlaps.
+    if (p.userId) {
+      for (const [oldSid, oldPl] of Array.from(this.state.players.entries())) {
+        if (oldSid !== client.sessionId && oldPl.userId === p.userId) {
+          this.state.players.delete(oldSid);
+        }
+      }
+    }
 
     this.state.players.set(client.sessionId, p);
     client.send("group_sync", group);
