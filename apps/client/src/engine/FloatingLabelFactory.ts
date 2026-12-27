@@ -189,7 +189,10 @@ export function updateFloatingLabelsForCamera(camera: THREE.Camera): void {
   for (let i = liveLabels.length - 1; i >= 0; i--) {
     const entry = liveLabels[i];
     const sprite = entry.sprite;
-    if (!sprite.parent) continue;
+    if (!sprite.parent) {
+      liveLabels.splice(i, 1);
+      continue;
+    }
     const fade = sprite.userData.maxDistanceFade as { fadeStart: number; fadeEnd: number } | undefined;
     if (!fade) continue;
 

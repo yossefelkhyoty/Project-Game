@@ -1310,7 +1310,7 @@ export class World3D {
           this.callbacks.onServeOrder(front.orderId, front.itemId);
         }
       }
-      if (e.code === "KeyE") {
+      if (e.code === "KeyE" && !e.repeat && this.menuView === "none") {
         this.interactNearestOrRaycast();
       }
       if (!e.repeat && this.menuView === "none" && this.callbacks.onSendEmote) {
@@ -1988,6 +1988,15 @@ export class World3D {
       this.triggerInteractable(near);
       return;
     }
+    if (this.mode === "shop") {
+      const lot = this.getActiveLotDef();
+      const fpDoor = computeStoreBuildingFootprint(this.currentGridSize);
+      const local = worldToStoreLocal(this.playerPos.x, this.playerPos.z, lot);
+      if (Math.abs(local.x) < 1.85 && local.z >= fpDoor.frontWallZ - 1.5) {
+        this.callbacks.onExitShop?.();
+        return;
+      }
+    }
     this.tmpNdc.set(0, 0);
     this.raycaster.setFromCamera(this.tmpNdc, this.camera);
     const hits = this.raycaster.intersectObjects(this.getActiveInteractables(), false);
@@ -2603,6 +2612,27 @@ export class World3D {
       if (near && near.userData?.labelAr) {
         this.hoveredInteractable = near;
         this.callbacks.onHoverPrompt(`[E] ${this.formatInteractLabel(near)}`);
+      } else if (this.mode === "shop") {
+        const lot = this.getActiveLotDef();
+        const fpDoor = computeStoreBuildingFootprint(this.currentGridSize);
+        const local = worldToStoreLocal(this.playerPos.x, this.playerPos.z, lot);
+        if (Math.abs(local.x) < 1.85 && local.z >= fpDoor.frontWallZ - 1.5) {
+          this.hoveredInteractable = null;
+          this.callbacks.onHoverPrompt("[E] 🚪 اضغط للخروج للشارع");
+        } else if (this.hoveredInteractable && !this.pointerLocked) {
+          if (!this.hoveredInteractable.parent) {
+            this.hoveredInteractable = null;
+            this.callbacks.onHoverPrompt("");
+          } else {
+            this.hoveredInteractable.getWorldPosition(this.tmpVec);
+            if (this.tmpVec.distanceTo(this.playerPos) > 10) {
+              this.hoveredInteractable = null;
+              this.callbacks.onHoverPrompt("");
+            }
+          }
+        } else {
+          this.callbacks.onHoverPrompt("");
+        }
       } else if (this.hoveredInteractable && !this.pointerLocked) {
         if (!this.hoveredInteractable.parent) {
           this.hoveredInteractable = null;

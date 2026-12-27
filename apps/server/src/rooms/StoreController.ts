@@ -3470,6 +3470,12 @@ export class StoreController {
     );
     this.liveTasks = rotated.tasks;
     this.state.meta.liveTasksJson = JSON.stringify(this.liveTasks);
+    if (this.currentDay % 7 === 1) {
+      this.weeklyQuests = createWeeklyQuestBatch(Math.max(1, Math.ceil(this.currentDay / 7)));
+      this.claimedWeeklyQuestIds = [];
+      this.state.meta.weeklyQuestsJson = JSON.stringify(this.weeklyQuests);
+      this.state.meta.claimedWeeklyQuestIdsJson = "[]";
+    }
     this.persistGroup(true);
     this.bridge.broadcastToStore(this.state.storeId, "shift_summary", summary);
   }
