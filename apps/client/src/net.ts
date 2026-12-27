@@ -335,10 +335,6 @@ class NetworkClient {
     throw lastErr;
   }
 
-  private resolveSelectedSkin(fallbackRole?: RoleId): CharacterSkinId {
-    return this.profile?.selectedSkin || this.selectedSkin || fallbackRole || this.role;
-  }
-
   async connectStreet(opts: {
     playerName: string;
     role: RoleId;
