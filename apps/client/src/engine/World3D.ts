@@ -427,6 +427,10 @@ export class World3D {
     this.setPlayerRole(this.currentRole);
   }
 
+  public getPlayerWorldPosition(): { x: number; z: number; yaw: number } {
+    return { x: this.playerPos.x, z: this.playerPos.z, yaw: this.playerFacingYaw };
+  }
+
   public setPlayerRole(role: RoleId) {
     this.currentRole = role;
     if (this.playerRingMesh) {
@@ -1100,10 +1104,14 @@ export class World3D {
       this.remoteSyncBuffer.pushSnapshot(p.sessionId, targetPos.x, targetPos.z, p.yaw);
 
       let grp = this.remotePlayers.get(p.sessionId);
+      const fallbackSkinSeed = p.userId || p.name || p.sessionId;
+      const fallbackSkin =
+        ALL_CHARACTER_PRESETS[
+          fallbackSkinSeed.split("").reduce((acc, ch) => acc + ch.charCodeAt(0), 0) %
+            ALL_CHARACTER_PRESETS.length
+        ];
       const wantedSkin =
-        p.selectedSkin && p.selectedSkin in SKIN_REGISTRY
-          ? p.selectedSkin
-          : ALL_CHARACTER_PRESETS[p.sessionId.split("").reduce((acc, ch) => acc + ch.charCodeAt(0), 0) % ALL_CHARACTER_PRESETS.length];
+        p.selectedSkin && p.selectedSkin in SKIN_REGISTRY ? p.selectedSkin : fallbackSkin;
       if (!grp || grp.userData.selectedSkin !== wantedSkin) {
         if (grp) {
           this.despawnRemotePlayer(p.sessionId);

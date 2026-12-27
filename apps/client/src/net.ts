@@ -335,6 +335,10 @@ class NetworkClient {
     throw lastErr;
   }
 
+  private resolveSelectedSkin(fallbackRole?: RoleId): CharacterSkinId {
+    return this.profile?.selectedSkin || this.selectedSkin || fallbackRole || this.role;
+  }
+
   async connectStreet(opts: {
     playerName: string;
     role: RoleId;
@@ -347,7 +351,12 @@ class NetworkClient {
     if (this.streetRoom) {
       await this.streetRoom.leave();
     }
-    this.streetRoom = await this.withRetry(() => this.client.joinOrCreate("street", opts));
+    const joinPayload = {
+      ...opts,
+      userId: this.profile?.userId || "",
+      selectedSkin: this.resolveSelectedSkin(opts.role),
+    };
+    this.streetRoom = await this.withRetry(() => this.client.joinOrCreate("street", joinPayload));
     return this.streetRoom;
   }
 
@@ -387,6 +396,7 @@ class NetworkClient {
       targetStoreId?: string;
       shopName?: string;
       requireExisting?: boolean;
+      inStreet?: boolean;
     },
   ): Promise<Room> {
     const resolvedProjectId = projectId || this.activeProject?.id || groupId;
@@ -454,7 +464,8 @@ class NetworkClient {
       playerName: this.profile?.displayName || this.playerName,
       role: this.role,
       userId: this.profile?.userId || "",
-      selectedSkin: this.profile?.selectedSkin || this.selectedSkin || this.role,
+      selectedSkin: this.resolveSelectedSkin(this.role),
+      inStreet: cityOpts?.inStreet !== false,
     };
 
     if (targetRoomId) {

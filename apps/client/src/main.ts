@@ -106,14 +106,8 @@ const world = new World3D(container, {
       ui.showToast("سجل الدخول أولًا للدخول إلى السوبر ماركت!", "info");
     }
   },
-  async onExitShop() {
-    if (world.mode === "street") return;
-    net.shopRoom?.send("set_location_mode", { mode: "street" });
-    world.setMode("street");
-    net.syncPlots();
-    ui.setMode("street");
-    saveSession({ mode: "street" });
-    setTimeout(() => extractStreetState(), 180);
+  onExitShop() {
+    exitShopFlow();
   },
   onMoveSync(gridX, gridY, worldX, worldZ, yaw) {
     if (world.mode === "shop") {
@@ -244,6 +238,55 @@ const world = new World3D(container, {
 // Dev-only inspection hook (harmless in production, handy for tuning).
 (window as unknown as { __world: World3D }).__world = world;
 
+const STREET_GRID_SCALE = 1.4;
+const STREET_GRID_ORIGIN_X = 18;
+const STREET_GRID_ORIGIN_Z = 18;
+const STREET_WORLD_OFFSET_Z = -4;
+
+function worldToStreetGrid(worldX: number, worldZ: number) {
+  return {
+    gx: Math.round(worldX / STREET_GRID_SCALE + STREET_GRID_ORIGIN_X),
+    gy: Math.round((worldZ - STREET_WORLD_OFFSET_Z) / STREET_GRID_SCALE + STREET_GRID_ORIGIN_Z),
+  };
+}
+
+function getOwnStoreId(): string | undefined {
+  const room = net.shopRoom;
+  const self = room?.state?.players?.get?.(room.sessionId) as Record<string, unknown> | undefined;
+  const storeId = String(self?.storeId || room?.state?.primaryStoreId || "");
+  return storeId || undefined;
+}
+
+function syncPresenceLocation(mode: "street" | "shop", storeId?: string) {
+  if (mode === "shop") {
+    const shopPayload: { mode: "shop"; storeId?: string } = { mode: "shop" };
+    if (storeId) shopPayload.storeId = storeId;
+    net.shopRoom?.send("set_location_mode", shopPayload);
+    net.streetRoom?.send("set_location_mode", { mode: "shop" });
+    return;
+  }
+  const pos = world.getPlayerWorldPosition();
+  const { gx, gy } = worldToStreetGrid(pos.x, pos.z);
+  net.shopRoom?.send("set_location_mode", {
+    mode: "street",
+    x: pos.x,
+    z: pos.z,
+    yaw: pos.yaw,
+  });
+  net.streetRoom?.send("set_location_mode", { mode: "street", gx, gy });
+}
+
+function exitShopFlow() {
+  if (world.mode === "street") return;
+  world.setMode("street");
+  syncPresenceLocation("street");
+  net.syncPlots();
+  ui.setMode("street");
+  saveSession({ mode: "street" });
+  extractStreetState();
+  setTimeout(() => extractStreetState(), 180);
+}
+
 function extractStreetState() {
   const room = net.streetRoom;
   if (!room) return;
@@ -276,15 +319,27 @@ function extractStreetState() {
     };
   });
 
-  const players: Array<{ sessionId: string; name: string; groupId: string; role: RoleId; x: number; y: number }> = [];
+  const players: Array<{
+    sessionId: string;
+    userId: string;
+    name: string;
+    groupId: string;
+    role: RoleId;
+    x: number;
+    y: number;
+    selectedSkin: string;
+  }> = [];
   room.state.players.forEach((pl: Record<string, unknown>) => {
+    if (pl.inStreet === false) return;
     players.push({
       sessionId: String(pl.sessionId),
+      userId: String(pl.userId || ""),
       name: String(pl.name),
       groupId: String(pl.groupId || ""),
       role: (pl.role as RoleId) || "manager",
       x: Number(pl.x),
       y: Number(pl.y),
+      selectedSkin: String(pl.selectedSkin || pl.role || "manager"),
     });
   });
 
@@ -762,6 +817,7 @@ async function ensureShopRoomConnected(
     targetStoreId?: string;
     shopName?: string;
     requireExisting?: boolean;
+    inStreet?: boolean;
   },
 ) {
   if (!net.group && !projectId) return null;
@@ -902,12 +958,12 @@ async function ensureShopRoomConnected(
 async function enterShopFlow(plot?: PlotSnapshot, storeId?: string) {
   if (!net.group && !net.shopRoom) return;
   try {
-    await ensureShopRoomConnected(plot?.id);
+    await ensureShopRoomConnected(plot?.id, undefined, { inStreet: false });
     if (storeId && net.shopRoom) {
       net.shopRoom.send("switch_viewing_store", { storeId });
     }
-    net.shopRoom?.send("set_location_mode", { mode: "shop" });
     world.setMode("shop");
+    syncPresenceLocation("shop", storeId || getOwnStoreId());
     ui.setMode("shop");
     if (plot) saveSession({ mode: "shop", plotId: plot.id });
     else saveSession({ mode: "shop" });
@@ -995,6 +1051,7 @@ ui = new GameUiController({
       Object.values(cachedPlots).find((p) => p.groupId === net.group?.id) ||
       cachedPlots["p_006"];
     await ensureShopRoomConnected(myPlot?.id);
+    syncPresenceLocation("street");
     setTimeout(() => extractStreetState(), 150);
   },
 
@@ -1019,6 +1076,7 @@ ui = new GameUiController({
         Object.values(cachedPlots).find((p) => p.groupId === net.group?.id) ||
         cachedPlots["p_006"];
       await ensureShopRoomConnected(myPlot?.id);
+      syncPresenceLocation("street");
       setTimeout(() => extractStreetState(), 150);
     } catch (err) {
       console.error(err);
@@ -1036,11 +1094,7 @@ ui = new GameUiController({
   },
 
   async onExitShop() {
-    world.setMode("street");
-    net.syncPlots();
-    ui.setMode("street");
-    saveSession({ mode: "street" });
-    setTimeout(() => extractStreetState(), 180);
+    exitShopFlow();
   },
 
   onSendShopMsg(type, data) {
@@ -1132,6 +1186,8 @@ ui = new GameUiController({
   onSkinChange(skin) {
     net.selectedSkin = skin;
     world.setPlayerSkin(skin);
+    net.streetRoom?.send("set_skin", { selectedSkin: skin });
+    net.shopRoom?.send("set_skin", { selectedSkin: skin });
   },
 
   onLocateGridTarget(gx, gz) {
@@ -1214,6 +1270,7 @@ async function launchCityFlow(opts: {
       targetStoreId: opts.targetStoreId,
       shopName: project.shopName,
       requireExisting: opts.requireExisting,
+      inStreet: false,
     });
     void net.reportPresence({
       online: true,
@@ -1224,6 +1281,7 @@ async function launchCityFlow(opts: {
     ui.setJoined(true);
     world.setMenuView("none");
     world.setMode("shop");
+    syncPresenceLocation("shop");
     ui.setMode("shop");
     saveSession({
       joined: true,

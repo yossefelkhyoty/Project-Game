@@ -23,6 +23,7 @@ import { projectService } from "../services/ProjectService";
 import { ShopPlayerState, ShopRoomState, StoreState } from "./StoreSchemas";
 import { StoreController, type StoreRoomBridge } from "./StoreController";
 import { STORE_MESSAGE_TYPES } from "./shopMessageTypes";
+import { normalizeSelectedSkin } from "./playerPresence";
 
 export * from "./StoreSchemas";
 
@@ -68,6 +69,7 @@ interface JoinCityOptions {
   lotId?: SupermarketLotId;
   targetStoreId?: string;
   shopName?: string;
+  inStreet?: boolean;
 }
 
 interface CityPedestrianSim {
@@ -185,14 +187,35 @@ export class ShopRoom extends Room<ShopRoomState> {
       });
     });
 
-    this.onMessage("set_location_mode", (client, msg: { mode: "street" | "shop"; storeId?: string }) => {
-      const p = this.state.players.get(client.sessionId);
-      if (!p) return;
-      p.inStreet = msg?.mode === "street";
-      if (msg?.storeId && this.state.stores.has(msg.storeId)) {
-        p.viewingStoreId = msg.storeId;
-      }
-    });
+    this.onMessage(
+      "set_location_mode",
+      (client, msg: { mode?: "street" | "shop"; storeId?: string; x?: number; z?: number; yaw?: number }) => {
+        const p = this.state.players.get(client.sessionId);
+        if (!p || !msg) return;
+        if (msg.mode === "street") {
+          p.inStreet = true;
+          if (typeof msg.x === "number" && Number.isFinite(msg.x)) {
+            p.x = clamp(msg.x, -70, 70);
+          }
+          if (typeof msg.z === "number" && Number.isFinite(msg.z)) {
+            p.z = clamp(msg.z, -42, 70);
+          }
+          if (typeof msg.yaw === "number" && Number.isFinite(msg.yaw)) {
+            p.yaw = msg.yaw;
+          }
+          return;
+        }
+        if (msg.mode !== "shop") return;
+        const requestedStoreId = String(msg.storeId || "");
+        const targetStoreId =
+          requestedStoreId && this.state.stores.has(requestedStoreId)
+            ? requestedStoreId
+            : this.state.stores.has(p.viewingStoreId)
+              ? p.viewingStoreId
+              : p.storeId;
+        this.placePlayerAtStoreSpawn(p, targetStoreId);
+      },
+    );
 
     this.onMessage("switch_viewing_store", (client, msg: { storeId: string }) => {
       const p = this.state.players.get(client.sessionId);
@@ -202,14 +225,8 @@ export class ShopRoom extends Room<ShopRoomState> {
         client.send("toast", { type: "error", text: "المحل ده غير متاح حالياً!" });
         return;
       }
-      p.viewingStoreId = targetId;
-      p.inStreet = false;
+      this.placePlayerAtStoreSpawn(p, targetId);
       const targetStore = this.state.stores.get(targetId);
-      const targetLot = resolveLotDef(targetStore?.lotId);
-      const fp = computeStoreBuildingFootprint(targetStore?.gridSize || 10);
-      const spawnWorld = storeLocalToWorld(fp.spawnLocalX, fp.spawnLocalZ, targetLot);
-      p.x = spawnWorld.x;
-      p.z = spawnWorld.z;
       if (targetStore) {
         const isOwn = p.storeId === targetId;
         client.send("toast", {
@@ -300,6 +317,12 @@ export class ShopRoom extends Room<ShopRoomState> {
           storeId: p.storeId,
         });
       }
+    });
+
+    this.onMessage("set_skin", (client, msg: { selectedSkin?: string; skin?: string }) => {
+      const p = this.state.players.get(client.sessionId);
+      if (!p) return;
+      p.selectedSkin = normalizeSelectedSkin(msg?.selectedSkin ?? msg?.skin, p.selectedSkin);
     });
 
     // Forward all store-scoped gameplay messages cleanly to the player's own StoreController
@@ -446,15 +469,24 @@ export class ShopRoom extends Room<ShopRoomState> {
     p.sessionId = client.sessionId;
     p.userId = userId;
     p.name = playerName;
-    p.selectedSkin = String(options?.selectedSkin || profile?.selectedSkin || options?.role || "manager");
+    p.selectedSkin = normalizeSelectedSkin(
+      options?.selectedSkin,
+      profile?.selectedSkin || options?.role || "manager",
+    );
     p.role = (options?.role as RoleId) || "ops";
     p.storeId = assignedStoreId;
     p.viewingStoreId = assignedStoreId;
     p.joinMode = joinMode;
     p.lotId = assignedLotId;
-    p.inStreet = false;
-    p.x = worldSpawn.x;
-    p.z = worldSpawn.z;
+    p.inStreet = options?.inStreet !== false;
+    p.yaw = assignedLot.rotY === 0 ? Math.PI : 0;
+    if (p.inStreet) {
+      p.x = assignedLot.doorX;
+      p.z = assignedLot.doorZ;
+    } else {
+      p.x = worldSpawn.x;
+      p.z = worldSpawn.z;
+    }
     this.state.players.set(client.sessionId, p);
 
     this.refreshLeaderboardAndDirectory();
@@ -516,6 +548,19 @@ export class ShopRoom extends Room<ShopRoomState> {
       ctrl.persistGroup(true);
     }
     activeCityDirectory.delete(this.state.cityRoomKey);
+  }
+
+  private placePlayerAtStoreSpawn(p: ShopPlayerState, storeId?: string) {
+    const targetId = storeId && this.state.stores.has(storeId) ? storeId : p.storeId;
+    const store = this.state.stores.get(targetId);
+    const lot = resolveLotDef(store?.lotId);
+    const fp = computeStoreBuildingFootprint(store?.gridSize || 10);
+    const spawnWorld = storeLocalToWorld(fp.spawnLocalX, fp.spawnLocalZ, lot);
+    p.viewingStoreId = targetId;
+    p.inStreet = false;
+    p.x = spawnWorld.x;
+    p.z = spawnWorld.z;
+    p.yaw = lot.rotY === 0 ? Math.PI : 0;
   }
 
   private pickAvailableRivalLot(preferred?: SupermarketLotId): SupermarketLotId | null {
