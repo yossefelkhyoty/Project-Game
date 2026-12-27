@@ -2,9 +2,10 @@ import colyseus, { type Client } from "colyseus";
 const { Room } = colyseus;
 import { Schema, type, MapSchema } from "@colyseus/schema";
 import { BUSINESSES } from "@mashro3/shared";
-import type { BusinessType, RoleId } from "@mashro3/shared/types";
+import type { BusinessType, PublicChatMessage, RoleId } from "@mashro3/shared/types";
 import { gameStore } from "../store";
 import { normalizeSelectedSkin } from "./playerPresence";
+import { processPublicChatMessage } from "./publicChatHelper";
 
 export class PlotState extends Schema {
   @type("string") id = "";
@@ -63,6 +64,7 @@ export class StreetState extends Schema {
   @type("string") districtId = "masharee_01";
   @type("string") districtName = "حي المشاريع";
   @type("number") dayClock = 0;
+  @type("string") publicChatJson = "[]";
 }
 
 interface JoinOptions {
@@ -79,6 +81,8 @@ interface JoinOptions {
 export class StreetRoom extends Room<StreetState> {
   maxClients = 40;
   private npcTickAccum = 0;
+  private publicChatHistory: PublicChatMessage[] = [];
+  private lastChatSentBySession = new Map<string, number>();
 
   onCreate() {
     const state = new StreetState();
@@ -171,6 +175,26 @@ export class StreetRoom extends Room<StreetState> {
         const cur = this.state.players.get(client.sessionId);
         if (cur) cur.chatBubble = "";
       }, 4500);
+    });
+
+    this.onMessage("public_chat", (client, msg: { text?: string }) => {
+      const p = this.state.players.get(client.sessionId);
+      if (!p) return;
+      const result = processPublicChatMessage({
+        sessionId: client.sessionId,
+        senderName: p.name,
+        role: p.role,
+        rawText: msg?.text,
+        lastSentBySession: this.lastChatSentBySession,
+        history: this.publicChatHistory,
+      });
+      if (!result.ok) {
+        client.send("toast", { type: "info", text: result.reasonAr });
+        return;
+      }
+      this.publicChatHistory = result.history;
+      this.state.publicChatJson = JSON.stringify(this.publicChatHistory);
+      this.broadcast("public_chat_message", result.entry);
     });
 
     this.onMessage(
@@ -366,6 +390,7 @@ export class StreetRoom extends Room<StreetState> {
   }
 
   onLeave(client: Client) {
+    this.lastChatSentBySession.delete(client.sessionId);
     const leaving = this.state.players.get(client.sessionId);
     this.state.players.delete(client.sessionId);
     if (leaving) {

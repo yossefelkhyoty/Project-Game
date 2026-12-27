@@ -58,9 +58,9 @@ export function calcStoreStarRating(input: CalcStoreRatingInput): StoreRatingBre
 
   // 3. Cleanliness & Maintenance (25%)
   let cleanlinessScore = Math.max(0, Math.min(100, input.cleanliness));
-  cleanlinessScore -= Math.min(35, input.floorEmptyBoxes * 12);
-  cleanlinessScore -= Math.min(30, input.activeSpills * 15);
-  cleanlinessScore = Math.max(5, Math.min(100, Math.round(cleanlinessScore)));
+  cleanlinessScore -= Math.min(24, input.floorEmptyBoxes * 8);
+  cleanlinessScore -= Math.min(20, input.activeSpills * 10);
+  cleanlinessScore = Math.max(10, Math.min(100, Math.round(cleanlinessScore)));
 
   // 4. Stock Diversity & Freshness (20%)
   let stockScore = Math.min(55, input.stockedProductIds.length * 7);

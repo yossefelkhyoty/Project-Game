@@ -1019,7 +1019,9 @@ export class DatabaseService {
     }
     if (row.hired_cleaner) sm.storeCleanerHired = true;
     sm.currentDay = Math.max(1, Number(row.current_day || 1));
-    if (Array.isArray(row.claimed_quest_ids)) sm.claimedQuestIds = [...row.claimed_quest_ids];
+    if (Array.isArray(row.claimed_quest_ids)) {
+      sm.claimedQuestIds = [...row.claimed_quest_ids];
+    }
 
     const meta = row.store_meta || {};
     if (meta.retailPrices && typeof meta.retailPrices === "object") {
@@ -1033,6 +1035,15 @@ export class DatabaseService {
     }
     if (typeof meta.floorTheme === "string") sm.floorTheme = meta.floorTheme;
     if (typeof meta.wallTheme === "string") sm.wallTheme = meta.wallTheme;
+    if (Array.isArray(meta.weeklyQuests)) {
+      sm.weeklyQuests = meta.weeklyQuests as typeof sm.weeklyQuests;
+    }
+    if (Array.isArray(meta.claimedWeeklyQuestIds)) {
+      sm.claimedWeeklyQuestIds = meta.claimedWeeklyQuestIds as string[];
+    }
+    if (Array.isArray(meta.missingComments)) {
+      sm.missingComments = meta.missingComments as typeof sm.missingComments;
+    }
     if (Array.isArray(meta.decorProps)) sm.decorProps = meta.decorProps as string[];
     if (Array.isArray(meta.placedDecor)) sm.placedDecor = meta.placedDecor as PlacedDecorRecord[];
     if (Array.isArray(meta.ledger)) sm.ledger = meta.ledger as LedgerEntry[];
@@ -1247,6 +1258,28 @@ export class DatabaseService {
     }
     const currentDay = Math.max(1, Number(extras?.currentDay ?? storeState.meta.currentDay ?? 1));
 
+    let weeklyQuests: unknown[] = [];
+    try {
+      const parsed = JSON.parse(storeState.meta.weeklyQuestsJson || "[]");
+      if (Array.isArray(parsed)) weeklyQuests = parsed;
+    } catch {
+      weeklyQuests = [];
+    }
+    let claimedWeeklyQuestIds: string[] = [];
+    try {
+      const parsed = JSON.parse(storeState.meta.claimedWeeklyQuestIdsJson || "[]");
+      if (Array.isArray(parsed)) claimedWeeklyQuestIds = parsed;
+    } catch {
+      claimedWeeklyQuestIds = [];
+    }
+    let missingComments: unknown[] = [];
+    try {
+      const parsed = JSON.parse(storeState.meta.missingCommentsJson || "[]");
+      if (Array.isArray(parsed)) missingComments = parsed;
+    } catch {
+      missingComments = [];
+    }
+
     const storeMeta: Record<string, unknown> = {
       retailPrices,
       storageBoxes,
@@ -1255,6 +1288,9 @@ export class DatabaseService {
       currentDay,
       claimedQuestIds,
       previousDayQuestIds: extras?.previousDayQuestIds || [],
+      weeklyQuests,
+      claimedWeeklyQuestIds,
+      missingComments: missingComments.slice(0, 25),
       floorTheme: storeState.meta.floorTheme,
       wallTheme: storeState.meta.wallTheme,
       decorProps: Array.from(storeState.meta.decorProps).filter(Boolean),

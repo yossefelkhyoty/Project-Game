@@ -36,6 +36,8 @@ import {
   checkProductRestockCompatibility,
   clamp,
   compactSingleFileQueue,
+  createWeeklyQuestBatch,
+  advanceWeeklyQuestList,
   evaluatePerishableSpoilage,
   evaluatePriceSentiment,
   evaluateShiftClosingTransition,
@@ -77,12 +79,14 @@ import type {
   FurnitureKind,
   LedgerEntry,
   LiveTaskRecord,
+  MissingCommentRecord,
   PlacedDecorRecord,
   PlacedFurnitureRecord,
   ProductMarketInsight,
   RoleId,
   ShelfSlotRecord,
   ShiftSummary,
+  WeeklyQuestRecord,
 } from "@mashro3/shared/types";
 import { ensureSupermarketData, gameStore, type GroupRecord } from "../store";
 import { databaseService } from "../services/DatabaseService";
@@ -159,11 +163,21 @@ export class StoreController {
   private completedTaskIds: string[] = [];
   private placedDecor: PlacedDecorRecord[] = [];
   private marketInsights: Record<string, ProductMarketInsight> = {};
+  private missingComments: MissingCommentRecord[] = [];
+  private weeklyQuests: WeeklyQuestRecord[] = createWeeklyQuestBatch(1);
+  private claimedWeeklyQuestIds: string[] = [];
+  private repCooldowns: Record<"stockout" | "overpriced" | "queue", number> = {
+    stockout: 0,
+    overpriced: 0,
+    queue: 0,
+  };
+  private shiftStartMs = 0;
   private autoSaveAccum = 0;
 
   constructor(state: StoreState, bridge: StoreRoomBridge) {
     this.state = state;
     this.bridge = bridge;
+    this.state.meta.weeklyQuestsJson = JSON.stringify(this.weeklyQuests);
   }
 
   public initFromGroupAndPlot(
@@ -382,6 +396,7 @@ export class StoreController {
         this.grantShopXp(5);
         this.markOnboardingStep("order");
         this.advanceLiveTasks("order_boxes", orderedBoxesCount);
+        this.advanceWeeklyQuests("order_boxes", orderedBoxesCount);
         this.persistGroup(true);
         return true;
       }
@@ -526,6 +541,7 @@ export class StoreController {
         this.grantShopXp(5);
         this.markOnboardingStep("stock");
         this.advanceLiveTasks("stock_items", placed);
+        this.advanceWeeklyQuests("restock_units", placed);
         if (curSlot.count >= (curSlot.maxCount || furn.maxPerSlot)) {
           this.advanceLiveTasks("stock_full_shelf", 1);
         }
@@ -751,6 +767,10 @@ export class StoreController {
         this.state.cash -= req.unlockCost;
         this.unlockedCategories.push(req.id);
         this.state.meta.unlockedCategoriesJson = JSON.stringify(this.unlockedCategories);
+        if (req.id === "deli_cheese" && (this.deptLevels["dairy"] || 0) < 1) {
+          this.deptLevels["dairy"] = 1;
+          this.state.meta.departmentsJson = JSON.stringify(this.deptLevels);
+        }
         this.state.reputation = clamp(this.state.reputation + 2, 0, 100);
         this.recordLedger("expense", "furniture", `ترخيص ${req.nameAr}`, req.unlockCost);
         this.grantShopXp(20);
@@ -782,6 +802,10 @@ export class StoreController {
         this.state.cash -= dept.unlockCost;
         this.deptLevels[dept.id] = 1;
         this.state.meta.departmentsJson = JSON.stringify(this.deptLevels);
+        if (dept.id === "dairy" && !this.unlockedCategories.includes("deli_cheese")) {
+          this.unlockedCategories.push("deli_cheese");
+          this.state.meta.unlockedCategoriesJson = JSON.stringify(this.unlockedCategories);
+        }
         this.state.reputation = clamp(this.state.reputation + 2, 0, 100);
         this.recordLedger("expense", "furniture", `ترخيص قسم ${dept.titleAr}`, dept.unlockCost);
         this.grantShopXp(15);
@@ -817,6 +841,39 @@ export class StoreController {
         this.pushLog(`⬆️ تطوير قسم ${dept.titleAr} لمستوى ${curLvl + 1} (خصم جملة إضافي!)`);
         client.send("toast", { type: "success", text: `⬆️ تم تطوير قسم ${dept.titleAr} للمستوى ${curLvl + 1}!` });
         this.persistGroup();
+        return true;
+      }
+
+      case "claim_weekly_quest": {
+        const questId = String(msg.questId || "").trim();
+        if (!questId) return true;
+        const idx = this.weeklyQuests.findIndex((q) => q.id === questId);
+        if (idx < 0) return true;
+        const quest = this.weeklyQuests[idx];
+        if (quest.claimed || this.claimedWeeklyQuestIds.includes(quest.id)) {
+          client.send("toast", { type: "info", text: "تم استلام جائزة المهمة الأسبوعية بالفعل ✅" });
+          return true;
+        }
+        if (quest.progress < quest.target) {
+          client.send("toast", {
+            type: "info",
+            text: `كمّل المهمة الأسبوعية الأول (${quest.progress}/${quest.target})!`,
+          });
+          return true;
+        }
+        quest.claimed = true;
+        this.claimedWeeklyQuestIds.push(quest.id);
+        this.state.cash += quest.rewardCash;
+        this.recordLedger("income", "sales", `مكافأة مهمة أسبوعية: ${quest.titleAr}`, quest.rewardCash);
+        this.grantShopXp(100);
+        this.state.meta.weeklyQuestsJson = JSON.stringify(this.weeklyQuests);
+        this.state.meta.claimedWeeklyQuestIdsJson = JSON.stringify(this.claimedWeeklyQuestIds);
+        this.pushLog(`🏆 تم استلام مكافأة الأسبوع "${quest.titleAr}": +${quest.rewardCash} ج.م و +100 XP!`);
+        client.send("toast", {
+          type: "success",
+          text: `🏆 مكافأة أسبوعية: +${quest.rewardCash} ج.م و +100 XP!`,
+        });
+        this.persistGroup(true);
         return true;
       }
 
@@ -1005,7 +1062,13 @@ export class StoreController {
         }
         if (kind.startsWith("dept_") || kind === "ice_cream_freezer" || kind === "bakery_rack" || kind === "coffee_station") {
           if (kind === "dept_bakery_oven" || kind === "bakery_rack") this.state.hype = clamp(this.state.hype + 15, 0, 200);
-          if (kind === "dept_deli_cheese" || kind === "dept_produce_scale" || kind === "ice_cream_freezer" || kind === "coffee_station") {
+          if (
+            kind === "dept_deli_cheese" ||
+            kind === "dept_butcher_fish" ||
+            kind === "dept_produce_scale" ||
+            kind === "ice_cream_freezer" ||
+            kind === "coffee_station"
+          ) {
             this.state.reputation = clamp(this.state.reputation + 5, 0, 100);
           }
           this.grantShopXp(25);
@@ -1243,18 +1306,11 @@ export class StoreController {
           return true;
         }
         if (furn.kind === "storage_rack" || furn.kind === "counter_coral") return true;
-        if (furn.kind === "fridge_double" && prod.category !== "fridge") {
-          client.send("toast", { type: "error", text: "الثلاجة مخصصة للمشروبات والألبان فقط!" });
-          return true;
-        }
-        if (furn.kind === "stand_produce" && prod.category !== "produce") {
-          client.send("toast", { type: "error", text: "ستاند الخضار للخضار والفواكه فقط!" });
-          return true;
-        }
-        if (furn.kind === "shelf_mint" && prod.category !== "shelf") {
+        const compat = checkProductRestockCompatibility(prod.id, furn.kind, prod.labelAr);
+        if (!compat.allowed) {
           client.send("toast", {
             type: "error",
-            text: prod.category === "fridge" ? "المنتج ده لازم يتحط في الثلاجة!" : "المنتج ده بيتحط على ستاند الخضار!",
+            text: compat.reasonAr || `❌ لا يمكن وضع ${prod.labelAr} هنا!`,
           });
           return true;
         }
@@ -1277,6 +1333,8 @@ export class StoreController {
         this.saveFurnitureSlots(furn, slots);
         this.recalculateTotalStock();
         this.markOnboardingStep("stock");
+        this.advanceLiveTasks("stock_items", placed);
+        this.advanceWeeklyQuests("restock_units", placed);
         this.grantShopXp(5);
         this.pushLog(`📦 تم سحب كرتونة من المخزن ورص +${placed} ${prod.labelAr}`);
         this.persistGroup();
@@ -1521,8 +1579,10 @@ export class StoreController {
         const score = calcPostTrendScore(p.weight, c.weight, h.synergy, Math.floor(Math.random() * 14) - 4);
         const hypeGain = Math.round(score * 0.45);
         this.state.hype = clamp(this.state.hype + hypeGain, 0, 200);
-        this.pushLog(`📣 بوست ${p.labelAr} جاب سكور ${score}/100 (+${hypeGain} هايب ⚡)`);
-        client.send("post_result", { score, hypeGain });
+        this.activateMarketingBoost(60_000);
+        this.pushLog(`📣 بوست ${p.labelAr} جاب سكور ${score}/100 (+${hypeGain} هايب ⚡ + تدفق زباين 60ث)`);
+        client.send("post_result", { score, hypeGain, boostSeconds: 60 });
+        client.send("toast", { type: "success", text: "📣 اشتغلت حملة التسويق! زباين أكتر لمدة 60 ثانية 🔥" });
         this.persistGroup();
         return true;
       }
@@ -1536,22 +1596,27 @@ export class StoreController {
           this.state.cash -= 250;
           this.state.shiftCosts += 250;
           this.state.hype = clamp(this.state.hype + 35, 0, 200);
-          this.pushLog("🎥 ملك المؤثرة وافقت على الإعلان المدفوع! (+35 هايب)");
-          client.send("dm_result", { ok: true, replyAr: "ملك: تم يا جماعة، جاية أصور عندكم حالًا! 📸✨" });
+          this.activateMarketingBoost(60_000);
+          this.pushLog("🎥 ملك المؤثرة وافقت على الإعلان المدفوع! (+35 هايب + حملة 60ث)");
+          client.send("dm_result", { ok: true, replyAr: "ملك: تم يا جماعة، جاية أصور عندكم حالًا! 📸✨", boostSeconds: 60 });
+          client.send("toast", { type: "success", text: "🎥 إعلان المؤثرة بدأ! زيادة الزباين لمدة 60 ثانية 🔥" });
         } else if (msg.style === "funny") {
           const success = Math.random() < 0.7;
           if (success) {
             this.state.hype = clamp(this.state.hype + 25, 0, 200);
-            this.pushLog("😂 ملك ضحكت على الكومنت وعملت شير ببلاش! (+25 هايب)");
-            client.send("dm_result", { ok: true, replyAr: "ملك: هههه دمكم خفيف أوي، هعملكم منشن! 🔥" });
+            this.activateMarketingBoost(60_000);
+            this.pushLog("😂 ملك ضحكت على الكومنت وعملت شير ببلاش! (+25 هايب + حملة 60ث)");
+            client.send("dm_result", { ok: true, replyAr: "ملك: هههه دمكم خفيف أوي، هعملكم منشن! 🔥", boostSeconds: 60 });
+            client.send("toast", { type: "success", text: "🔥 منشن المؤثرة جاب زباين أكتر لمدة 60 ثانية!" });
           } else {
             this.pushLog("😅 ملك قرأت الرسالة ومردتش...");
             client.send("dm_result", { ok: false, replyAr: "ملك: Seen ✓✓ (حاول بستايل تاني)" });
           }
         } else {
           this.state.hype = clamp(this.state.hype + 12, 0, 200);
-          this.pushLog("📩 ملك شكرتكم على الدعوة الرسمية (+12 هايب)");
-          client.send("dm_result", { ok: true, replyAr: "ملك: شكرًا لذوقكم، هعدّي عليكم قريب ☕" });
+          this.activateMarketingBoost(60_000);
+          this.pushLog("📩 ملك شكرتكم على الدعوة الرسمية (+12 هايب + حملة 60ث)");
+          client.send("dm_result", { ok: true, replyAr: "ملك: شكرًا لذوقكم، هعدّي عليكم قريب ☕", boostSeconds: 60 });
         }
         this.persistGroup();
         return true;
@@ -1851,6 +1916,8 @@ export class StoreController {
           this.state.shiftRevenue += firstReady.totalPrice;
           this.shiftCogs += aiCogs;
           this.state.customersServed += 1;
+          this.advanceWeeklyQuests("checkout_customers", 1);
+          this.advanceWeeklyQuests("earn_revenue", firstReady.totalPrice);
           this.recordLedger("income", "sales", `مبيعات AI (${firstReady.nameAr})`, firstReady.totalPrice);
           this.custMeta.delete(firstReady.id);
           this.state.customers.delete(firstReady.id);
@@ -1887,8 +1954,15 @@ export class StoreController {
       hype: this.state.hype,
       eventMultiplier: this.trafficMult,
     });
+    const marketingRemMs = Math.max(0, (this.state.meta.marketingBoostEndsAt || 0) - Date.now());
+    this.state.meta.marketingBoostSecondsLeft = marketingRemMs > 0 ? Math.ceil(marketingRemMs / 1000) : 0;
+    const marketingFactor = marketingRemMs > 0 ? 1.85 : 1.0;
+
     const traffic = Math.round(
-      baseTraffic * calcStarTrafficMultiplier(this.state.meta.starRating) * clamp(competitiveTrafficFactor, 0.55, 1.85),
+      baseTraffic *
+        calcStarTrafficMultiplier(this.state.meta.starRating) *
+        clamp(competitiveTrafficFactor, 0.55, 1.85) *
+        marketingFactor,
     );
 
     const closingState = evaluateShiftClosingTransition({
@@ -1910,7 +1984,8 @@ export class StoreController {
       this.bridge.onStoreMetricsUpdated();
     }
 
-    const spawnIntervalMs = clamp(Math.round(380000 / Math.max(45, traffic)), 1500, 4800);
+    const minSpawnMs = marketingRemMs > 0 ? 750 : 1500;
+    const spawnIntervalMs = clamp(Math.round(380000 / Math.max(45, traffic)), minSpawnMs, 4800);
     if (closingState.allowNewSpawns && this.spawnAccum >= spawnIntervalMs) {
       this.spawnAccum = 0;
       this.spawnCustomerAgent();
@@ -1940,8 +2015,12 @@ export class StoreController {
         this.custMeta.delete(id);
         this.state.customers.delete(id);
         this.state.customersLost += 1;
-        this.state.reputation = clamp(this.state.reputation - 3, 0, 100);
-        this.pushLog(`😠 ${lost?.nameAr || "زبون"} زهق من طابور الكاشير ومشي! (-3 سمعة)`);
+        this.applyReputationPenalty(
+          "queue",
+          1,
+          `😠 ${lost?.nameAr || "زبون"} زهق من طابور الكاشير ومشي! (-1 سمعة)`,
+          `😠 ${lost?.nameAr || "زبون"} ساب الطابور عشان التأخير (-1 سمعة)`,
+        );
       }
       if (expiredCusts.length > 0) this.compactCounterQueues();
 
@@ -2029,6 +2108,9 @@ export class StoreController {
       sm.currentDay = this.currentDay;
       sm.claimedQuestIds = [...this.claimedQuestIds];
       sm.previousDayQuestIds = [...this.previousDayQuestIds];
+      sm.weeklyQuests = this.weeklyQuests.map((q) => ({ ...q }));
+      sm.claimedWeeklyQuestIds = [...this.claimedWeeklyQuestIds];
+      sm.missingComments = this.missingComments.map((c) => ({ ...c }));
       sm.placedDecor = [...this.placedDecor];
       sm.departmentLevels = { ...this.deptLevels };
       sm.floorTheme = this.state.meta.floorTheme;
@@ -2135,12 +2217,24 @@ export class StoreController {
     this.unlockedCategories = Array.isArray(sm.unlockedCategories) && sm.unlockedCategories.length > 0
       ? [...sm.unlockedCategories]
       : [...DEFAULT_UNLOCKED_CATEGORIES];
+    if ((this.deptLevels["dairy"] || 0) >= 1 && !this.unlockedCategories.includes("deli_cheese")) {
+      this.unlockedCategories.push("deli_cheese");
+    }
     state.meta.unlockedCategoriesJson = JSON.stringify(this.unlockedCategories);
     this.currentDay = Math.max(1, Number(sm.currentDay ?? 1));
     state.meta.currentDay = this.currentDay;
     this.claimedQuestIds = Array.isArray(sm.claimedQuestIds) ? [...sm.claimedQuestIds] : [];
     state.meta.claimedQuestIdsJson = JSON.stringify(this.claimedQuestIds);
     this.previousDayQuestIds = Array.isArray(sm.previousDayQuestIds) ? [...sm.previousDayQuestIds] : [];
+    this.weeklyQuests =
+      Array.isArray(sm.weeklyQuests) && sm.weeklyQuests.length > 0
+        ? sm.weeklyQuests.map((q) => ({ ...q }))
+        : createWeeklyQuestBatch(Math.max(1, Math.ceil(this.currentDay / 7)));
+    state.meta.weeklyQuestsJson = JSON.stringify(this.weeklyQuests);
+    this.claimedWeeklyQuestIds = Array.isArray(sm.claimedWeeklyQuestIds) ? [...sm.claimedWeeklyQuestIds] : [];
+    state.meta.claimedWeeklyQuestIdsJson = JSON.stringify(this.claimedWeeklyQuestIds);
+    this.missingComments = Array.isArray(sm.missingComments) ? sm.missingComments.slice(0, 25).map((c) => ({ ...c })) : [];
+    state.meta.missingCommentsJson = JSON.stringify(this.missingComments);
     state.meta.floorTheme = sm.floorTheme || "terracotta_cream";
     state.meta.wallTheme = sm.wallTheme || "pastel_cream";
     state.meta.decorProps.clear();
@@ -2555,11 +2649,15 @@ export class StoreController {
       },
       recordCheckoutFinancials: (salesAmount, tipBonus, cogsCost, customerName) => {
         this.shiftCogs += cogsCost;
-        if (salesAmount > 0) this.recordLedger("income", "sales", `مبيعات (${customerName})`, salesAmount);
+        if (salesAmount > 0) {
+          this.recordLedger("income", "sales", `مبيعات (${customerName})`, salesAmount);
+          this.advanceWeeklyQuests("earn_revenue", salesAmount);
+        }
         if (tipBonus > 0) this.recordLedger("income", "tips", `بقشيش (${customerName})`, tipBonus);
       },
       incrementCustomersServed: () => {
         this.state.customersServed += 1;
+        this.advanceWeeklyQuests("checkout_customers", 1);
         const owned = Array.from(this.state.meta.decorProps).filter((x): x is string => Boolean(x));
         const fee = calcRealismDecorBonuses(owned).passiveIncomePerCheckout;
         if (fee > 0) {
@@ -2637,6 +2735,7 @@ export class StoreController {
     this.state.shopOpen = true;
     this.state.isClosing = false;
     this.state.shiftActive = true;
+    this.shiftStartMs = Date.now();
     this.markOnboardingStep("open");
     this.refreshStoreRatingAndPower();
     this.state.shiftTimeLeft = 180;
@@ -2689,7 +2788,8 @@ export class StoreController {
   }
 
   private spawnCustomerAgent() {
-    const maxCusts = this.state.meta.ambienceScore >= 65 ? 9 : 7;
+    const boostActive = (this.state.meta.marketingBoostEndsAt || 0) > Date.now();
+    const maxCusts = (this.state.meta.ambienceScore >= 65 ? 9 : 7) + (boostActive ? 4 : 0);
     if (!this.state.shopOpen || this.state.customers.size >= maxCusts) return;
     const doorX = Math.floor(this.state.gridSize / 2);
     const doorZ = this.state.gridSize - 1;
@@ -2740,13 +2840,23 @@ export class StoreController {
 
     const unlockedPool = MARKET_PRODUCTS.filter((p) => (this.deptLevels[p.department] || 0) >= 1);
     const activePool = unlockedPool.length > 0 ? unlockedPool : MARKET_PRODUCTS;
+    const stockedPool = MARKET_PRODUCTS.filter((p) => (this.state.products.get(p.id)?.shelfStock || 0) > 0);
+    const inOpeningWindow =
+      this.state.shiftNumber === 1 || (this.shiftStartMs > 0 && Date.now() - this.shiftStartMs <= 120_000);
     const countWanted = 1 + Math.floor(Math.random() * 3);
     const wantedIds: string[] = [];
     for (let i = 0; i < countWanted; i++) {
-      const useTrend = i === 0 && this.state.meta.trendingProductId && Math.random() < 0.45;
-      const pick = useTrend
-        ? MARKET_PRODUCT_MAP[this.state.meta.trendingProductId]
-        : activePool[Math.floor(Math.random() * activePool.length)];
+      let pick: (typeof MARKET_PRODUCTS)[number] | undefined;
+      if (inOpeningWindow && stockedPool.length > 0) {
+        pick = stockedPool[Math.floor(Math.random() * stockedPool.length)];
+      } else if (i === 0 && stockedPool.length > 0 && Math.random() < 0.65) {
+        pick = stockedPool[Math.floor(Math.random() * stockedPool.length)];
+      } else {
+        const useTrend = i === 0 && this.state.meta.trendingProductId && Math.random() < 0.45;
+        pick = useTrend
+          ? MARKET_PRODUCT_MAP[this.state.meta.trendingProductId]
+          : activePool[Math.floor(Math.random() * activePool.length)];
+      }
       if (pick) wantedIds.push(pick.id);
     }
     for (const pid of wantedIds) {
@@ -2939,7 +3049,12 @@ export class StoreController {
 
             if (sentiment.sentiment === "overpriced" && Math.random() < 0.65) {
               c.thoughtBubble = "💸 غالي أوي!";
-              this.state.reputation = clamp(this.state.reputation - 1, 0, 100);
+              this.applyReputationPenalty(
+                "overpriced",
+                1,
+                `💸 ${c.nameAr} حسّ إن ${prodDef.labelAr} غالي (-1 سمعة)`,
+                `💸 ${c.nameAr}: سعر ${prodDef.labelAr} غالي! (-1 سمعة)`,
+              );
               this.bumpMarketInsight(prodId, { overpricedWalks: 1 });
             } else {
               c.thoughtBubble = sentiment.sentiment === "cheap" ? "😍 سعر ممتاز!" : `🛍️ أخذ ${prodDef.emoji}`;
@@ -2961,8 +3076,17 @@ export class StoreController {
             this.recalculateTotalStock();
           } else {
             c.thoughtBubble = "❌ خلص من الرف!";
-            this.state.reputation = clamp(this.state.reputation - 1, 0, 100);
-            if (prodId) this.bumpMarketInsight(prodId, { missedStock: 1 });
+            const missingLabel = prodDef?.labelAr || prodId || "منتج";
+            this.applyReputationPenalty(
+              "stockout",
+              1,
+              `❌ ${c.nameAr} مالقاش ${missingLabel} على الرف (-1 سمعة)`,
+              `📦 ${c.nameAr}: ${missingLabel} خلص من الرف! (-1 سمعة)`,
+            );
+            if (prodId) {
+              this.bumpMarketInsight(prodId, { missedStock: 1 });
+              this.recordMissingComment(c.nameAr, prodId, missingLabel);
+            }
           }
 
           meta.wantedIdx += 1;
@@ -3581,6 +3705,76 @@ export class StoreController {
     this.evaluateQuestsRetroactively(false);
     if (changed) {
       this.state.meta.liveTasksJson = JSON.stringify(this.liveTasks);
+    }
+  }
+
+  private activateMarketingBoost(durationMs = 60_000) {
+    const endsAt = Date.now() + Math.max(1000, durationMs);
+    this.state.meta.marketingBoostEndsAt = endsAt;
+    this.state.meta.marketingBoostSecondsLeft = Math.ceil(durationMs / 1000);
+  }
+
+  private applyReputationPenalty(
+    reasonKey: "stockout" | "overpriced" | "queue",
+    delta: number,
+    logText: string,
+    toastText?: string,
+  ) {
+    const now = Date.now();
+    const cooldownMs = reasonKey === "queue" ? 25_000 : 30_000;
+    if (now - (this.repCooldowns[reasonKey] || 0) < cooldownMs) {
+      return;
+    }
+    this.repCooldowns[reasonKey] = now;
+    this.state.reputation = clamp(this.state.reputation - Math.abs(delta), 0, 100);
+    this.pushLog(logText);
+    if (toastText) {
+      this.bridge.broadcastToStore(this.state.storeId, "toast", {
+        type: "warning",
+        text: toastText,
+      });
+    }
+  }
+
+  private recordMissingComment(customerName: string, productId: string, productNameAr: string) {
+    if (!productId) return;
+    const now = Date.now();
+    const cleanName = String(customerName || "زبون").trim().slice(0, 24) || "زبون";
+    const existingIdx = this.missingComments.findIndex((m) => m.productId === productId);
+    if (existingIdx >= 0) {
+      const existing = this.missingComments[existingIdx];
+      const updated: MissingCommentRecord = {
+        ...existing,
+        customerName: cleanName,
+        productNameAr: productNameAr || existing.productNameAr,
+        count: (existing.count || 1) + 1,
+        timestamp: now,
+      };
+      this.missingComments.splice(existingIdx, 1);
+      this.missingComments.unshift(updated);
+    } else {
+      this.missingComments.unshift({
+        id: `mc_${now.toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+        customerName: cleanName,
+        productId,
+        productNameAr: productNameAr || productId,
+        count: 1,
+        timestamp: now,
+      });
+    }
+    if (this.missingComments.length > 25) {
+      this.missingComments = this.missingComments.slice(0, 25);
+    }
+    this.state.meta.missingCommentsJson = JSON.stringify(this.missingComments);
+  }
+
+  private advanceWeeklyQuests(kind: string, amount: number) {
+    if (!amount || amount <= 0) return;
+    const prev = this.weeklyQuests;
+    const next = advanceWeeklyQuestList(prev, kind, amount);
+    if (next !== prev) {
+      this.weeklyQuests = next;
+      this.state.meta.weeklyQuestsJson = JSON.stringify(this.weeklyQuests);
     }
   }
 

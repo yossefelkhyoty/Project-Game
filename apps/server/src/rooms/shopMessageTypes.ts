@@ -53,4 +53,5 @@ export const STORE_MESSAGE_TYPES = [
   "cast_vote",
   "reset_project",
   "toggle_boombox",
+  "claim_weekly_quest",
 ] as const;

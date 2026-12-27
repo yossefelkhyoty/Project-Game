@@ -17,13 +17,14 @@ import {
   type MultiplayerJoinMode,
   type SupermarketLotId,
 } from "@mashro3/shared";
-import type { RoleId } from "@mashro3/shared/types";
+import type { PublicChatMessage, RoleId } from "@mashro3/shared/types";
 import { gameStore } from "../store";
 import { projectService } from "../services/ProjectService";
 import { ShopPlayerState, ShopRoomState, StoreState } from "./StoreSchemas";
 import { StoreController, type StoreRoomBridge } from "./StoreController";
 import { STORE_MESSAGE_TYPES } from "./shopMessageTypes";
 import { normalizeSelectedSkin } from "./playerPresence";
+import { processPublicChatMessage } from "./publicChatHelper";
 
 export * from "./StoreSchemas";
 
@@ -90,6 +91,8 @@ export class ShopRoom extends Room<ShopRoomState> {
   private trafficElapsedMs = 0;
   private cityPeds: CityPedestrianSim[] = [];
   private pedSeq = 0;
+  private publicChatHistory: PublicChatMessage[] = [];
+  private lastChatSentBySession = new Map<string, number>();
 
   async onCreate(options: JoinCityOptions) {
     const state = new ShopRoomState();
@@ -170,6 +173,26 @@ export class ShopRoom extends Room<ShopRoomState> {
         clientTime: Number(msg?.clientTime) || 0,
         serverTime: Date.now(),
       });
+    });
+
+    this.onMessage("public_chat", (client, msg: { text?: string }) => {
+      const p = this.state.players.get(client.sessionId);
+      if (!p) return;
+      const result = processPublicChatMessage({
+        sessionId: client.sessionId,
+        senderName: p.name,
+        role: p.role,
+        rawText: msg?.text,
+        lastSentBySession: this.lastChatSentBySession,
+        history: this.publicChatHistory,
+      });
+      if (!result.ok) {
+        client.send("toast", { type: "info", text: result.reasonAr });
+        return;
+      }
+      this.publicChatHistory = result.history;
+      this.state.publicChatJson = JSON.stringify(this.publicChatHistory);
+      this.broadcast("public_chat_message", result.entry);
     });
 
     this.onMessage("player_emote", (client, msg: { emoteId?: string }) => {
@@ -522,6 +545,7 @@ export class ShopRoom extends Room<ShopRoomState> {
   }
 
   onLeave(client: Client) {
+    this.lastChatSentBySession.delete(client.sessionId);
     const leaving = this.state.players.get(client.sessionId);
     if (leaving) {
       leaving.holdingTrolley = false;

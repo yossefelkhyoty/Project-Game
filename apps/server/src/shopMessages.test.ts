@@ -5,6 +5,11 @@ import type { Client } from "colyseus";
 import { StoreController, type StoreRoomBridge } from "./rooms/StoreController";
 import { StoreState } from "./rooms/StoreSchemas";
 import { STORE_MESSAGE_TYPES } from "./rooms/shopMessageTypes";
+import {
+  PUBLIC_CHAT_MAX_HISTORY,
+  PUBLIC_CHAT_MAX_LENGTH,
+  processPublicChatMessage,
+} from "./rooms/publicChatHelper";
 
 function createTestController() {
   const state = new StoreState();
@@ -92,5 +97,112 @@ describe("StoreController unlock_category handler", () => {
     assert.equal(toasts.length, 1);
     assert.equal(toasts[0].type, "info");
     assert.ok(toasts[0].text.includes("مفعّلة بالفعل"));
+  });
+
+  it("unlocks deli_cheese and meat_poultry_fish cleanly without double-lock", () => {
+    const { controller, state, client } = createTestController();
+    state.level = 2;
+    state.cash = 10_000;
+
+    // Unlocking deli_cheese syncs dairy dept and lets player buy dept_deli_cheese + order rhodes_cheese
+    controller.handleMessage("unlock_category", client, { categoryId: "deli_cheese" });
+    const unlocked = JSON.parse(state.meta.unlockedCategoriesJson) as string[];
+    const depts = JSON.parse(state.meta.departmentsJson) as Record<string, number>;
+    assert.ok(unlocked.includes("deli_cheese"));
+    assert.equal(depts.dairy, 1);
+
+    controller.handleMessage("buy_furniture", client, { kind: "dept_deli_cheese", gx: 2, gz: 4, rot: 0 });
+    controller.handleMessage("pc_place_order", client, { items: [{ productId: "rhodes_cheese", boxes: 1 }] });
+    assert.equal(state.deliveries.size, 1);
+
+    // Unlocking meat_poultry_fish + dept_butcher_fish lets player order baladi_beef
+    controller.handleMessage("unlock_category", client, { categoryId: "meat_poultry_fish" });
+    controller.handleMessage("buy_furniture", client, { kind: "dept_butcher_fish", gx: 5, gz: 4, rot: 0 });
+    controller.handleMessage("pc_place_order", client, { items: [{ productId: "baladi_beef", boxes: 1 }] });
+    assert.equal(state.deliveries.size, 2);
+  });
+
+  it("activates 60s marketing boost on run_post and prevents double-claiming weekly quests", () => {
+    const { controller, state, client, toasts } = createTestController();
+    state.cash = 5000;
+
+    controller.handleMessage("run_post", client, {});
+    assert.ok(state.meta.marketingBoostEndsAt > Date.now() + 50_000);
+    assert.ok(state.meta.marketingBoostSecondsLeft > 0);
+
+    // Ensure store has a shelf so pc_place_order equipment check passes
+    controller.handleMessage("buy_furniture", client, { kind: "shelf_mint", gx: 2, gz: 4, rot: 0 });
+
+    // Complete order_boxes weekly quest (target = 10)
+    const weekly = JSON.parse(state.meta.weeklyQuestsJson) as Array<{ id: string; kind: string; progress: number; target: number; rewardCash: number; claimed: boolean }>;
+    const orderQuest = weekly.find((q) => q.kind === "order_boxes")!;
+    assert.ok(orderQuest);
+    controller.handleMessage("pc_place_order", client, { items: [{ productId: "chipsy_bag", boxes: 10 }] });
+    const afterOrder = JSON.parse(state.meta.weeklyQuestsJson) as typeof weekly;
+    const updatedOrderQuest = afterOrder.find((q) => q.id === orderQuest.id)!;
+    assert.equal(updatedOrderQuest.progress, updatedOrderQuest.target);
+
+    const cashBeforeClaim = state.cash;
+    toasts.length = 0;
+    controller.handleMessage("claim_weekly_quest", client, { questId: orderQuest.id });
+    assert.equal(state.cash, cashBeforeClaim + orderQuest.rewardCash);
+
+    // Second claim attempt must NOT add cash twice
+    controller.handleMessage("claim_weekly_quest", client, { questId: orderQuest.id });
+    assert.equal(state.cash, cashBeforeClaim + orderQuest.rewardCash);
+  });
+
+  it("enforces server-authoritative sender/role, length cap, rate limit & bounded history in public_chat", () => {
+    const lastSent = new Map<string, number>();
+    let history: ReturnType<typeof processPublicChatMessage> extends infer R
+      ? R extends { ok: true; history: infer H }
+        ? H
+        : never
+      : never = [];
+
+    const longText = "أ".repeat(PUBLIC_CHAT_MAX_LENGTH + 30);
+    const res1 = processPublicChatMessage({
+      sessionId: "s1",
+      senderName: "أحمد_السيرفر",
+      role: "manager",
+      rawText: longText,
+      lastSentBySession: lastSent,
+      history,
+      now: 10_000,
+    });
+    assert.equal(res1.ok, true);
+    if (res1.ok) {
+      assert.equal(res1.entry.senderName, "أحمد_السيرفر");
+      assert.equal(res1.entry.role, "manager");
+      assert.equal(res1.entry.text.length, PUBLIC_CHAT_MAX_LENGTH);
+      history = res1.history;
+    }
+
+    // Rate limit rejects immediate second message
+    const resSpam = processPublicChatMessage({
+      sessionId: "s1",
+      senderName: "أحمد_السيرفر",
+      role: "manager",
+      rawText: "رسالة سريعة",
+      lastSentBySession: lastSent,
+      history,
+      now: 10_500,
+    });
+    assert.equal(resSpam.ok, false);
+
+    // History cap never exceeds PUBLIC_CHAT_MAX_HISTORY
+    for (let i = 0; i < PUBLIC_CHAT_MAX_HISTORY + 10; i++) {
+      const r = processPublicChatMessage({
+        sessionId: "s1",
+        senderName: "أحمد_السيرفر",
+        role: "manager",
+        rawText: `msg_${i}`,
+        lastSentBySession: lastSent,
+        history,
+        now: 20_000 + i * 2000,
+      });
+      if (r.ok) history = r.history;
+    }
+    assert.equal(history.length, PUBLIC_CHAT_MAX_HISTORY);
   });
 });

@@ -165,6 +165,11 @@ export class ShopMetaState extends Schema {
   @type("string") ownerId = "";
   @type("string") ownerName = "فريق الصحاب";
   @type("string") teamTag = "أ";
+  @type("number") marketingBoostEndsAt = 0;
+  @type("number") marketingBoostSecondsLeft = 0;
+  @type("string") missingCommentsJson = "[]";
+  @type("string") weeklyQuestsJson = "[]";
+  @type("string") claimedWeeklyQuestIdsJson = "[]";
 }
 
 /**
@@ -240,6 +245,7 @@ export class ShopRoomState extends Schema {
   @type("string") leaderboardJson = "[]";
   @type("string") cityPedestriansJson = "[]";
   @type("string") trafficLightPhase = "ew_green";
+  @type("string") publicChatJson = "[]";
   @type({ map: StoreState }) stores = new MapSchema<StoreState>();
   @type({ map: ShopPlayerState }) players = new MapSchema<ShopPlayerState>();
 }

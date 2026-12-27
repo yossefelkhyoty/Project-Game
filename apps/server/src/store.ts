@@ -4,12 +4,14 @@ import type {
   DistrictDefinition,
   LedgerEntry,
   LiveTaskRecord,
+  MissingCommentRecord,
   PlacedDecorRecord,
   PlacedFurnitureRecord,
   PlotSnapshot,
   ShiftSummary,
   SidewalkBoxRecord,
   VoteRecord,
+  WeeklyQuestRecord,
 } from "@mashro3/shared/types";
 import { calcRentPerDay, getChapterForXp } from "@mashro3/shared/economy";
 import {
@@ -39,6 +41,9 @@ export interface PersistedSupermarketData {
   currentDay?: number;
   claimedQuestIds?: string[];
   previousDayQuestIds?: string[];
+  weeklyQuests?: WeeklyQuestRecord[];
+  claimedWeeklyQuestIds?: string[];
+  missingComments?: MissingCommentRecord[];
   floorTheme?: string;
   wallTheme?: string;
   decorProps?: string[];
