@@ -22,6 +22,7 @@ import { gameStore } from "../store";
 import { projectService } from "../services/ProjectService";
 import { ShopPlayerState, ShopRoomState, StoreState } from "./StoreSchemas";
 import { StoreController, type StoreRoomBridge } from "./StoreController";
+import { STORE_MESSAGE_TYPES } from "./shopMessageTypes";
 
 export * from "./StoreSchemas";
 
@@ -302,57 +303,7 @@ export class ShopRoom extends Room<ShopRoomState> {
     });
 
     // Forward all store-scoped gameplay messages cleanly to the player's own StoreController
-    const storeMessageTypes = [
-      "toggle_open",
-      "toggle_non_essential_power",
-      "pay_electricity_bill",
-      "start_shift",
-      "end_shift_early",
-      "pc_place_order",
-      "toggle_hand_trolley",
-      "pickup_sidewalk_box",
-      "stock_shelf_slot",
-      "take_from_shelf_slot",
-      "take_box_from_rack",
-      "dispose_empty_box",
-      "throw_box",
-      "set_product_price",
-      "claim_cashier_customer",
-      "scan_customer_coupon",
-      "complete_checkout",
-      "catch_shoplifter",
-      "unlock_department",
-      "upgrade_department",
-      "claim_live_task",
-      "rename_shop",
-      "buy_furniture",
-      "move_furniture",
-      "rotate_furniture",
-      "upgrade_furniture",
-      "sell_furniture",
-      "claim_onboarding_bonus",
-      "skip_onboarding",
-      "quick_stock_from_storage",
-      "buy_decor_theme",
-      "buy_decor_prop",
-      "move_decor",
-      "remove_decor",
-      "expand_shop",
-      "serve_order",
-      "set_price",
-      "clean_shop",
-      "resolve_dispute",
-      "run_post",
-      "dm_influencer",
-      "buy_stock",
-      "finance_action",
-      "resolve_event",
-      "start_vote",
-      "cast_vote",
-      "reset_project",
-      "toggle_boombox",
-    ];
-    for (const msgType of storeMessageTypes) {
+    for (const msgType of STORE_MESSAGE_TYPES) {
       this.onMessage(msgType, (client, payload) => {
         const p = this.state.players.get(client.sessionId);
         if (!p) return;

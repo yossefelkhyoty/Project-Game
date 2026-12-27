@@ -339,14 +339,20 @@ export function renderMarketOS(opts: MarketOSProps): string {
                     : "🗄️";
 
       if (!access.allowed) {
+        const levelLocked = shopLevel < access.req.minShopLevel;
+        const cashLocked = opts.cash < access.req.unlockCost;
         const lockMsg =
           access.lockReason === "license"
-            ? `🔒 يتطلب ترخيص ${access.req.nameAr} (${access.req.unlockCost} ج.م)`
+            ? levelLocked
+              ? `🔒 ترخيص ${access.req.nameAr} يتطلب مستوى محل ${access.req.minShopLevel} (مستواك ${shopLevel})`
+              : cashLocked
+                ? `🔒 ترخيص ${access.req.nameAr} (${access.req.unlockCost} ج.م) — الكاش الحالي ${Math.floor(opts.cash)} ج.م`
+                : `🔒 يتطلب ترخيص ${access.req.nameAr} (${access.req.unlockCost} ج.م)`
             : `🔒 غير متاح: يتطلب شراء وتركيب ${access.req.furnitureNameAr} أولاً!`;
         const actionBtn =
           access.lockReason === "license"
-            ? `<button class="clay-btn btn-mustard" style="width:100%; font-size:10px; padding:4px 6px;" data-unlock-category="${access.req.id}" ${opts.cash < access.req.unlockCost || shopLevel < access.req.minShopLevel ? "disabled" : ""}>
-                 🔓 فتح الترخيص (${access.req.unlockCost}ج)
+            ? `<button class="clay-btn ${levelLocked || cashLocked ? "btn-ghost" : "btn-mustard"}" style="width:100%; font-size:10px; padding:4px 6px;" data-unlock-category="${access.req.id}">
+                 ${levelLocked ? `🔒 يتطلب مستوى ${access.req.minShopLevel}` : cashLocked ? `💸 محتاج ${access.req.unlockCost} ج.م` : `🔓 فتح الترخيص (${access.req.unlockCost}ج)`}
                </button>`
             : `<button class="clay-btn btn-teal" style="width:100%; font-size:10px; padding:4px 6px;" data-goto-furniture="${access.req.requiredFurnitureType}">
                  🛒 شراء ${access.req.furnitureNameAr}
@@ -408,9 +414,11 @@ export function renderMarketOS(opts: MarketOSProps): string {
         if (catItems.length === 0) return "";
         const hasLic = unlockedCats.includes(cat.id);
         const hasEq = hasRequiredEquipmentOnFloor(floorFurniture, cat.id);
+        const licLevelLocked = shopLevel < cat.minShopLevel;
+        const licCashLocked = opts.cash < cat.unlockCost;
         const headerAction = !hasLic
-          ? `<button class="clay-btn btn-mustard" style="padding:4px 11px; font-size:11px;" data-unlock-category="${cat.id}" ${opts.cash < cat.unlockCost || shopLevel < cat.minShopLevel ? "disabled" : ""}>
-               🔓 فتح الترخيص (${cat.unlockCost} ج.م · Lv.${cat.minShopLevel})
+          ? `<button class="clay-btn ${licLevelLocked || licCashLocked ? "btn-ghost" : "btn-mustard"}" style="padding:4px 11px; font-size:11px;" data-unlock-category="${cat.id}">
+               ${licLevelLocked ? `🔒 مستوى محل ${cat.minShopLevel} مطلوب (${cat.unlockCost}ج)` : licCashLocked ? `💸 محتاج ${cat.unlockCost}ج · معاك ${Math.floor(opts.cash)}ج` : `🔓 فتح الترخيص (${cat.unlockCost} ج.م · Lv.${cat.minShopLevel})`}
              </button>`
           : !hasEq
             ? `<button class="clay-btn btn-teal" style="padding:4px 11px; font-size:11px;" data-goto-furniture="${cat.requiredFurnitureType}">
