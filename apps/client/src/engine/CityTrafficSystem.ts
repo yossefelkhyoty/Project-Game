@@ -310,6 +310,7 @@ export class CityTrafficSystem {
   private poles: TrafficPoleVisual[] = [];
   private vehicles: TrafficAgent[] = [];
   private signalState: TrafficSignalState = getTrafficSignalState("ew_green");
+  private cachedColliders: ExteriorColliderBox[] = [];
 
   constructor(parent: THREE.Group) {
     parent.add(this.group);
@@ -650,8 +651,17 @@ export class CityTrafficSystem {
   }
 
   public getDynamicColliders(): ExteriorColliderBox[] {
-    return this.vehicles.map((v) =>
-      getVehicleWorldAABB(v.obj.position.x, v.obj.position.z, v.yaw, v.colliderKind, `traffic_${v.kind}`),
-    );
+    for (let i = 0; i < this.vehicles.length; i++) {
+      const v = this.vehicles[i];
+      this.cachedColliders[i] = getVehicleWorldAABB(
+        v.obj.position.x,
+        v.obj.position.z,
+        v.yaw,
+        v.colliderKind,
+        `traffic_${v.kind}`,
+      );
+    }
+    this.cachedColliders.length = this.vehicles.length;
+    return this.cachedColliders;
   }
 }

@@ -85,6 +85,19 @@ export class DeliverySystem {
     label.position.set(0, 2.55, 0);
     van.root.add(label);
 
+    const beacon = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.12, 0.18, 2.8, 10, 1, true),
+      new THREE.MeshBasicMaterial({
+        color: 0xffe066,
+        transparent: true,
+        opacity: 0.24,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      }),
+    );
+    beacon.position.set(0, 2.3, 0);
+    van.root.add(beacon);
+
     this.group.add(van.root);
     this.seq += 1;
     const id = `van_${lotId}_${this.seq}`;

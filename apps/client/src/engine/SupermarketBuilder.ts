@@ -143,6 +143,8 @@ export class SupermarketBuilder {
   private fireworksParticles: Array<{ mesh: THREE.Mesh; vx: number; vy: number; vz: number; age: number; maxAge: number }> = [];
   private interactiveBursts: BurstParticle[] = [];
   private boomboxGroup?: THREE.Group;
+  private readonly tmpBefore = new THREE.Vector3();
+  private readonly tmpDir = new THREE.Vector3();
   private boomboxLedMat?: THREE.MeshBasicMaterial;
   private boomboxTrack = 0;
   private cameraProp?: THREE.Group;
@@ -1038,6 +1040,86 @@ export class SupermarketBuilder {
     slicerBlade.rotation.z = Math.PI / 2.2;
     slicerBlade.position.set(0.62, 1.07, -0.44);
     target.add(slicerBody, slicerBlade);
+  }
+
+  private buildButcherFishDeptMesh(target: THREE.Group) {
+    const slateMat = new THREE.MeshStandardMaterial({ color: 0x1e3846, roughness: 0.45 });
+    const steelMat = new THREE.MeshStandardMaterial({ color: 0xb9c7cf, roughness: 0.3, metalness: 0.55 });
+    const iceMat = new THREE.MeshStandardMaterial({ color: 0xdff6ff, roughness: 0.2, metalness: 0.1 });
+    const glassMat = new THREE.MeshStandardMaterial({
+      color: 0xe6faff,
+      transparent: true,
+      opacity: 0.34,
+      roughness: 0.12,
+      metalness: 0.18,
+      depthWrite: false,
+    });
+    const beefMat = new THREE.MeshStandardMaterial({ color: 0xb8292f, roughness: 0.5 });
+    const chickenMat = new THREE.MeshStandardMaterial({ color: 0xf2c694, roughness: 0.55 });
+    const fishMat = new THREE.MeshStandardMaterial({ color: 0x76b2d4, roughness: 0.32, metalness: 0.35 });
+    const shrimpMat = new THREE.MeshStandardMaterial({ color: 0xe86a48, roughness: 0.45 });
+
+    const plinth = new THREE.Mesh(new THREE.BoxGeometry(2.26, 0.14, 1.22), slateMat);
+    plinth.position.set(0, 0.07, 0);
+    const body = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.56, 1.14), steelMat);
+    body.position.set(0, 0.42, 0);
+    body.castShadow = true;
+    const frostBand = new THREE.Mesh(new THREE.BoxGeometry(2.24, 0.12, 1.18), slateMat);
+    frostBand.position.set(0, 0.72, 0);
+
+    // Crushed ice tray & stainless steel rear prep counter
+    const iceBed = new THREE.Mesh(new THREE.BoxGeometry(2.06, 0.06, 0.88), iceMat);
+    iceBed.position.set(0, 0.78, 0.06);
+    const prepLedge = new THREE.Mesh(new THREE.BoxGeometry(2.16, 0.06, 0.26), steelMat);
+    prepLedge.position.set(0, 0.88, -0.44);
+
+    for (const sx of [-1.06, 1.06]) {
+      const cheek = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.62, 1.06), slateMat);
+      cheek.position.set(sx, 1.08, -0.02);
+      target.add(cheek);
+    }
+    const coolLed = new THREE.Mesh(
+      new THREE.BoxGeometry(2.02, 0.05, 0.08),
+      new THREE.MeshStandardMaterial({ color: 0xe0ffff, emissive: 0x85e3ff, emissiveIntensity: 1.2 }),
+    );
+    coolLed.position.set(0, 1.36, -0.34);
+
+    const glassFront = new THREE.Mesh(new THREE.BoxGeometry(2.04, 0.52, 0.03), glassMat);
+    glassFront.position.set(0, 1.06, 0.46);
+    glassFront.rotation.x = -0.26;
+    glassFront.renderOrder = 19;
+    const glassTop = new THREE.Mesh(new THREE.BoxGeometry(2.04, 0.03, 0.42), glassMat);
+    glassTop.position.set(0, 1.34, 0.18);
+    glassTop.renderOrder = 19;
+
+    const signBoard = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.24, 0.06), slateMat);
+    signBoard.position.set(0, 1.52, -0.44);
+    const signTrim = new THREE.Mesh(
+      new THREE.BoxGeometry(1.16, 0.05, 0.08),
+      new THREE.MeshStandardMaterial({ color: 0xe86a48 }),
+    );
+    signTrim.position.set(0, 1.65, -0.44);
+
+    target.add(plinth, body, frostBand, iceBed, prepLedge, coolLed, glassFront, glassTop, signBoard, signTrim);
+
+    // Chilled butcher & seafood trays (Beef, Chicken, Tilapia Fish, Shrimp)
+    const trayMat = new THREE.MeshStandardMaterial({ color: 0xeaf2f5, roughness: 0.35 });
+    for (const tx of [-0.72, -0.24, 0.24, 0.72]) {
+      const tray = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.04, 0.56), trayMat);
+      tray.position.set(tx, 0.83, 0.08);
+      target.add(tray);
+    }
+    const beefCut = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.1, 0.36), beefMat);
+    beefCut.position.set(-0.72, 0.89, 0.08);
+    const chickenCut = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.08, 0.34), chickenMat);
+    chickenCut.position.set(-0.24, 0.88, 0.08);
+    const fishBody = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.09, 0.34, 10), fishMat);
+    fishBody.rotation.x = Math.PI / 2;
+    fishBody.position.set(0.24, 0.88, 0.08);
+    const shrimpBowl = new THREE.Mesh(new THREE.TorusGeometry(0.11, 0.045, 8, 14), shrimpMat);
+    shrimpBowl.rotation.x = Math.PI / 2;
+    shrimpBowl.position.set(0.72, 0.88, 0.08);
+    target.add(beefCut, chickenCut, fishBody, shrimpBowl);
   }
 
   private buildCoffeeSlushieDeptMesh(target: THREE.Group) {
@@ -2206,18 +2288,18 @@ export class SupermarketBuilder {
     // Customer queue smooth walk
     const lerp = Math.min(1, dt * 3.5);
     for (const c of this.customerVisuals.values()) {
-      const before = c.group.position.clone();
+      this.tmpBefore.copy(c.group.position);
       c.group.position.lerp(c.targetPos, lerp);
       c.group.position.y = 0.02;
-      const moved = dt > 0 ? before.distanceTo(c.group.position) / dt : 0;
+      const moved = dt > 0 ? this.tmpBefore.distanceTo(c.group.position) / dt : 0;
 
       if (c.rig) {
         c.rig.playLocomotion(Math.min(moved * c.walkSpeedScale, 4), 4.4);
         c.rig.update(dt);
         // Face the checkout queue destination while walking
-        const dir = c.targetPos.clone().sub(c.group.position);
-        if (dir.lengthSq() > 0.004) {
-          c.group.rotation.y = Math.atan2(dir.x, dir.z);
+        this.tmpDir.subVectors(c.targetPos, c.group.position);
+        if (this.tmpDir.lengthSq() > 0.004) {
+          c.group.rotation.y = Math.atan2(this.tmpDir.x, this.tmpDir.z);
         }
       }
     }
@@ -2272,7 +2354,7 @@ export class SupermarketBuilder {
     const simList = Array.from(this.simCustomerVisuals.values());
     for (let i = 0; i < simList.length; i++) {
       const sc = simList[i];
-      const before = sc.group.position.clone();
+      this.tmpBefore.copy(sc.group.position);
       sc.group.position.lerp(sc.targetPos, Math.min(1, dt * 5.2 * sc.walkSpeedScale));
       // Minimum client separation clamp (42px+ world equivalent ~0.82m) so queued customers never overlap
       for (let j = 0; j < simList.length; j++) {
@@ -2290,24 +2372,24 @@ export class SupermarketBuilder {
       }
       sc.group.position.y = 0.02;
       sc.group.renderOrder = Math.round((sc.group.position.z + 40) * 100);
-      const moved = dt > 0 ? before.distanceTo(sc.group.position) / dt : 0;
+      const moved = dt > 0 ? this.tmpBefore.distanceTo(sc.group.position) / dt : 0;
       if (sc.rig) {
         sc.rig.setHoldingBag(sc.lastState === "leaving" && !sc.lastBubble.includes("غالي") && !sc.lastBubble.includes("زهق"));
         sc.rig.playLocomotion(Math.min(moved, 4), 4.4);
         sc.rig.update(dt);
-        const dir = sc.targetPos.clone().sub(sc.group.position);
-        if (dir.lengthSq() > 0.002) {
-          sc.group.rotation.y = Math.atan2(dir.x, dir.z);
+        this.tmpDir.subVectors(sc.targetPos, sc.group.position);
+        if (this.tmpDir.lengthSq() > 0.002) {
+          sc.group.rotation.y = Math.atan2(this.tmpDir.x, this.tmpDir.z);
         }
       }
     }
 
     // Weighted Porter carry walk & idle sleep emote
     if (this.porterGroup && this.porterGroup.visible) {
-      const beforeP = this.porterGroup.position.clone();
+      this.tmpBefore.copy(this.porterGroup.position);
       const porterSpeedFactor = this.lastPorterStatus === "carrying" ? 2.15 : 3.6;
       this.porterGroup.position.lerp(this.porterTarget, Math.min(1, dt * porterSpeedFactor));
-      const movedP = dt > 0 ? beforeP.distanceTo(this.porterGroup.position) / dt : 0;
+      const movedP = dt > 0 ? this.tmpBefore.distanceTo(this.porterGroup.position) / dt : 0;
       const carryBob =
         this.lastPorterStatus === "carrying" && movedP > 0.12
           ? Math.abs(Math.sin(elapsed * 7.5)) * 0.045
@@ -2619,6 +2701,8 @@ export class SupermarketBuilder {
           this.buildBakeryOvenDeptMesh(grp);
         } else if (f.kind === "dept_deli_cheese") {
           this.buildDeliCheeseDeptMesh(grp);
+        } else if (f.kind === "dept_butcher_fish") {
+          this.buildButcherFishDeptMesh(grp);
         } else if (f.kind === "dept_coffee_slushie") {
           this.buildCoffeeSlushieDeptMesh(grp);
         } else if (f.kind === "ice_cream_freezer") {
@@ -2767,7 +2851,15 @@ export class SupermarketBuilder {
                         frontZ: 0.16,
                         backRowOffsetZ: 0.14,
                       }
-                    : f.kind === "coffee_station"
+                    : f.kind === "dept_butcher_fish"
+                      ? {
+                          bayCentersX: [-0.52, 0.52],
+                          plankTopYs: [0.84],
+                          stepX: 0.15,
+                          frontZ: 0.16,
+                          backRowOffsetZ: 0.14,
+                        }
+                      : f.kind === "coffee_station"
                       ? {
                           bayCentersX: [-0.15, 0.35],
                           plankTopYs: [0.9],
@@ -2984,42 +3076,48 @@ export class SupermarketBuilder {
       vis.lastState = c.state;
 
       const bubbleText =
-        c.thoughtBubble ||
-        (c.state === "checking_out"
-          ? c.paymentMethod === "cash"
-            ? "💵 يدفع كاش"
-            : "💳 يدفع فيزا"
-          : c.state === "queued"
-            ? "⏳ في الطابور"
-            : "🛒");
+        c.state === "leaving"
+          ? ""
+          : c.thoughtBubble ||
+            (c.state === "checking_out"
+              ? c.paymentMethod === "cash"
+                ? "💵 يدفع كاش"
+                : "💳 يدفع فيزا"
+              : c.state === "queued"
+                ? "⏳ في الطابور"
+                : "🛒");
       if (vis.lastBubble !== bubbleText) {
         vis.lastBubble = bubbleText;
-        if (vis.bubble) vis.group.remove(vis.bubble);
-        const mappedEmote: EmoteKind | null = bubbleText.includes("خلص")
-          ? "emote_empty_box"
-          : bubbleText.includes("سكيورتي") || bubbleText.includes("قفشت")
-            ? "emote_alert"
-            : bubbleText.includes("غالي")
-              ? "emote_angry"
-              : bubbleText.includes("ممتاز")
-                ? "emote_heart"
-                : c.isVip
-                  ? "emote_crown"
-                  : null;
-        if (mappedEmote) {
-          this.spawnEmoteBubble(mappedEmote, new THREE.Vector3(targetPos.x, 2.45, targetPos.z), 1.9, 0.7);
+        if (vis.bubble) {
+          vis.group.remove(vis.bubble);
+          vis.bubble = undefined;
         }
-        const sp = createArabicLabelSprite({
-          text: bubbleText,
-          bgHex: c.isShoplifter ? "#9c2820" : c.isVip ? "#b8821d" : "#1F4B4F",
-          fgHex: "#FFF6DF",
-          worldHeight: 0.36,
-          alwaysOnTop: true,
-          maxDistanceFade: { fadeStart: 12, fadeEnd: 24 },
-        });
-        sp.position.set(0, (vis.rig?.getNameTagY() ?? 2.18) + 0.08, 0);
-        vis.group.add(sp);
-        vis.bubble = sp;
+        if (bubbleText) {
+          const mappedEmote: EmoteKind | null = bubbleText.includes("خلص")
+            ? "emote_empty_box"
+            : bubbleText.includes("سكيورتي") || bubbleText.includes("قفشت")
+              ? "emote_alert"
+              : bubbleText.includes("غالي")
+                ? "emote_angry"
+                : bubbleText.includes("ممتاز")
+                  ? "emote_heart"
+                  : c.isVip
+                    ? "emote_crown"
+                    : null;
+          if (mappedEmote) {
+            this.spawnEmoteBubble(mappedEmote, new THREE.Vector3(targetPos.x, 2.45, targetPos.z), 1.9, 0.7);
+          }
+          const sp = createArabicLabelSprite({
+            text: bubbleText,
+            bgHex: c.isShoplifter ? "#9c2820" : c.isVip ? "#b8821d" : "#1F4B4F",
+            fgHex: "#FFF6DF",
+            worldHeight: 0.34,
+            maxDistanceFade: { fadeStart: 10, fadeEnd: 20 },
+          });
+          sp.position.set(0, (vis.rig?.getNameTagY() ?? 2.18) + 0.08, 0);
+          vis.group.add(sp);
+          vis.bubble = sp;
+        }
       }
     });
     this.hasInitialCustomerSync = true;

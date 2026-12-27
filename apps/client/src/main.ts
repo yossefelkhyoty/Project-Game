@@ -12,13 +12,16 @@ import type {
   FurnitureKind,
   LedgerEntry,
   LiveTaskRecord,
+  MissingCommentRecord,
   PlacedDecorRecord,
   PlacedFurnitureRecord,
   PlotSnapshot,
   ProductMarketInsight,
+  PublicChatMessage,
   RoleId,
   ShelfSlotRecord,
   ShiftSummary,
+  WeeklyQuestRecord,
 } from "@mashro3/shared/types";
 import { DISTRICT_SLOTS } from "./engine/StreetBuilder";
 import { World3D } from "./engine/World3D";
@@ -79,6 +82,32 @@ let shopPollTimer: number | undefined;
 let stateSyncBinder: StateSyncBinder | null = null;
 const pingMonitor = new NetworkPingMonitor();
 let cachedPlots: Record<string, PlotSnapshot> = {};
+
+const recentToastTimes = new Map<string, number>();
+function showToastDeduped(
+  text: string,
+  type: "info" | "success" | "error" = "info",
+  customKey?: string,
+) {
+  if (!text) return;
+  const now = performance.now();
+  const key = customKey || `${type}:${text}`;
+  const prev = recentToastTimes.get(key) ?? 0;
+  if (now - prev < 1600) return;
+  recentToastTimes.set(key, now);
+  if (recentToastTimes.size > 40) {
+    for (const [k, t] of recentToastTimes.entries()) {
+      if (now - t > 3000) recentToastTimes.delete(k);
+    }
+  }
+  ui.showToast(text, type);
+}
+
+function showMultiplayerToastDeduped(text: string, type: "info" | "success" | "error" = "info") {
+  // Collapse dual-room notifications (ShopRoom + StreetRoom) for the same player/event
+  const normalized = text.replace(/إلى\s+(السوبر ماركت|شارع النصر)/g, "إلى_الغرفة");
+  showToastDeduped(text, type, `mp:${normalized}`);
+}
 
 const hud = new HudLayer();
 hud.setVisible(false);
@@ -728,6 +757,28 @@ function extractShopState() {
         return {};
       }
     })(),
+    marketingBoostSecondsLeft: Math.max(0, Math.min(60, Math.round(Number(m.marketingBoostSecondsLeft || 0)))),
+    publicChat: (() => {
+      try {
+        return JSON.parse(String(rootState.publicChatJson || "[]")) as PublicChatMessage[];
+      } catch {
+        return [];
+      }
+    })(),
+    missingComments: (() => {
+      try {
+        return JSON.parse(String(m.missingCommentsJson || "[]")) as MissingCommentRecord[];
+      } catch {
+        return [];
+      }
+    })(),
+    weeklyQuests: (() => {
+      try {
+        return JSON.parse(String(m.weeklyQuestsJson || "[]")) as WeeklyQuestRecord[];
+      } catch {
+        return [];
+      }
+    })(),
     shiftNumber: s.shiftNumber,
     shiftActive: s.shiftActive,
     shiftTimeLeft: s.shiftTimeLeft,
@@ -837,10 +888,10 @@ async function ensureShopRoomConnected(
     net.syncPlots();
   });
   shopRoom.onMessage("toast", (msg: { type: "info" | "success" | "error"; text: string }) => {
-    ui.showToast(msg.text, msg.type);
+    showToastDeduped(msg.text, msg.type);
   });
   bindMultiplayerNotifications(shopRoom, {
-    showToast: (text, type) => ui.showToast(text, type),
+    showToast: showMultiplayerToastDeduped,
     locationLabelAr: "السوبر ماركت",
     onPlayerRemoved: (sid) => {
       world.despawnRemotePlayer(sid);
@@ -995,10 +1046,10 @@ async function connectStreetRoom(opts: {
     ui.setGroup(group);
   });
   room.onMessage("toast", (msg: { type: "info" | "success" | "error"; text: string }) => {
-    ui.showToast(msg.text, msg.type);
+    showToastDeduped(msg.text, msg.type);
   });
   bindMultiplayerNotifications(room, {
-    showToast: (text, type) => ui.showToast(text, type),
+    showToast: showMultiplayerToastDeduped,
     locationLabelAr: "شارع النصر",
     onPlayerRemoved: (sid) => {
       world.despawnRemotePlayer(sid);
@@ -1098,6 +1149,14 @@ ui = new GameUiController({
   },
 
   onSendShopMsg(type, data) {
+    if (type === "public_chat") {
+      if (net.shopRoom) {
+        net.shopRoom.send("public_chat", data);
+      } else {
+        net.streetRoom?.send("public_chat", data);
+      }
+      return;
+    }
     net.shopRoom?.send(type, data);
   },
 

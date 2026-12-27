@@ -299,6 +299,11 @@ export class World3D {
   private readonly tmpForward = new THREE.Vector3();
   private readonly tmpRight = new THREE.Vector3();
   private readonly tmpVec = new THREE.Vector3();
+  private readonly tmpNdc = new THREE.Vector2();
+  private readonly tmpGroundPt = new THREE.Vector3();
+  private readonly frameColliders: CollisionBox[] = [];
+  private shadowUpdateAccum = 0;
+  private playerBoxArrow?: THREE.Group;
   private lastManualLookAt = -10000;
   private inputForwardness = 0;
   private camLift = 0;
@@ -343,6 +348,8 @@ export class World3D {
     this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
     this.renderer.shadowMap.enabled = mobile ? QUALITY.mobileShadows : QUALITY.desktopShadows;
     this.renderer.shadowMap.type = mobile ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.1;
     container.appendChild(this.renderer.domElement);
@@ -404,6 +411,20 @@ export class World3D {
     this.playerLabel.position.set(0, 2.17, 0);
 
     this.playerGroup.add(shadow, this.playerRingMesh, this.playerModelHolder, this.playerLabel);
+
+    // Directional guide arrow pointing to the nearest sidewalk delivery box when available
+    const arrowGrp = new THREE.Group();
+    const arrowHead = new THREE.Mesh(
+      new THREE.ConeGeometry(0.18, 0.36, 8),
+      new THREE.MeshBasicMaterial({ color: 0xffe066, transparent: true, opacity: 0.92 }),
+    );
+    arrowHead.rotation.x = Math.PI / 2;
+    arrowHead.position.set(0, 0.22, 0.78);
+    arrowGrp.add(arrowHead);
+    arrowGrp.visible = false;
+    this.playerBoxArrow = arrowGrp;
+    this.playerGroup.add(arrowGrp);
+
     this.scene.add(this.playerGroup);
 
     // Attach held cardboard box to character's hands
@@ -1853,26 +1874,57 @@ export class World3D {
   private getActiveInteractables(): THREE.Object3D[] {
     const list = this.activeInteractables;
     list.length = 0;
-    const streetObjs = this.street.getStreetInteractables();
-    for (let i = 0; i < streetObjs.length; i++) list.push(streetObjs[i]);
-    for (let i = 0; i < this.market.interactables.length; i++) list.push(this.market.interactables[i]);
+    if (this.mode === "street") {
+      const streetObjs = this.street.getStreetInteractables();
+      for (let i = 0; i < streetObjs.length; i++) list.push(streetObjs[i]);
+    } else {
+      for (let i = 0; i < this.market.interactables.length; i++) list.push(this.market.interactables[i]);
+    }
     return list;
+  }
+
+  private getInteractablePriority(obj: THREE.Object3D): { maxRange: number; bias: number } {
+    const data = obj.userData;
+    const action = String(data?.action || "");
+    if (this.mode === "shop") {
+      if (action === "sim_customer") {
+        const custState = String(data?.state || "");
+        const atCashier = custState === "checking_out" || custState === "queued" || data?.isShoplifter;
+        return { maxRange: 3.1, bias: atCashier ? -1.6 : -0.4 };
+      }
+      if (action === "scan_item" || action === "finish_checkout") {
+        return { maxRange: 3.0, bias: -1.4 };
+      }
+      if (action === "furniture_slot") {
+        const isCounter = data?.furnitureKind === "counter_coral";
+        return { maxRange: 3.0, bias: isCounter ? -1.1 : -0.35 };
+      }
+      return { maxRange: 2.8, bias: 0 };
+    }
+    // Street mode
+    if (action === "pickup_box") return { maxRange: 3.0, bias: -1.0 };
+    if (action === "dispose_dumpster") return { maxRange: 3.2, bias: this.holdingBox ? -1.2 : 0.0 };
+    if (action === "enter_shop" || action === "enter_store_lot") return { maxRange: 2.35, bias: 0.45 };
+    return { maxRange: 3.0, bias: 0 };
   }
 
   private findClosestInteractable(): THREE.Object3D | null {
     const worldPos = this.interactablePos;
     let best: THREE.Object3D | null = null;
-    let bestDist = 3.2;
+    let bestScore = Infinity;
 
     for (const obj of this.getActiveInteractables()) {
       if (!obj.parent) continue;
       if (!obj.visible && obj.userData?.action === "clean_spill") continue;
       obj.getWorldPosition(worldPos);
       const d = worldPos.distanceTo(this.playerPos);
-      const maxRange = obj.userData?.action === "dispose_dumpster" ? 3.2 : 2.9;
-      if (d < maxRange && d < bestDist) {
-        bestDist = d;
-        best = obj;
+      const { maxRange, bias } = this.getInteractablePriority(obj);
+      if (d < maxRange) {
+        const score = d + bias;
+        if (score < bestScore) {
+          bestScore = score;
+          best = obj;
+        }
       }
     }
     return best;
@@ -1888,7 +1940,8 @@ export class World3D {
   }
 
   private updateHoverPrompt(ndcX: number, ndcY: number) {
-    this.raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.camera);
+    this.tmpNdc.set(ndcX, ndcY);
+    this.raycaster.setFromCamera(this.tmpNdc, this.camera);
     const hits = this.raycaster.intersectObjects(this.getActiveInteractables(), false);
     const hit = this.buildMode
       ? hits.find(
@@ -1896,51 +1949,51 @@ export class World3D {
           h.distance < 130 &&
           (h.object.userData?.action === "furniture_slot" || h.object.userData?.action === "decor_slot"),
       )
-      : hits.find((h) => h.distance < 130);
-    if (hit?.object?.userData?.labelAr) {
+      : hits.find((h) => h.distance < 6.5);
+    const near = this.findClosestInteractable();
+    if (this.buildMode && hit?.object?.userData?.labelAr) {
       this.hoveredInteractable = hit.object;
-      if (this.buildMode) {
-        if (hit.object.userData.action === "decor_slot") {
-          this.callbacks.onHoverPrompt(`🎨 اضغط لتحريك وتدوير (${hit.object.userData.labelAr}) · [G] شبكة · [B] خروج`);
-        } else {
-          const k = hit.object.userData.furnitureKind;
-          const nameAr = k === "counter_coral" ? "الكاشير" : k === "fridge_double" ? "الثلاجة" : k === "storage_rack" ? "ستاند المخزن" : "الرف";
-          this.callbacks.onHoverPrompt(`🏗️ اضغط لتحريك وتدوير (${nameAr}) · [B] للخروج`);
-        }
+      if (hit.object.userData.action === "decor_slot") {
+        this.callbacks.onHoverPrompt(`🎨 اضغط لتحريك وتدوير (${hit.object.userData.labelAr}) · [G] شبكة · [B] خروج`);
       } else {
-        this.callbacks.onHoverPrompt(
-          this.isVisitorMode && hit.object.userData.action !== "furniture_slot"
-            ? "👀 وضع الزيارة — للمشاهدة فقط"
-            : this.isVisitorMode && hit.object.userData.action === "furniture_slot"
-              ? "👀 اضغط [E] لعرض الأسعار والمنتجات (للمشاهدة فقط)"
-              : this.formatInteractLabel(hit.object),
-        );
+        const k = hit.object.userData.furnitureKind;
+        const nameAr = k === "counter_coral" ? "الكاشير" : k === "fridge_double" ? "الثلاجة" : k === "storage_rack" ? "ستاند المخزن" : "الرف";
+        this.callbacks.onHoverPrompt(`🏗️ اضغط لتحريك وتدوير (${nameAr}) · [B] للخروج`);
       }
       return;
     }
 
-    const near = this.findClosestInteractable();
-    this.hoveredInteractable = near;
-    this.callbacks.onHoverPrompt(
-      this.buildMode
-        ? "🏗️ وضع التعديل نشط — اضغط على أي رف أو ثلاجة أو كاشير لتحريكه ([B] للخروج)"
-        : near?.userData?.labelAr
-          ? `[E] ${this.formatInteractLabel(near)}`
-          : "",
-    );
+    const chosen = near || hit?.object || null;
+    this.hoveredInteractable = chosen;
+    if (this.buildMode) {
+      this.callbacks.onHoverPrompt("🏗️ وضع التعديل نشط — اضغط على أي رف أو ثلاجة أو كاشير لتحريكه ([B] للخروج)");
+      return;
+    }
+    if (chosen?.userData?.labelAr) {
+      this.callbacks.onHoverPrompt(
+        this.isVisitorMode && chosen.userData.action !== "furniture_slot"
+          ? "👀 وضع الزيارة — للمشاهدة فقط"
+          : this.isVisitorMode && chosen.userData.action === "furniture_slot"
+            ? "👀 اضغط [E] لعرض الأسعار والمنتجات (للمشاهدة فقط)"
+            : `[E] ${this.formatInteractLabel(chosen)}`,
+      );
+    } else {
+      this.callbacks.onHoverPrompt("");
+    }
   }
 
   private interactNearestOrRaycast() {
-    this.raycaster.setFromCamera(new THREE.Vector2(0, 0), this.camera);
-    const hits = this.raycaster.intersectObjects(this.getActiveInteractables(), false);
-    const hit = hits.find((h) => h.distance < 8);
-    if (hit?.object) {
-      this.triggerInteractable(hit.object);
-      return;
-    }
-    const near = this.hoveredInteractable || this.findClosestInteractable();
+    const near = this.findClosestInteractable();
     if (near) {
       this.triggerInteractable(near);
+      return;
+    }
+    this.tmpNdc.set(0, 0);
+    this.raycaster.setFromCamera(this.tmpNdc, this.camera);
+    const hits = this.raycaster.intersectObjects(this.getActiveInteractables(), false);
+    const hit = hits.find((h) => h.distance < 3.6);
+    if (hit?.object) {
+      this.triggerInteractable(hit.object);
     }
   }
 
@@ -2094,7 +2147,8 @@ export class World3D {
       }
       return;
     }
-    this.raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.camera);
+    this.tmpNdc.set(ndcX, ndcY);
+    this.raycaster.setFromCamera(this.tmpNdc, this.camera);
     const hits = this.raycaster.intersectObjects(this.getActiveInteractables(), false);
     const hit = this.buildMode
       ? hits.find(
@@ -2109,23 +2163,23 @@ export class World3D {
 
     // Click-to-move on walkable floor/ground when clicking empty space
     if (this.menuView === "none") {
-      const groundPt = new THREE.Vector3();
-      if (this.raycaster.ray.intersectPlane(this.floorPlane, groundPt)) {
+      if (this.raycaster.ray.intersectPlane(this.floorPlane, this.tmpGroundPt)) {
         if (this.mode === "shop") {
           const lot = this.getActiveLotDef();
           const b = computeStoreBuildingFootprint(this.currentGridSize);
-          const local = worldToStoreLocal(groundPt.x, groundPt.z, lot);
+          const local = worldToStoreLocal(this.tmpGroundPt.x, this.tmpGroundPt.z, lot);
           const lx = THREE.MathUtils.clamp(local.x, b.floorBounds.minX + 0.4, b.floorBounds.maxX - 0.4);
           const lz = THREE.MathUtils.clamp(local.z, b.backroomMinZ + 0.45, b.frontWallZ + 1.0);
           const wp = storeLocalToWorld(lx, lz, lot);
-          groundPt.set(wp.x, 0.04, wp.z);
+          this.tmpGroundPt.set(wp.x, 0.04, wp.z);
         } else {
-          groundPt.x = THREE.MathUtils.clamp(groundPt.x, -66, 66);
-          groundPt.z = THREE.MathUtils.clamp(groundPt.z, -39, 66);
-          groundPt.y = 0.14;
+          this.tmpGroundPt.x = THREE.MathUtils.clamp(this.tmpGroundPt.x, -66, 66);
+          this.tmpGroundPt.z = THREE.MathUtils.clamp(this.tmpGroundPt.z, -39, 66);
+          this.tmpGroundPt.y = 0.14;
         }
-        this.clickMoveTarget = groundPt;
-        this.clickMarkerMesh.position.set(groundPt.x, groundPt.y + 0.02, groundPt.z);
+        if (!this.clickMoveTarget) this.clickMoveTarget = new THREE.Vector3();
+        this.clickMoveTarget.copy(this.tmpGroundPt);
+        this.clickMarkerMesh.position.set(this.tmpGroundPt.x, this.tmpGroundPt.y + 0.02, this.tmpGroundPt.z);
         this.clickMarkerMesh.visible = true;
       }
     }
@@ -2436,11 +2490,17 @@ export class World3D {
         : 0;
 
     this.rebuildMoveCollidersIfNeeded();
-    const frameColliders =
-      this.mode === "street"
-        ? [...this.moveColliders, ...this.street.getDynamicVehicleColliders()]
-        : this.moveColliders;
-    this.char.update(dt, intent, frameColliders, this.groundAt);
+    this.frameColliders.length = 0;
+    for (let i = 0; i < this.moveColliders.length; i++) {
+      this.frameColliders.push(this.moveColliders[i]);
+    }
+    if (this.mode === "street") {
+      const dyn = this.street.getDynamicVehicleColliders();
+      for (let i = 0; i < dyn.length; i++) {
+        this.frameColliders.push(dyn[i]);
+      }
+    }
+    this.char.update(dt, intent, this.frameColliders, this.groundAt);
     this.playerFacingYaw = this.char.facingYaw;
     this.isBackpedaling = this.char.backpedaling;
 
@@ -2572,8 +2632,28 @@ export class World3D {
     if (!runningCin) {
       this.updateCameraTransform(dt);
     }
+    if (this.playerBoxArrow) {
+      if (!this.holdingBox && this.menuView === "none" && this.street.getNearestBoxWorldPos(this.playerPos, this.tmpVec)) {
+        const dx = this.tmpVec.x - this.playerPos.x;
+        const dz = this.tmpVec.z - this.playerPos.z;
+        if (dx * dx + dz * dz > 1.2) {
+          this.playerBoxArrow.visible = true;
+          this.playerBoxArrow.rotation.y = Math.atan2(dx, dz);
+        } else {
+          this.playerBoxArrow.visible = false;
+        }
+      } else {
+        this.playerBoxArrow.visible = false;
+      }
+    }
+
     this.sky.update(dt, this.camera.position, this.street.sunLight, this.street.hemiLight);
-    this.street.update(dt, elapsed, this.menuView === "none" && this.mode === "street" ? this.playerPos : undefined);
+    this.street.update(
+      dt,
+      elapsed,
+      this.menuView === "none" ? this.playerPos : undefined,
+      this.menuView === "none" && this.mode === "street",
+    );
     this.market.update(dt, elapsed);
 
     // Street sidewalk NPCs walking across the expanded city (waiting at red crosswalks)
@@ -2635,10 +2715,12 @@ export class World3D {
     if (this.floatingPlayerEmotes.length > 0) {
       stepFloatingEmotes(this.floatingPlayerEmotes, dt);
     }
-    this.scene.traverse((o) => {
-      const rig = o as CharacterRig;
-      if (rig.mixer) rig.update(dt);
-    });
+
+    this.shadowUpdateAccum += dt;
+    if (this.renderer.shadowMap.enabled && this.shadowUpdateAccum >= 0.12) {
+      this.shadowUpdateAccum = 0;
+      this.renderer.shadowMap.needsUpdate = true;
+    }
 
     this.callbacks.onHud?.(this.getHudState());
     updateFloatingLabelsForCamera(this.camera);

@@ -148,6 +148,21 @@ export class StreetBuilder {
   private activeLiveLotId: SupermarketLotId = "lot_A";
   private lastFacadeSig = "";
   private lotGridSizes: Partial<Record<SupermarketLotId, number>> = {};
+  private boxMarkers: Array<{
+    worldX: number;
+    worldZ: number;
+    labelAr: string;
+    units: number;
+    beam: THREE.Mesh;
+    ring: THREE.Mesh;
+    arrow: THREE.Mesh;
+    sprite: THREE.Sprite;
+    canvas: HTMLCanvasElement;
+    ctx: CanvasRenderingContext2D;
+    tex: THREE.CanvasTexture;
+    lastDistMeters: number;
+  }> = [];
+  private lastBoxDistUpdateAt = -1;
 
   constructor(scene: THREE.Scene) {
     scene.add(this.root);
@@ -1092,10 +1107,35 @@ export class StreetBuilder {
     while (this.deliveryBoxesGroup.children.length > 0) {
       this.deliveryBoxesGroup.remove(this.deliveryBoxesGroup.children[0]);
     }
+    for (const bm of this.boxMarkers) {
+      bm.tex.dispose();
+    }
+    this.boxMarkers = [];
+    this.lastBoxDistUpdateAt = -1;
     this.interactables = this.interactables.filter((o) => o.userData?.action !== "pickup_box");
 
     const boxTex = makeCardboardTexture();
     const boxMat = new THREE.MeshStandardMaterial({ map: boxTex, roughness: 0.85 });
+    const beamMat = new THREE.MeshBasicMaterial({
+      color: 0xffdf6b,
+      transparent: true,
+      opacity: 0.28,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0xffe066,
+      transparent: true,
+      opacity: 0.72,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const arrowMat = new THREE.MeshStandardMaterial({
+      color: 0xf07a5b,
+      emissive: 0xffb84d,
+      emissiveIntensity: 0.75,
+      roughness: 0.35,
+    });
 
     const activeLot = resolveLotDef(this.activeLiveLotId);
     const fpBoxes = computeStoreBuildingFootprint(10);
@@ -1107,7 +1147,8 @@ export class StreetBuilder {
         fpBoxes.frontWallZ + 1.1 + (i % 2) * 0.55,
         activeLot,
       );
-      box.position.set(wp.x, 0.4 + Math.floor(i / 3) * 0.58, wp.z);
+      const boxY = 0.4 + Math.floor(i / 3) * 0.58;
+      box.position.set(wp.x, boxY, wp.z);
       box.castShadow = true;
       box.receiveShadow = true;
       box.userData = {
@@ -1115,19 +1156,99 @@ export class StreetBuilder {
         boxId: b.id,
         labelAr: `📦 ${b.emoji} كرتونة ${b.labelAr} (${b.units}) — اضغط للحمل`,
       };
-      const tag = createArabicLabelSprite({
-        text: `${b.units}`,
-        icon: b.emoji,
-        bgHex: "#8b5228",
-        fgHex: "#FFF6DF",
-        worldHeight: 0.30,
-        maxDistanceFade: { fadeStart: 14, fadeEnd: 32 },
+
+      // Light pillar beacon + ground ring + downward pulsing arrow
+      const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.28, 3.2, 12, 1, true), beamMat.clone());
+      beam.position.set(0, 1.85, 0);
+      box.add(beam);
+
+      const ring = new THREE.Mesh(new THREE.RingGeometry(0.46, 0.66, 20), ringMat.clone());
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.set(0, -(boxY - 0.14), 0);
+      box.add(ring);
+
+      const arrow = new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.38, 8), arrowMat);
+      arrow.rotation.x = Math.PI;
+      arrow.position.set(0, 1.18, 0);
+      box.add(arrow);
+
+      const canvas = document.createElement("canvas");
+      canvas.width = 256;
+      canvas.height = 72;
+      const ctx = canvas.getContext("2d")!;
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      const spMat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false });
+      const sprite = new THREE.Sprite(spMat);
+      sprite.position.set(0, 1.72, 0);
+      sprite.scale.set(1.5, 0.42, 1);
+      box.add(sprite);
+
+      this.drawBoxDistanceCanvas(ctx, tex, `${b.emoji} ${b.units}`, -1);
+
+      this.boxMarkers.push({
+        worldX: wp.x,
+        worldZ: wp.z,
+        labelAr: `${b.emoji} ${b.units}`,
+        units: b.units,
+        beam,
+        ring,
+        arrow,
+        sprite,
+        canvas,
+        ctx,
+        tex,
+        lastDistMeters: -1,
       });
-      tag.position.set(0, 0.58, 0);
-      box.add(tag);
+
       this.deliveryBoxesGroup.add(box);
       this.interactables.push(box);
     });
+  }
+
+  private drawBoxDistanceCanvas(
+    ctx: CanvasRenderingContext2D,
+    tex: THREE.CanvasTexture,
+    labelPrefix: string,
+    distMeters: number,
+  ) {
+    const w = ctx.canvas.width;
+    const h = ctx.canvas.height;
+    ctx.clearRect(0, 0, w, h);
+    ctx.fillStyle = "rgba(31, 75, 79, 0.9)";
+    ctx.strokeStyle = "#FFE066";
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.roundRect(6, 6, w - 12, h - 12, 18);
+    ctx.fill();
+    ctx.stroke();
+
+    const text = distMeters >= 0 ? `${labelPrefix} • ${distMeters}م` : `📦 ${labelPrefix}`;
+    ctx.font = "bold 28px Cairo, Tajawal, sans-serif";
+    ctx.fillStyle = "#FFF6DF";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(text, w / 2, h / 2 + 1);
+    tex.needsUpdate = true;
+  }
+
+  public getNearestBoxWorldPos(fromPos: THREE.Vector3, outPos: THREE.Vector3): boolean {
+    if (this.boxMarkers.length === 0) return false;
+    let bestSq = Infinity;
+    let bestIdx = -1;
+    for (let i = 0; i < this.boxMarkers.length; i++) {
+      const m = this.boxMarkers[i];
+      const dx = m.worldX - fromPos.x;
+      const dz = m.worldZ - fromPos.z;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < bestSq) {
+        bestSq = dSq;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx < 0) return false;
+    outPos.set(this.boxMarkers[bestIdx].worldX, 0.4, this.boxMarkers[bestIdx].worldZ);
+    return true;
   }
 
   public spawnDeliveryBoxes(pendingBoxes: number) {
@@ -1178,12 +1299,33 @@ export class StreetBuilder {
     }
   }
 
-  public update(dt: number, elapsed: number, playerPos?: THREE.Vector3) {
+  public update(dt: number, elapsed: number, playerPos?: THREE.Vector3, checkTrafficPlayer = true) {
     const safeDt = Math.max(0.001, Math.min(0.05, dt || 0.016));
     this.deliverySystem.update(safeDt, elapsed);
     this.dumpsterSystem.update(safeDt);
-    this.trafficSystem.update(safeDt, elapsed, playerPos);
+    this.trafficSystem.update(safeDt, elapsed, checkTrafficPlayer ? playerPos : undefined);
     this.streetCleanerSystem.update(safeDt, elapsed);
+    if (this.boxMarkers.length > 0) {
+      const updateDist = Boolean(playerPos && elapsed - this.lastBoxDistUpdateAt >= 0.25);
+      if (updateDist) this.lastBoxDistUpdateAt = elapsed;
+      const pulse = 0.22 + Math.sin(elapsed * 4.4) * 0.12;
+      const ringScale = 1 + Math.sin(elapsed * 4.4) * 0.16;
+      const arrowY = 1.18 + Math.sin(elapsed * 5.2) * 0.14;
+      for (let i = 0; i < this.boxMarkers.length; i++) {
+        const bm = this.boxMarkers[i];
+        (bm.beam.material as THREE.MeshBasicMaterial).opacity = pulse;
+        bm.ring.scale.set(ringScale, ringScale, 1);
+        bm.arrow.position.y = arrowY;
+        bm.arrow.rotation.y = elapsed * 1.8;
+        if (updateDist && playerPos) {
+          const distMeters = Math.max(0, Math.round(Math.hypot(bm.worldX - playerPos.x, bm.worldZ - playerPos.z)));
+          if (distMeters !== bm.lastDistMeters) {
+            bm.lastDistMeters = distMeters;
+            this.drawBoxDistanceCanvas(bm.ctx, bm.tex, bm.labelAr, distMeters);
+          }
+        }
+      }
+    }
     if (this.outdoorAcFan && this.outdoorAcGroup?.visible) {
       this.outdoorAcFan.rotation.z += safeDt * 7.5;
     }
