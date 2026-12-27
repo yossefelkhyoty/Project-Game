@@ -360,6 +360,10 @@ class NetworkClient {
     return this.streetRoom;
   }
 
+  private resolveSelectedSkin(fallbackRole?: RoleId): CharacterSkinId {
+    return this.profile?.selectedSkin || this.selectedSkin || fallbackRole || this.role;
+  }
+
   private saveShopReconnectionToken(projectId: string, token?: string) {
     if (!token) return;
     try {

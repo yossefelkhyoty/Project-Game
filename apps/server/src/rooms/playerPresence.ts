@@ -6,4 +6,8 @@ export function normalizeSelectedSkin(raw: unknown, fallback: unknown = "manager
   if (SKIN_ID_RE.test(candidate)) return candidate;
   const fallbackCandidate = String(fallback ?? "").trim();
   return SKIN_ID_RE.test(fallbackCandidate) ? fallbackCandidate : "manager";
+<<<<<<< HEAD
 }
+=======
+}
+>>>>>>> fix/door-duplicate-characters

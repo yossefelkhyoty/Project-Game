@@ -106,7 +106,7 @@ const world = new World3D(container, {
       ui.showToast("سجل الدخول أولًا للدخول إلى السوبر ماركت!", "info");
     }
   },
-  onExitShop() {
+  async onExitShop() {
     exitShopFlow();
   },
   onMoveSync(gridX, gridY, worldX, worldZ, yaw) {
@@ -1270,7 +1270,6 @@ async function launchCityFlow(opts: {
       targetStoreId: opts.targetStoreId,
       shopName: project.shopName,
       requireExisting: opts.requireExisting,
-      inStreet: false,
     });
     void net.reportPresence({
       online: true,
