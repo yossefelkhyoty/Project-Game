@@ -163,13 +163,27 @@ export const CATEGORY_REQUIREMENTS: Record<string, CategoryRequirement> = {
     nameAr: "تلاجات الجبن والديلي",
     requiredFurnitureType: "deli_cheese_fridge",
     furnitureNameAr: "تلاجة الجبن والديلي",
-    minShopLevel: 3,
-    unlockCost: 900,
+    minShopLevel: 2,
+    unlockCost: 650,
     products: [
       { id: "rhodes_cheese", nameAr: "جبنة رودس 500جم", brandEn: "Rhodes", baseCost: 29, sellPrice: 37 },
       { id: "president_triangles", nameAr: "جبنة بريزيدون مثلثات", brandEn: "Président", baseCost: 23, sellPrice: 30 },
       { id: "kiri_squares", nameAr: "جبنة كيري مربعات", brandEn: "Kiri", baseCost: 30, sellPrice: 38 },
       { id: "labnita_tub", nameAr: "لبنة لبنيتا", brandEn: "Labnita", baseCost: 32, sellPrice: 40 },
+    ],
+  },
+  meat_poultry_fish: {
+    id: "meat_poultry_fish",
+    nameAr: "قسم اللحوم والدواجن والأسماك",
+    requiredFurnitureType: "butcher_fish_fridge",
+    furnitureNameAr: "ثلاجة اللحوم والدواجن والأسماك",
+    minShopLevel: 2,
+    unlockCost: 950,
+    products: [
+      { id: "baladi_beef", nameAr: "لحم بلدي طازج (كيلو)", brandEn: "Baladi Beef", baseCost: 190, sellPrice: 265 },
+      { id: "chicken_pane", nameAr: "بانيه ودواجن طازجة (كيلو)", brandEn: "Fresh Chicken", baseCost: 105, sellPrice: 150 },
+      { id: "bolti_fish", nameAr: "سمك بلطي طازج (كيلو)", brandEn: "Fresh Tilapia", baseCost: 58, sellPrice: 88 },
+      { id: "fresh_shrimp", nameAr: "جمبري طازج (نص كيلو)", brandEn: "Fresh Shrimp", baseCost: 145, sellPrice: 210 },
     ],
   },
   coffee: {
@@ -241,6 +255,9 @@ export function normalizeEquipmentType(kindOrType: string): string {
     case "dept_deli_cheese":
     case "deli_cheese_fridge":
       return "deli_cheese_fridge";
+    case "dept_butcher_fish":
+    case "butcher_fish_fridge":
+      return "butcher_fish_fridge";
     case "produce_stand":
     case "stand_produce":
     case "dept_produce_scale":

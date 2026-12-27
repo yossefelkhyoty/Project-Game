@@ -207,9 +207,38 @@ export type FurnitureKind =
   | "dept_bakery_oven"
   | "dept_deli_cheese"
   | "dept_coffee_slushie"
+  | "dept_butcher_fish"
   | "ice_cream_freezer"
   | "bakery_rack"
   | "coffee_station";
+
+export interface PublicChatMessage {
+  id: string;
+  senderName: string;
+  role: string;
+  text: string;
+  timestamp: number;
+}
+
+export interface MissingCommentRecord {
+  id: string;
+  customerName: string;
+  productId: string;
+  productNameAr: string;
+  count: number;
+  timestamp: number;
+}
+
+export interface WeeklyQuestRecord {
+  id: string;
+  kind?: string;
+  titleAr: string;
+  descAr?: string;
+  progress: number;
+  target: number;
+  rewardCash: number;
+  claimed: boolean;
+}
 
 export type EmoteKind =
   | "emote_heart"

@@ -1,6 +1,6 @@
 import { clamp } from "./economy";
 import { MILESTONE_QUEST_POOL } from "./progression";
-import type { LiveTaskRecord } from "./types";
+import type { LiveTaskRecord, WeeklyQuestRecord } from "./types";
 
 export type QuestStage = "starter" | "growth" | "mastery";
 
@@ -471,4 +471,76 @@ export function rotateDailyQuests(
     },
     desiredCount,
   );
+}
+
+export interface WeeklyQuestTemplate {
+  id: string;
+  kind: string;
+  titleAr: string;
+  descAr: string;
+  target: number;
+  rewardCash: number;
+}
+
+export const WEEKLY_QUEST_TEMPLATES: WeeklyQuestTemplate[] = [
+  {
+    id: "wq_checkout_30",
+    kind: "checkout_customers",
+    titleAr: "خدمة 30 زبون في الشارع",
+    descAr: "حاسب 30 زبون بنجاح في الكاشير خلال الأسبوع.",
+    target: 30,
+    rewardCash: 900,
+  },
+  {
+    id: "wq_restock_60",
+    kind: "restock_units",
+    titleAr: "توريد ورص 60 قطعة على الرفوف",
+    descAr: "املأ رفوف وثلاجات المحل بـ 60 قطعة بضاعة.",
+    target: 60,
+    rewardCash: 750,
+  },
+  {
+    id: "wq_order_10",
+    kind: "order_boxes",
+    titleAr: "طلب 10 كراتين جملة",
+    descAr: "اطلب 10 كراتين بضاعة عبر كمبيوتر MarketOS.",
+    target: 10,
+    rewardCash: 650,
+  },
+  {
+    id: "wq_revenue_6000",
+    kind: "earn_revenue",
+    titleAr: "تحقيق مبيعات 6,000 ج.م",
+    descAr: "اجمع 6,000 ج.م إجمالي مبيعات للمحل هذا الأسبوع.",
+    target: 6000,
+    rewardCash: 1200,
+  },
+];
+
+export function createWeeklyQuestBatch(weekNumber = 1): WeeklyQuestRecord[] {
+  const scale = 1 + Math.max(0, weekNumber - 1) * 0.2;
+  return WEEKLY_QUEST_TEMPLATES.map((tpl) => ({
+    id: `${tpl.id}_w${Math.max(1, Math.floor(weekNumber))}`,
+    kind: tpl.kind,
+    titleAr: tpl.titleAr,
+    descAr: tpl.descAr,
+    progress: 0,
+    target: Math.round(tpl.target * scale),
+    rewardCash: Math.round(tpl.rewardCash * scale),
+    claimed: false,
+  }));
+}
+
+export function advanceWeeklyQuestList(
+  quests: WeeklyQuestRecord[],
+  kind: string,
+  amount: number,
+): WeeklyQuestRecord[] {
+  if (!Array.isArray(quests) || quests.length === 0 || amount <= 0) return quests;
+  return quests.map((q) => {
+    if (q.claimed || q.kind !== kind) return q;
+    const nextProgress = Math.min(q.target, Math.max(0, Math.round((q.progress || 0) + amount)));
+    if (nextProgress === q.progress) return q;
+    return { ...q, progress: nextProgress };
+  });
 }

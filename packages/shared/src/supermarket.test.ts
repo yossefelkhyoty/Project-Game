@@ -4,6 +4,7 @@ import {
   HAND_TROLLEY_CAPACITY,
   SHOP_EXPANSIONS,
   SHOP_FLOOR_BOUNDS,
+  SHOP_FURNITURE_CATALOG,
   calcAmbienceScore,
   calcRealismDecorBonuses,
   calcWholesaleBoxCost,
@@ -18,7 +19,14 @@ import {
   validateCashChange,
 } from "./supermarket";
 import { getFurnitureTierSpec, getNextFurnitureTierSpec } from "./FurnitureUpgradeSystem";
-import { syncAndPickSmartQuests, computeRetroactiveQuestProgress, makeQuestKey, rotateDailyQuests } from "./QuestManager";
+import {
+  syncAndPickSmartQuests,
+  computeRetroactiveQuestProgress,
+  makeQuestKey,
+  rotateDailyQuests,
+  createWeeklyQuestBatch,
+  advanceWeeklyQuestList,
+} from "./QuestManager";
 import {
   CATEGORY_REQUIREMENTS,
   checkProductOrderAccess,
@@ -665,5 +673,60 @@ describe("supermarket simulator shared formulas", () => {
     assert.equal(day2.tasks.length, 3);
     assert.ok(!day2.tasks.some((t) => t.milestoneId === "m_buy_shelf"));
     assert.ok(day2.tasks.every((t) => t.dayNumber === 2 && !t.claimed));
+  });
+
+  it("unifies deli_cheese license and equipment at level 2 and supports meat_poultry_fish", () => {
+    assert.equal(CATEGORY_REQUIREMENTS.deli_cheese.minShopLevel, 2);
+    assert.equal(CATEGORY_REQUIREMENTS.deli_cheese.requiredFurnitureType, "deli_cheese_fridge");
+    const cheeseCatalog = SHOP_FURNITURE_CATALOG.find((c) => c.id === "dept_deli_cheese");
+    assert.equal(cheeseCatalog?.requiredLevel, 2);
+
+    const starterFurn = createStarterFurniture();
+    // Unlocking deli_cheese without furniture -> equipment lock; placing dept_deli_cheese resolves it cleanly
+    const deliEqLock = checkProductOrderAccess("rhodes_cheese", ["dairy_drinks", "snacks_grocery", "deli_cheese"], starterFurn);
+    assert.equal(deliEqLock.allowed, false);
+    assert.equal(deliEqLock.lockReason, "equipment");
+
+    const withCheeseFridge = [
+      ...starterFurn,
+      { id: "f_cheese", kind: "dept_deli_cheese" as const, gx: 3, gz: 4, rot: 0, productA: "", countA: 0, productB: "", countB: 0 },
+    ];
+    assert.equal(checkProductOrderAccess("rhodes_cheese", ["dairy_drinks", "snacks_grocery", "deli_cheese"], withCheeseFridge).allowed, true);
+    assert.equal(checkProductRestockCompatibility("rhodes_cheese", "dept_deli_cheese").allowed, true);
+    assert.equal(checkProductRestockCompatibility("rhodes_cheese", "shelf_mint").allowed, false);
+
+    // meat_poultry_fish requires license + dept_butcher_fish
+    assert.equal(CATEGORY_REQUIREMENTS.meat_poultry_fish.requiredFurnitureType, "butcher_fish_fridge");
+    const meatLicLock = checkProductOrderAccess("baladi_beef", ["dairy_drinks", "snacks_grocery"], starterFurn);
+    assert.equal(meatLicLock.allowed, false);
+    assert.equal(meatLicLock.lockReason, "license");
+
+    const meatEqLock = checkProductOrderAccess(
+      "baladi_beef",
+      ["dairy_drinks", "snacks_grocery", "meat_poultry_fish"],
+      starterFurn,
+    );
+    assert.equal(meatEqLock.allowed, false);
+    assert.equal(meatEqLock.lockReason, "equipment");
+
+    const withButcherFridge = [
+      ...starterFurn,
+      { id: "f_meat", kind: "dept_butcher_fish" as const, gx: 4, gz: 4, rot: 0, productA: "", countA: 0, productB: "", countB: 0 },
+    ];
+    assert.equal(
+      checkProductOrderAccess("baladi_beef", ["dairy_drinks", "snacks_grocery", "meat_poultry_fish"], withButcherFridge).allowed,
+      true,
+    );
+    assert.equal(checkProductRestockCompatibility("baladi_beef", "dept_butcher_fish").allowed, true);
+    assert.equal(checkProductRestockCompatibility("fresh_shrimp", "dept_butcher_fish").allowed, true);
+    assert.equal(checkProductRestockCompatibility("bolti_fish", "shelf_mint").allowed, false);
+
+    // Weekly quests batch & progress advancement
+    const weekly = createWeeklyQuestBatch(1);
+    assert.equal(weekly.length, 4);
+    assert.equal(weekly.every((w) => w.progress === 0 && !w.claimed), true);
+    const updatedWeekly = advanceWeeklyQuestList(weekly, "checkout_customers", 12);
+    const checkoutQuest = updatedWeekly.find((w) => w.kind === "checkout_customers");
+    assert.equal(checkoutQuest?.progress, 12);
   });
 });
