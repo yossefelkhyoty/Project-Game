@@ -875,7 +875,8 @@ export class DatabaseService {
               const dayNum = Math.max(1, Number(q.day_number ?? qData.dayNumber ?? row.current_day ?? 1));
               const qId = String(q.quest_id);
               const mId = qData.milestoneId ? String(qData.milestoneId) : undefined;
-              if (completed) completedQuestIds.push(mId || qId);
+              const isDaily = Boolean(qData.daily);
+              if (completed && !isDaily) completedQuestIds.push(mId || qId);
               if (claimed) dbClaimedKeys.push(`day_${dayNum}:${mId || qId}`);
               if (qData.titleAr && dayNum === row.current_day) {
                 quests.push({
@@ -892,6 +893,8 @@ export class DatabaseService {
                   completed,
                   claimed,
                   dayNumber: dayNum,
+                  daily: isDaily || undefined,
+                  requiredCategory: qData.requiredCategory ? String(qData.requiredCategory) : undefined,
                 });
               }
             }

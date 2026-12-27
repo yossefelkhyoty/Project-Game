@@ -144,10 +144,173 @@ export interface QuestSyncResult {
   newlySkippedStarterIds: string[];
 }
 
+export interface DailyQuestTemplate {
+  id: string;
+  kind: LiveTaskRecord["kind"];
+  emoji: string;
+  /** Arabic title template; `{target}` is replaced with the scaled target. */
+  titleAr: string;
+  baseTarget: number;
+  targetPerLevel: number;
+  maxTarget: number;
+  targetStep?: number;
+  baseRewardCash: number;
+  rewardCashPerLevel: number;
+  baseRewardXp: number;
+  rewardXpPerLevel: number;
+  requiredCategory?: string;
+  minLevel?: number;
+}
+
+/**
+ * Endless pool of repeatable daily quests. Unlike MILESTONE_QUEST_POOL (a one-time
+ * progression deck), these rotate every in-game day forever, scale with shop level,
+ * and only count progress made during their own day (delta-tracked, never retroactive).
+ */
+export const DAILY_QUEST_TEMPLATES: DailyQuestTemplate[] = [
+  {
+    id: "d_checkout",
+    kind: "checkout_customers",
+    emoji: "🧾",
+    titleAr: "حاسب {target} زباين على الكاشير",
+    baseTarget: 4,
+    targetPerLevel: 1,
+    maxTarget: 12,
+    baseRewardCash: 180,
+    rewardCashPerLevel: 50,
+    baseRewardXp: 100,
+    rewardXpPerLevel: 35,
+  },
+  {
+    id: "d_stock_items",
+    kind: "stock_items",
+    emoji: "📦",
+    titleAr: "رصّ {target} قطعة بضاعة على الرفوف",
+    baseTarget: 16,
+    targetPerLevel: 8,
+    maxTarget: 64,
+    baseRewardCash: 160,
+    rewardCashPerLevel: 40,
+    baseRewardXp: 90,
+    rewardXpPerLevel: 30,
+  },
+  {
+    id: "d_order_boxes",
+    kind: "order_boxes",
+    emoji: "🚚",
+    titleAr: "اطلب {target} كراتين بضاعة من جهاز MarketOS",
+    baseTarget: 2,
+    targetPerLevel: 0.75,
+    maxTarget: 6,
+    baseRewardCash: 200,
+    rewardCashPerLevel: 45,
+    baseRewardXp: 100,
+    rewardXpPerLevel: 30,
+  },
+  {
+    id: "d_trash_boxes",
+    kind: "trash_boxes",
+    emoji: "🗑️",
+    titleAr: "ارمِ {target} كراتين فاضية في صندوق الزبالة بره",
+    baseTarget: 2,
+    targetPerLevel: 0.5,
+    maxTarget: 5,
+    baseRewardCash: 140,
+    rewardCashPerLevel: 35,
+    baseRewardXp: 80,
+    rewardXpPerLevel: 25,
+  },
+  {
+    id: "d_update_prices",
+    kind: "update_prices",
+    emoji: "🏷️",
+    titleAr: "عدّل أسعار {target} منتجات من MarketOS",
+    baseTarget: 2,
+    targetPerLevel: 0.5,
+    maxTarget: 5,
+    baseRewardCash: 150,
+    rewardCashPerLevel: 35,
+    baseRewardXp: 85,
+    rewardXpPerLevel: 25,
+  },
+  {
+    id: "d_full_shelf",
+    kind: "stock_full_shelf",
+    emoji: "🗄️",
+    titleAr: "املأ {target} خانات رفوف بالكامل (12/12)",
+    baseTarget: 1,
+    targetPerLevel: 0.5,
+    maxTarget: 4,
+    baseRewardCash: 220,
+    rewardCashPerLevel: 55,
+    baseRewardXp: 120,
+    rewardXpPerLevel: 35,
+  },
+  {
+    id: "d_profit",
+    kind: "profit_2500",
+    emoji: "💰",
+    titleAr: "حقق صافي ربح {target} ج.م في شيفت واحد",
+    baseTarget: 700,
+    targetPerLevel: 400,
+    maxTarget: 5000,
+    targetStep: 50,
+    baseRewardCash: 280,
+    rewardCashPerLevel: 70,
+    baseRewardXp: 150,
+    rewardXpPerLevel: 45,
+  },
+];
+
+export function computeDailyQuestScale(
+  template: DailyQuestTemplate,
+  level: number,
+): { target: number; rewardCash: number; rewardXp: number } {
+  const lvl = Math.max(1, Math.floor(level || 1));
+  const rawTarget = template.baseTarget + Math.floor((lvl - 1) * template.targetPerLevel);
+  let target = clamp(rawTarget, template.baseTarget, template.maxTarget);
+  if (template.targetStep && template.targetStep > 1) {
+    target = Math.max(template.targetStep, Math.round(target / template.targetStep) * template.targetStep);
+    target = Math.min(target, template.maxTarget);
+  }
+  return {
+    target: Math.max(1, Math.round(target)),
+    rewardCash: Math.round(template.baseRewardCash + (lvl - 1) * template.rewardCashPerLevel),
+    rewardXp: Math.round(template.baseRewardXp + (lvl - 1) * template.rewardXpPerLevel),
+  };
+}
+
+export function createDailyQuestFromTemplate(
+  template: DailyQuestTemplate,
+  ctx: StoreQuestContext,
+  dayNumber: number,
+): LiveTaskRecord {
+  const day = Math.max(1, Math.floor(dayNumber || 1));
+  const questKey = makeQuestKey(day, template.id);
+  const scaled = computeDailyQuestScale(template, ctx.level);
+  return {
+    id: `${questKey}_${Date.now().toString(36).slice(-4)}_${Math.random().toString(36).slice(2, 5)}`,
+    milestoneId: template.id,
+    kind: template.kind,
+    titleAr: template.titleAr.replace("{target}", String(scaled.target)),
+    emoji: template.emoji,
+    target: scaled.target,
+    progress: 0,
+    rewardCash: scaled.rewardCash,
+    rewardXp: scaled.rewardXp,
+    completed: false,
+    claimed: false,
+    dayNumber: day,
+    daily: true,
+    requiredCategory: template.requiredCategory,
+  };
+}
+
 /**
  * Evaluates active quests retroactively against current store state, skips trivial starter quests
  * whose conditions are already completely satisfied before assignment, and fills remaining slots
- * strictly from non-repeating progression-ordered milestones (Starter -> Growth -> Mastery).
+ * from non-repeating progression-ordered milestones (Starter -> Growth -> Mastery) plus at least
+ * one endless recurring daily quest. Recurring daily quests never use retroactive progress.
  */
 export function syncAndPickSmartQuests(
   currentTasks: LiveTaskRecord[],
@@ -161,13 +324,14 @@ export function syncAndPickSmartQuests(
   const unlockedCats = new Set<string>(ctx.unlockedCategories || ["dairy_drinks", "snacks_grocery"]);
   const newlySkippedStarterIds: string[] = [];
 
-  // 1. Update all currently active tasks retroactively
+  // 1. Update all currently active tasks. Recurring daily quests only use their own
+  //    per-day delta progress, never retroactive full-store totals.
   const updatedTasks: LiveTaskRecord[] = currentTasks.map((t) => {
     const baseId = t.milestoneId || t.id;
     const dayNum = t.dayNumber ?? currentDay;
     const questKey = makeQuestKey(dayNum, baseId);
     const alreadyClaimed = Boolean(t.claimed || claimedSet.has(questKey));
-    const rawProgress = computeRetroactiveQuestProgress(t.kind, ctx, t.progress);
+    const rawProgress = t.daily ? t.progress : computeRetroactiveQuestProgress(t.kind, ctx, t.progress);
     const nextProgress = clamp(rawProgress, 0, t.target);
     return {
       ...t,
@@ -191,7 +355,17 @@ export function syncAndPickSmartQuests(
     return wa - wb;
   });
 
-  const pickCandidate = (allowCompletedRecycle: boolean, allowPrevDayRecycle = false): void => {
+  const hasDailyPool = DAILY_QUEST_TEMPLATES.length > 0;
+  // Always keep room for recurring daily quests: milestones are a one-time deck
+  // (never auto-recycled) while daily templates fill the remaining slots forever.
+  const maxMilestones = hasDailyPool ? Math.max(0, desiredCount - 1) : desiredCount;
+  let pickedMilestones = 0;
+
+  const pickMilestone = (
+    allowCompletedRecycle: boolean,
+    allowPrevDayRecycle: boolean,
+    ignoreGating: boolean,
+  ): void => {
     for (const tpl of orderedPool) {
       if (updatedTasks.length >= desiredCount) break;
       const mId = tpl.milestoneId || tpl.id;
@@ -204,7 +378,7 @@ export function syncAndPickSmartQuests(
 
       const stage = getQuestStage(mId);
       // Gate mastery quests slightly unless earlier quests are done or player already leveled up
-      if (!allowCompletedRecycle && stage === "mastery" && ctx.level < 2 && doneSet.size < 2) {
+      if (!allowCompletedRecycle && !ignoreGating && stage === "mastery" && ctx.level < 2 && doneSet.size < 2) {
         continue;
       }
 
@@ -215,6 +389,8 @@ export function syncAndPickSmartQuests(
         newlySkippedStarterIds.push(mId);
         continue;
       }
+
+      if (pickedMilestones >= maxMilestones) continue;
 
       const clampedProgress = clamp(retro, 0, tpl.target);
       updatedTasks.push({
@@ -227,41 +403,46 @@ export function syncAndPickSmartQuests(
         claimed: false,
       });
       activeMilestoneIds.add(mId);
+      pickedMilestones += 1;
     }
   };
 
-  // Pass 1: pick fresh uncompleted quests excluding previous day & locked categories
-  pickCandidate(false, false);
+  // Pass 1: fresh progression-ordered milestones excluding previous day & locked categories
+  pickMilestone(false, false, false);
   // Pass 2: relax mastery gating if needed while still avoiding doneSet & prevDaySet
-  if (updatedTasks.length < desiredCount) {
-    for (const tpl of orderedPool) {
-      if (updatedTasks.length >= desiredCount) break;
-      const mId = tpl.milestoneId || tpl.id;
-      const questKey = makeQuestKey(currentDay, mId);
-      if (activeMilestoneIds.has(mId) || doneSet.has(mId) || prevDaySet.has(mId) || claimedSet.has(questKey)) {
-        continue;
+  if (updatedTasks.length < desiredCount && pickedMilestones < maxMilestones) {
+    pickMilestone(false, false, true);
+  }
+  // Pass 3: fill remaining slots with endless recurring daily quests (day-rotated, level-scaled)
+  if (updatedTasks.length < desiredCount && hasDailyPool) {
+    const eligible = DAILY_QUEST_TEMPLATES.filter((tpl) => {
+      if (tpl.requiredCategory && !unlockedCats.has(tpl.requiredCategory)) return false;
+      if (tpl.minLevel && (ctx.level || 1) < tpl.minLevel) return false;
+      return true;
+    });
+    const activeDailyIds = new Set(updatedTasks.map((t) => t.milestoneId || t.id));
+    const startIdx =
+      eligible.length > 0 ? (currentDay * Math.max(1, desiredCount)) % eligible.length : 0;
+    const tryFillDaily = (allowPrevDay: boolean): void => {
+      if (eligible.length === 0) return;
+      for (let step = 0; step < eligible.length && updatedTasks.length < desiredCount; step++) {
+        const tpl = eligible[(startIdx + step) % eligible.length];
+        if (activeDailyIds.has(tpl.id)) continue;
+        if (!allowPrevDay && prevDaySet.has(tpl.id)) continue;
+        if (claimedSet.has(makeQuestKey(currentDay, tpl.id))) continue;
+        updatedTasks.push(createDailyQuestFromTemplate(tpl, ctx, currentDay));
+        activeDailyIds.add(tpl.id);
       }
-      if (tpl.requiredCategory && !unlockedCats.has(tpl.requiredCategory)) continue;
-      const retro = clamp(computeRetroactiveQuestProgress(tpl.kind, ctx, 0), 0, tpl.target);
-      updatedTasks.push({
-        ...tpl,
-        id: `${questKey}_${Date.now().toString(36).slice(-4)}`,
-        milestoneId: mId,
-        dayNumber: currentDay,
-        progress: retro,
-        completed: retro >= tpl.target,
-        claimed: false,
-      });
-      activeMilestoneIds.add(mId);
-    }
+    };
+    tryFillDaily(false);
+    if (updatedTasks.length < desiredCount) tryFillDaily(true);
   }
-  // Pass 3: recycle least-recently-used avoiding previous day first
+  // Pass 4: absolute fallback if the daily pool is somehow smaller than desiredCount
   if (updatedTasks.length < desiredCount) {
-    pickCandidate(true, false);
+    pickMilestone(true, false, true);
   }
-  // Pass 4: absolute fallback if pool smaller than desiredCount
   if (updatedTasks.length < desiredCount) {
-    pickCandidate(true, true);
+    pickMilestone(true, true, true);
   }
 
   return {
@@ -271,7 +452,8 @@ export function syncAndPickSmartQuests(
 }
 
 /**
- * Generates a fresh non-repeating batch of daily quests when advancing to a new day,
+ * Generates a fresh non-repeating batch of daily quests when advancing to a new day:
+ * up to 2 one-time progression milestones plus endless recurring daily quests (level-scaled),
  * excluding quests completed/assigned on the previous day and filtering locked categories.
  */
 export function rotateDailyQuests(

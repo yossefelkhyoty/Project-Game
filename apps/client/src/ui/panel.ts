@@ -3451,16 +3451,30 @@ export class GameUiController {
   private renderLiveTasksCard(): string {
     const liveTasks = (this.shopState.liveTasks as LiveTaskRecord[] | undefined) || [];
     if (liveTasks.length === 0) return "";
+    const dayNumber = Math.max(1, Math.round(Number(this.shopState.currentDay || 1)));
+    const hasDaily = liveTasks.some((t) => t.daily);
+    const allClaimed = liveTasks.every((t) => t.claimed);
     return `
       <div class="clay-card" style="padding:8px 9px; background:rgba(251,244,229,0.96); border:2.5px solid rgba(178,134,92,0.28); border-radius:18px; width:100%; box-sizing:border-box; overflow:hidden;">
         <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
-          <span style="font-weight:900; font-size:11.5px; color:#1F4B4F;">🎯 مهام الفريق</span>
+          <span style="font-weight:900; font-size:11.5px; color:#1F4B4F; display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
+            <span>🎯 مهام الفريق</span>
+            <span style="font-size:8.5px; font-weight:900; color:#1F6F8B; background:#E3F2F8; border-radius:99px; padding:1px 6px; white-space:nowrap;">اليوم #${dayNumber}</span>
+          </span>
           <button class="clay-btn btn-ghost" id="btn-tasks-toggle" style="width:22px; height:22px; padding:0; border-radius:50%; font-size:12px; flex-shrink:0;">${this.tasksCollapsed ? "+" : "−"}</button>
         </div>
         ${
           this.tasksCollapsed
             ? ""
-            : `<div style="display:grid; grid-template-columns:minmax(0, 1fr); gap:6px; margin-top:7px;">
+            : `<div style="font-size:8.8px; font-weight:800; color:#6b7f7f; margin-top:3px; line-height:1.4;">
+                 🔁 ${hasDaily ? "مهام يومية متجددة" : "مهام يومية"} — بتتغير تلقائيًا مع كل يوم جديد (بعد إنهاء الشيفت) وتكافئك كاش + XP
+               </div>
+               ${
+                 allClaimed
+                   ? `<div style="margin-top:6px; padding:5px 8px; border-radius:10px; background:#e6f7ee; color:#1d7a4a; font-size:9.5px; font-weight:900; text-align:center;">✅ استلمت كل مهام النهاردة — مهام جديدة بعد إنهاء الشيفت!</div>`
+                   : ""
+               }
+               <div style="display:grid; grid-template-columns:minmax(0, 1fr); gap:6px; margin-top:7px;">
                  ${liveTasks
                    .map((t) => {
                      const pct = Math.min(100, Math.round((t.progress / Math.max(1, t.target)) * 100));
@@ -3468,7 +3482,10 @@ export class GameUiController {
                        <div style="min-width:0; overflow:hidden; background:#FFFDF8; border-radius:12px; padding:6px 7px; border:1.5px solid ${t.completed ? "#2f8a74" : "rgba(178,134,92,0.22)"};">
                          <div style="display:flex; align-items:flex-start; gap:5px; min-width:0;">
                            <span style="font-size:13px; line-height:1.2; flex-shrink:0;">${t.emoji}</span>
-                           <span style="flex:1; min-width:0; font-size:10px; font-weight:800; color:#1F4B4F; line-height:1.35; white-space:normal; word-break:break-word;">${t.titleAr}</span>
+                           <div style="flex:1; min-width:0;">
+                             <div style="font-size:10px; font-weight:800; color:#1F4B4F; line-height:1.35; white-space:normal; word-break:break-word;">${t.titleAr}</div>
+                             ${t.daily ? `<span style="display:inline-block; margin-top:2px; font-size:7.5px; font-weight:900; color:#1F6F8B; background:#E3F2F8; border-radius:99px; padding:1px 5px;">🔁 يومية</span>` : ""}
+                           </div>
                            <b style="color:#C4623F; font-size:9.5px; flex-shrink:0; white-space:nowrap;">${t.progress}/${t.target}</b>
                          </div>
                          <div style="display:flex; align-items:center; gap:5px; margin-top:5px; min-width:0;">

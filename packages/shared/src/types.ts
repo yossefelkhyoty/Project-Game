@@ -259,6 +259,8 @@ export interface LiveTaskRecord {
   claimed?: boolean;
   dayNumber?: number;
   requiredCategory?: string;
+  /** True for repeatable daily quests that rotate every in-game day and track per-day delta progress. */
+  daily?: boolean;
 }
 
 export interface ShopLevelUnlockDef {

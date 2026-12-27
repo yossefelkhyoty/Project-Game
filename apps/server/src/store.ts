@@ -12,7 +12,12 @@ import type {
   VoteRecord,
 } from "@mashro3/shared/types";
 import { calcRentPerDay, getChapterForXp } from "@mashro3/shared/economy";
-import { MARKET_PRODUCTS, createStarterFurniture, pickNonRepetitiveTasks } from "@mashro3/shared";
+import {
+  MARKET_PRODUCTS,
+  createStarterFurniture,
+  getShopLevelInfo,
+  syncAndPickSmartQuests,
+} from "@mashro3/shared";
 
 const require = createRequire(import.meta.url);
 const districtData = require("../../../packages/shared/src/world/district.json") as DistrictDefinition;
@@ -74,6 +79,43 @@ export interface GroupRecord {
   supermarket?: PersistedSupermarketData;
 }
 
+function buildQuestBatchForGroup(group: GroupRecord, sm: PersistedSupermarketData): LiveTaskRecord[] {
+  const unlockedDepartments = Object.entries(sm.departmentLevels || {})
+    .filter(([, lvl]) => Number(lvl) > 0)
+    .map(([id]) => id);
+  const result = syncAndPickSmartQuests(
+    [],
+    {
+      furniture: (sm.furniture || []).map((f) => ({
+        kind: f.kind,
+        tier: f.tier,
+        slots: Array.isArray(f.slots) ? f.slots : [],
+      })),
+      unlockedDepartments: unlockedDepartments.length > 0 ? unlockedDepartments : ["essentials"],
+      unlockedCategories: sm.unlockedCategories || ["dairy_drinks", "snacks_grocery"],
+      gridTier: sm.gridTier || 1,
+      level: getShopLevelInfo(group.xp).level,
+      reputation: group.reputation,
+      ambienceScore: 38,
+      starRating: sm.starRating ?? 3.2,
+      cash: group.cash,
+      cleanliness: group.cleanliness,
+      decorCount: (sm.placedDecor || []).length,
+      cameraInstalled: group.cameraInstalled,
+      acInstalled: Boolean(sm.acUnitInstalled),
+      securityGatesInstalled: Boolean(sm.antiTheftGatesInstalled),
+      aiCashierHired: Boolean(sm.aiCashierHired),
+      porterHired: Boolean(sm.warehousePorterHired),
+      completedMilestoneIds: sm.completedTaskIds || [],
+      currentDay: sm.currentDay || 1,
+      claimedQuestIds: sm.claimedQuestIds || [],
+      previousDayQuestIds: sm.previousDayQuestIds || [],
+    },
+    3,
+  );
+  return result.tasks;
+}
+
 export function createDefaultSupermarketData(): PersistedSupermarketData {
   const retailPrices: Record<string, number> = {};
   const storageBoxes: Record<string, number> = {};
@@ -81,11 +123,34 @@ export function createDefaultSupermarketData(): PersistedSupermarketData {
     retailPrices[p.id] = p.recommendedPrice;
     storageBoxes[p.id] = p.department === "essentials" ? 1 : 0;
   }
+  const furniture = createStarterFurniture();
+  const initialTasks = syncAndPickSmartQuests(
+    [],
+    {
+      furniture: furniture.map((f) => ({ kind: f.kind, tier: f.tier, slots: [] })),
+      unlockedDepartments: ["essentials"],
+      unlockedCategories: ["dairy_drinks", "snacks_grocery"],
+      gridTier: 1,
+      level: 1,
+      reputation: 25,
+      ambienceScore: 38,
+      starRating: 3.2,
+      cash: 5000,
+      cleanliness: 82,
+      decorCount: 0,
+      cameraInstalled: false,
+      aiCashierHired: false,
+      porterHired: false,
+      completedMilestoneIds: [],
+      currentDay: 1,
+    },
+    3,
+  ).tasks;
   return {
     gridTier: 1,
     retailPrices,
     storageBoxes,
-    furniture: createStarterFurniture(),
+    furniture,
     sidewalkBoxes: [],
     emptyBoxesOnFloor: 0,
     aiCashierHired: false,
@@ -104,7 +169,7 @@ export function createDefaultSupermarketData(): PersistedSupermarketData {
     placedDecor: [],
     ledger: [],
     shiftHistory: [],
-    liveTasks: pickNonRepetitiveTasks(3),
+    liveTasks: initialTasks,
     completedTaskIds: [],
     onboardingSteps: { order: false, pickup: false, stock: false, open: false, checkout: false },
     onboardingClaimed: false,
@@ -138,7 +203,7 @@ export function ensureSupermarketData(group: GroupRecord): PersistedSupermarketD
   if (typeof group.supermarket.antiTheftGatesInstalled !== "boolean") group.supermarket.antiTheftGatesInstalled = false;
   if (typeof group.supermarket.acUnitInstalled !== "boolean") group.supermarket.acUnitInstalled = false;
   if (!Array.isArray(group.supermarket.liveTasks) || group.supermarket.liveTasks.length < 3) {
-    group.supermarket.liveTasks = pickNonRepetitiveTasks(3, group.supermarket.completedTaskIds);
+    group.supermarket.liveTasks = buildQuestBatchForGroup(group, group.supermarket);
   }
   if (!group.supermarket.departmentLevels || typeof group.supermarket.departmentLevels !== "object") {
     group.supermarket.departmentLevels = { essentials: 1 };

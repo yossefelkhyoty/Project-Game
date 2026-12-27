@@ -834,30 +834,8 @@ export class StoreController {
           client.send("toast", { type: "info", text: `كمّل المهمة الأول (${task.progress}/${task.target})!` });
           return true;
         }
-        task.claimed = true;
-        this.claimedQuestIds.push(questKey);
-        if (task.milestoneId && !this.completedTaskIds.includes(task.milestoneId)) {
-          this.completedTaskIds.push(task.milestoneId);
-        }
-        this.state.meta.claimedQuestIdsJson = JSON.stringify(this.claimedQuestIds);
-        this.state.meta.liveTasksJson = JSON.stringify(this.liveTasks);
-
-        this.state.cash += task.rewardCash;
-        this.recordLedger("income", "sales", `مكافأة مهمة: ${task.titleAr}`, task.rewardCash);
-        this.grantShopXp(task.rewardXp);
-        if (task.perkTextAr?.includes("سمعة")) {
-          this.state.reputation = clamp(this.state.reputation + 2, 0, 100);
-        } else if (task.perkTextAr?.includes("هايب")) {
-          this.state.hype = clamp(this.state.hype + 3, 0, 200);
-        }
-        this.pushLog(`🏆 تم استلام مكافأة مهمة "${task.titleAr}": +${task.rewardCash} ج.م و +${task.rewardXp} XP!`);
+        this.settleLiveTask(task, false);
         client.send("toast", { type: "success", text: `🎁 +${task.rewardCash} ج.م و +${task.rewardXp} XP!` });
-        this.bridge.broadcastToStore(this.state.storeId, "task_claimed", {
-          cash: task.rewardCash,
-          xp: task.rewardXp,
-          titleAr: task.titleAr,
-        });
-        void databaseService.markQuestClaimed(this.state.projectId, task.id, taskDay);
         this.persistGroup(true);
         return true;
       }
@@ -3294,8 +3272,8 @@ export class StoreController {
 
     this.state.reputation = repAfter;
     this.state.hype = hypeAfter;
-    this.state.xp += xpEarned;
-    this.state.chapter = getChapterForXp(this.state.xp).level;
+    // Route shift XP through grantShopXp so crossing a threshold actually levels up the shop
+    this.grantShopXp(xpEarned);
 
     if (this.state.meta.mistakeCount === 0 && netProfit > 0) {
       this.advanceLiveTasks("profit_2500", netProfit, true);
@@ -3320,9 +3298,9 @@ export class StoreController {
       eventDelta: this.shiftEventDelta,
       netProfit,
       reputationBefore: this.repBeforeShift,
-      reputationAfter: repAfter,
+      reputationAfter: this.state.reputation,
       hypeBefore: this.hypeBeforeShift,
-      hypeAfter,
+      hypeAfter: this.state.hype,
       xpEarned,
       chapterLevel: this.state.chapter,
       sabersNoteAr: SABER_QUOTES[Math.floor(Math.random() * SABER_QUOTES.length)],
@@ -3353,8 +3331,10 @@ export class StoreController {
       sm.shiftHistory = [summary, ...(sm.shiftHistory || [])].slice(0, 30);
       this.state.meta.shiftHistoryJson = JSON.stringify(sm.shiftHistory);
     }
+    // Auto-grant any completed-but-unclaimed quest rewards before rolling to the new day
+    this.autoClaimCompletedLiveTasks();
     this.state.shiftNumber += 1;
-    // Advance to the next day and rotate 3 fresh non-repeating daily quests
+    // Advance to the next day and rotate 3 fresh daily quests (milestones + endless recurring dailies)
     this.currentDay += 1;
     this.state.meta.currentDay = this.currentDay;
     this.previousDayQuestIds = this.liveTasks.map((t) => t.milestoneId || t.id);
@@ -3508,6 +3488,75 @@ export class StoreController {
     cur.overpricedWalks += delta.overpricedWalks ?? 0;
     this.marketInsights[productId] = cur;
     this.state.meta.marketInsightsJson = JSON.stringify(this.marketInsights);
+  }
+
+  /**
+   * Server-authoritative single settlement path for quest rewards (manual claim or
+   * automatic end-of-day claim). Marks the quest claimed, guards against duplicate
+   * grants, pays cash + XP, records the ledger entry, and persists claim state.
+   */
+  private settleLiveTask(task: LiveTaskRecord, auto = false): void {
+    const taskDay = task.dayNumber ?? this.currentDay;
+    const questKey = makeQuestKey(taskDay, task.milestoneId || task.id);
+    if (task.claimed || this.claimedQuestIds.includes(questKey)) return;
+
+    task.claimed = true;
+    if (!this.claimedQuestIds.includes(questKey)) {
+      this.claimedQuestIds.push(questKey);
+    }
+    // Recurring daily templates must never be recorded as completed one-time milestones
+    if (!task.daily && task.milestoneId && !this.completedTaskIds.includes(task.milestoneId)) {
+      this.completedTaskIds.push(task.milestoneId);
+    }
+    this.state.meta.claimedQuestIdsJson = JSON.stringify(this.claimedQuestIds);
+    this.state.meta.liveTasksJson = JSON.stringify(this.liveTasks);
+
+    this.state.cash += task.rewardCash;
+    this.recordLedger(
+      "income",
+      "sales",
+      `${auto ? "مكافأة مهمة (تلقائي)" : "مكافأة مهمة"}: ${task.titleAr}`,
+      task.rewardCash,
+    );
+    this.grantShopXp(task.rewardXp);
+    if (task.perkTextAr?.includes("سمعة")) {
+      this.state.reputation = clamp(this.state.reputation + 2, 0, 100);
+    } else if (task.perkTextAr?.includes("هايب")) {
+      this.state.hype = clamp(this.state.hype + 3, 0, 200);
+    }
+    this.pushLog(
+      `🏆 ${auto ? "تم استلام مكافأة مهمة تلقائيًا" : "تم استلام مكافأة مهمة"} "${task.titleAr}": +${task.rewardCash} ج.م و +${task.rewardXp} XP!`,
+    );
+    this.bridge.broadcastToStore(this.state.storeId, "task_claimed", {
+      cash: task.rewardCash,
+      xp: task.rewardXp,
+      titleAr: task.titleAr,
+      auto,
+    });
+    void databaseService.markQuestClaimed(this.state.projectId, task.id, taskDay);
+  }
+
+  /**
+   * End-of-day safety net: completed quests that the player didn't manually claim
+   * are granted automatically before the daily rotation replaces them.
+   */
+  private autoClaimCompletedLiveTasks(): void {
+    const pending = this.liveTasks.filter((task) => {
+      if (!task.completed || task.claimed) return false;
+      const taskDay = task.dayNumber ?? this.currentDay;
+      const questKey = makeQuestKey(taskDay, task.milestoneId || task.id);
+      return !this.claimedQuestIds.includes(questKey);
+    });
+    if (pending.length === 0) return;
+    for (const task of pending) {
+      this.settleLiveTask(task, true);
+      this.bridge.broadcastToStore(this.state.storeId, "toast", {
+        type: "success",
+        text: `🎁 استلمت تلقائيًا مكافأة "${task.titleAr}": +${task.rewardCash} ج.م و +${task.rewardXp} XP`,
+      });
+    }
+    this.state.meta.claimedQuestIdsJson = JSON.stringify(this.claimedQuestIds);
+    this.state.meta.liveTasksJson = JSON.stringify(this.liveTasks);
   }
 
   private advanceLiveTasks(kind: LiveTaskRecord["kind"], delta = 1, isAbsolute = false) {
