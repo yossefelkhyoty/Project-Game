@@ -88,6 +88,7 @@ export interface ProjectHubOpts {
   creatingSlotIdx: number | null;
   newShopNameDraft: string;
   confirmDeleteId: string | null;
+  thiefModeEnabled?: boolean;
   errorMsg?: string;
 }
 
@@ -117,6 +118,9 @@ export function renderProjectHub(opts: ProjectHubOpts): string {
           </div>
 
           <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <button type="button" class="clay-btn ${opts.thiefModeEnabled ? "btn-coral" : "btn-ghost"}" id="btn-hub-toggle-thief" style="padding:7px 12px; font-size:12px;">
+              🕵️ مود الحرامي: ${opts.thiefModeEnabled ? "شغال ✓" : "مقفول"}
+            </button>
             <button class="clay-btn btn-mustard" id="btn-hub-edit-profile" style="padding:7px 12px; font-size:12px;">🎨 تعديل الاسم والسكين</button>
             <button class="clay-btn btn-ghost" id="btn-hub-logout" style="padding:7px 12px; font-size:12px; color:#b53d2a;">تسجيل الخروج 🚪</button>
           </div>

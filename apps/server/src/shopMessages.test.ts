@@ -205,4 +205,59 @@ describe("StoreController unlock_category handler", () => {
     }
     assert.equal(history.length, PUBLIC_CHAT_MAX_HISTORY);
   });
+
+  it("enforces fine on 1st catch, 2-shift pc_place_order ban on 2nd catch, and fakka rewards", () => {
+    const { controller, state, client, toasts } = createTestController();
+    state.cash = 5000;
+    controller.handleMessage("buy_furniture", client, { kind: "shelf_mint", gx: 2, gz: 4, rot: 0 });
+
+    // 1st offense caught: fine deducted, no order ban yet
+    const fine1 = controller.applyTheftCatchPenalty(400, 0, "ماركت الصديق");
+    assert.equal(fine1, 400);
+    assert.equal(state.meta.theftOffenseCount, 1);
+    assert.equal(state.meta.orderBanShiftsLeft, 0);
+
+    // 2nd offense caught: 2-shift wholesale order ban applied
+    const fine2 = controller.applyTheftCatchPenalty(420, 2, "ماركت الصديق");
+    assert.equal(fine2, 420);
+    assert.equal(state.meta.theftOffenseCount, 2);
+    assert.equal(state.meta.orderBanShiftsLeft, 2);
+
+    // pc_place_order must be blocked during those 2 shifts
+    toasts.length = 0;
+    controller.handleMessage("pc_place_order", client, { items: [{ productId: "chipsy_bag", boxes: 1 }] });
+    assert.equal(state.deliveries.size, 0);
+    assert.equal(toasts[0]?.type, "error");
+    assert.ok(toasts[0]?.text.includes("محظور"));
+
+    // End 2 shifts -> ban clears and order works again
+    controller.handleMessage("start_shift", client, {});
+    controller.handleMessage("end_shift_early", client, {});
+    assert.equal(state.meta.orderBanShiftsLeft, 1);
+    controller.handleMessage("start_shift", client, {});
+    controller.handleMessage("end_shift_early", client, {});
+    assert.equal(state.meta.orderBanShiftsLeft, 0);
+
+    controller.handleMessage("pc_place_order", client, { items: [{ productId: "chipsy_bag", boxes: 1 }] });
+    assert.equal(state.deliveries.size, 1);
+
+    // Stealing sidewalk box & restoring it + granting fakka reward
+    controller.restoreStolenBox({
+      productId: "chipsy_bag",
+      labelAr: "كيس شيبسي",
+      emoji: "🥔",
+      units: 12,
+      maxUnits: 12,
+    });
+    assert.equal(state.sidewalkBoxes.size, 1);
+    const stolen = controller.stealSidewalkBox();
+    assert.ok(stolen);
+    assert.equal(stolen.productId, "chipsy_bag");
+    assert.equal(state.sidewalkBoxes.size, 0);
+
+    const cashBeforeFakka = state.cash;
+    controller.grantFakkaReward(35, 2, 20, "فكة 100 ج.م");
+    assert.equal(state.cash, cashBeforeFakka + 35);
+    assert.equal(state.meta.fakkaCompletedCount, 1);
+  });
 });

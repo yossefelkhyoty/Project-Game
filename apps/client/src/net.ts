@@ -68,6 +68,7 @@ class NetworkClient {
   public myFriendCode = "";
   public globalLeaderboard: GlobalProjectLeaderboardEntry[] = [];
   public reconnectionStatus: "connected" | "reconnecting" | "offline" = "connected";
+  public hostThiefMode = false;
 
   constructor() {
     purgeLegacyLocalSavedData();
@@ -378,6 +379,7 @@ class NetworkClient {
     cityRoomKey: string;
     inviteCode: string;
     cityName: string;
+    thiefModeEnabled?: boolean;
     stores: CityStoreSummary[];
     availableLots: SupermarketLotId[];
   }> {
@@ -397,6 +399,7 @@ class NetworkClient {
       shopName?: string;
       requireExisting?: boolean;
       inStreet?: boolean;
+      thiefModeEnabled?: boolean;
     },
   ): Promise<Room> {
     const resolvedProjectId = projectId || this.activeProject?.id || groupId;
@@ -466,6 +469,7 @@ class NetworkClient {
       userId: this.profile?.userId || "",
       selectedSkin: this.resolveSelectedSkin(this.role),
       inStreet: cityOpts?.inStreet !== false,
+      thiefModeEnabled: cityOpts?.thiefModeEnabled ?? this.hostThiefMode,
     };
 
     if (targetRoomId) {

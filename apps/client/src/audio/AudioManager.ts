@@ -484,6 +484,24 @@ export class AudioManager {
     this.noiseBurst(0.08, 2600, 0.065, 0.04);
     this.tone(140, 0.12, "sawtooth", 0.055, 0.11);
   }
+
+  /** Urgent pulsing tension alarm when a thief steals a box from the player's shop. */
+  playThiefAlarm() {
+    const pulses = [0, 0.18, 0.36, 0.56];
+    for (let i = 0; i < pulses.length; i++) {
+      const t = pulses[i];
+      this.tone(i % 2 === 0 ? 920 : 690, 0.14, "sawtooth", 0.075, t);
+      this.tone(145, 0.12, "triangle", 0.07, t);
+    }
+    this.tone(1046, 0.22, "sawtooth", 0.065, 0.74);
+  }
+
+  /** Crisp coin exchange sound for Fakka ("فكة") helper & requester. */
+  playFakkaExchange() {
+    this.tone(1680, 0.06, "sine", 0.06, 0);
+    this.tone(2150, 0.07, "sine", 0.06, 0.055);
+    this.tone(2580, 0.12, "triangle", 0.065, 0.11);
+  }
 }
 
 export const audioManager = new AudioManager();

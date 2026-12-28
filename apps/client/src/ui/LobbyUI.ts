@@ -25,6 +25,7 @@ export interface LobbyModeSelectorOpts {
   lockedRivalLotId?: SupermarketLotId;
   competitiveProjectId: string;
   competitiveShopName: string;
+  thiefModeEnabled?: boolean;
   loading?: boolean;
   errorMsg?: string;
 }
@@ -48,7 +49,14 @@ export function renderJoinModeSelectorModal(opts: LobbyModeSelectorOpts): string
       <div class="hub-shell" style="max-width: 880px; border-color: #1F4B4F;">
         <div class="hub-header" style="background: linear-gradient(135deg, #1F4B4F, #2A6369); color: #FFF8EB;">
           <div>
-            <div style="font-size: 12px; opacity: 0.85; font-weight: 800;">🏙️ ${opts.cityName} · كود المدينة: <b style="color:#E8B04B; letter-spacing:1.5px;">${opts.inviteCode}</b></div>
+            <div style="font-size: 12px; opacity: 0.85; font-weight: 800; display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <span>🏙️ ${opts.cityName} · كود المدينة: <b style="color:#E8B04B; letter-spacing:1.5px;">${opts.inviteCode}</b></span>
+              ${
+                opts.thiefModeEnabled
+                  ? `<span class="badge" style="background:#D94B43; color:#FFF9F2; font-size:10.5px;">🕵️ مود الحرامي مفعّل</span>`
+                  : ""
+              }
+            </div>
             <h2 style="margin: 2px 0 0; font-size: 19px; font-weight: 900;">اختار طريقة دخولك للمدينة</h2>
           </div>
           <button type="button" class="clay-btn btn-ghost" id="btn-mode-cancel" style="background:rgba(255,255,255,0.14); color:#FFF8EB; border-color:rgba(255,255,255,0.3); padding: 7px 14px;">رجوع ✕</button>

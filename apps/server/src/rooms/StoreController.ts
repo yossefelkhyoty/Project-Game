@@ -336,6 +336,13 @@ export class StoreController {
       }
 
       case "pc_place_order": {
+        if ((this.state.meta.orderBanShiftsLeft || 0) > 0) {
+          client.send("toast", {
+            type: "error",
+            text: `🚫 محلك محظور من طلب البضاعة لمدة ${this.state.meta.orderBanShiftsLeft} شيفت بسبب السرقة المتكررة!`,
+          });
+          return true;
+        }
         const items = Array.isArray(msg.items)
           ? (msg.items as Array<{ productId: string; boxes: number }>)
           : [];
@@ -2111,6 +2118,9 @@ export class StoreController {
       sm.weeklyQuests = this.weeklyQuests.map((q) => ({ ...q }));
       sm.claimedWeeklyQuestIds = [...this.claimedWeeklyQuestIds];
       sm.missingComments = this.missingComments.map((c) => ({ ...c }));
+      sm.theftOffenseCount = this.state.meta.theftOffenseCount;
+      sm.orderBanShiftsLeft = this.state.meta.orderBanShiftsLeft;
+      sm.fakkaCompletedCount = this.state.meta.fakkaCompletedCount;
       sm.placedDecor = [...this.placedDecor];
       sm.departmentLevels = { ...this.deptLevels };
       sm.floorTheme = this.state.meta.floorTheme;
@@ -2235,6 +2245,9 @@ export class StoreController {
     state.meta.claimedWeeklyQuestIdsJson = JSON.stringify(this.claimedWeeklyQuestIds);
     this.missingComments = Array.isArray(sm.missingComments) ? sm.missingComments.slice(0, 25).map((c) => ({ ...c })) : [];
     state.meta.missingCommentsJson = JSON.stringify(this.missingComments);
+    state.meta.theftOffenseCount = Math.max(0, Number(sm.theftOffenseCount || 0));
+    state.meta.orderBanShiftsLeft = Math.max(0, Number(sm.orderBanShiftsLeft || 0));
+    state.meta.fakkaCompletedCount = Math.max(0, Number(sm.fakkaCompletedCount || 0));
     state.meta.floorTheme = sm.floorTheme || "terracotta_cream";
     state.meta.wallTheme = sm.wallTheme || "pastel_cream";
     state.meta.decorProps.clear();
@@ -3476,6 +3489,14 @@ export class StoreController {
       this.state.meta.weeklyQuestsJson = JSON.stringify(this.weeklyQuests);
       this.state.meta.claimedWeeklyQuestIdsJson = "[]";
     }
+    if ((this.state.meta.orderBanShiftsLeft || 0) > 0) {
+      this.state.meta.orderBanShiftsLeft = Math.max(0, this.state.meta.orderBanShiftsLeft - 1);
+      if (this.state.meta.orderBanShiftsLeft === 0) {
+        this.pushLog("✅ انتهى حظر طلب البضاعة عن المحل — تقدر تطلب جملة تاني!");
+      } else {
+        this.pushLog(`🚫 متبقي ${this.state.meta.orderBanShiftsLeft} شيفت على رفع حظر طلب البضاعة.`);
+      }
+    }
     this.persistGroup(true);
     this.bridge.broadcastToStore(this.state.storeId, "shift_summary", summary);
   }
@@ -3782,6 +3803,202 @@ export class StoreController {
       this.weeklyQuests = next;
       this.state.meta.weeklyQuestsJson = JSON.stringify(this.weeklyQuests);
     }
+  }
+
+  public stealSidewalkBox(boxId?: string): {
+    productId: string;
+    labelAr: string;
+    emoji: string;
+    units: number;
+    maxUnits: number;
+    value: number;
+  } | null {
+    const targetBox =
+      (boxId ? this.state.sidewalkBoxes.get(boxId) : undefined) ||
+      Array.from(this.state.sidewalkBoxes.values())[0];
+    if (!targetBox || targetBox.units <= 0) return null;
+    this.state.sidewalkBoxes.delete(targetBox.id);
+    this.recalculateTotalStock();
+    const prod = MARKET_PRODUCT_MAP[targetBox.productId];
+    const value = Math.max(40, (prod?.wholesaleCost ?? 15) * targetBox.units);
+    this.pushLog(`🚨 تم سرقة كرتونة ${targetBox.labelAr} من الرصيف أمام المحل!`);
+    this.persistGroup();
+    return {
+      productId: targetBox.productId,
+      labelAr: targetBox.labelAr,
+      emoji: targetBox.emoji,
+      units: targetBox.units,
+      maxUnits: targetBox.maxUnits,
+      value,
+    };
+  }
+
+  public stealInteriorBox(furnitureId?: string): {
+    productId: string;
+    labelAr: string;
+    emoji: string;
+    units: number;
+    maxUnits: number;
+    value: number;
+  } | null {
+    if (furnitureId === "__backroom__") {
+      for (const ps of this.state.products.values()) {
+        if (ps.storageBoxes > 0) {
+          ps.storageBoxes -= 1;
+          this.recalculateTotalStock();
+          const value = Math.max(50, ps.wholesaleCost * ps.boxCapacity);
+          this.pushLog(`🚨 حرامي سرق كرتونة ${ps.labelAr} من المخزن!`);
+          this.persistGroup();
+          return {
+            productId: ps.id,
+            labelAr: ps.labelAr,
+            emoji: ps.emoji,
+            units: ps.boxCapacity,
+            maxUnits: ps.boxCapacity,
+            value,
+          };
+        }
+      }
+    }
+
+    const candidates = furnitureId
+      ? ([this.state.furniture.get(furnitureId)].filter(Boolean) as FurnitureSlotState[])
+      : Array.from(this.state.furniture.values());
+    for (const f of candidates) {
+      if (f.kind === "counter_coral" || f.kind === "storage_rack") continue;
+      const slots = this.getFurnitureSlots(f);
+      const slIdx = slots.findIndex((sl) => Boolean(sl.productId) && sl.count > 0);
+      if (slIdx >= 0) {
+        const sl = slots[slIdx];
+        const prod = MARKET_PRODUCT_MAP[sl.productId];
+        const taken = Math.min(sl.count, Math.max(2, Math.ceil((prod?.boxCapacity || 8) / 2)));
+        sl.count -= taken;
+        const pid = sl.productId;
+        if (sl.count <= 0) {
+          sl.count = 0;
+          sl.productId = "";
+        }
+        this.saveFurnitureSlots(f, slots);
+        this.recalculateTotalStock();
+        const value = Math.max(40, (prod?.wholesaleCost ?? 15) * taken);
+        this.pushLog(`🚨 حرامي سرق ${taken}× ${prod?.labelAr || pid} من رفوف المحل!`);
+        this.persistGroup();
+        return {
+          productId: pid,
+          labelAr: prod?.labelAr || pid,
+          emoji: prod?.emoji || "📦",
+          units: taken,
+          maxUnits: prod?.boxCapacity || 12,
+          value,
+        };
+      }
+    }
+
+    // Fallback to any storage box inside the shop
+    for (const ps of this.state.products.values()) {
+      if (ps.storageBoxes > 0) {
+        ps.storageBoxes -= 1;
+        this.recalculateTotalStock();
+        const value = Math.max(50, ps.wholesaleCost * ps.boxCapacity);
+        this.pushLog(`🚨 حرامي سرق كرتونة ${ps.labelAr} من المخزن!`);
+        this.persistGroup();
+        return {
+          productId: ps.id,
+          labelAr: ps.labelAr,
+          emoji: ps.emoji,
+          units: ps.boxCapacity,
+          maxUnits: ps.boxCapacity,
+          value,
+        };
+      }
+    }
+    return null;
+  }
+
+  public grantStolenHeldBox(
+    sessionId: string,
+    box: { productId: string; labelAr: string; emoji: string; units: number; maxUnits: number },
+  ): boolean {
+    if (this.state.heldBoxes.has(sessionId)) return false;
+    const held = new HeldBoxState();
+    held.sessionId = sessionId;
+    held.productId = box.productId;
+    held.labelAr = box.labelAr;
+    held.emoji = box.emoji;
+    held.units = box.units;
+    held.maxUnits = box.maxUnits;
+    held.boxCount = 1;
+    held.extraBoxesJson = "[]";
+    this.state.heldBoxes.set(sessionId, held);
+    return true;
+  }
+
+  public confiscateHeldBox(sessionId: string): boolean {
+    if (!this.state.heldBoxes.has(sessionId)) return false;
+    this.state.heldBoxes.delete(sessionId);
+    return true;
+  }
+
+  public restoreStolenBox(box: { productId: string; labelAr: string; emoji: string; units: number; maxUnits: number }) {
+    this.boxSeq += 1;
+    const sb = new SidewalkBoxState();
+    sb.id = `box_${this.boxSeq}`;
+    sb.productId = box.productId;
+    sb.labelAr = box.labelAr;
+    sb.emoji = box.emoji;
+    sb.units = box.units;
+    sb.maxUnits = box.maxUnits;
+    this.state.sidewalkBoxes.set(sb.id, sb);
+    this.recalculateTotalStock();
+    this.persistGroup(true);
+  }
+
+  public applyTheftCatchPenalty(fineCash: number, banShifts: number, victimShopName: string): number {
+    this.state.meta.theftOffenseCount = Math.max(0, Number(this.state.meta.theftOffenseCount || 0)) + 1;
+    const deducted = Math.min(this.state.cash, Math.max(0, Math.round(fineCash)));
+    this.state.cash = Math.max(0, this.state.cash - deducted);
+    if (deducted > 0) {
+      this.recordLedger("expense", "event", `غرامة سرقة (${victimShopName})`, deducted);
+    }
+    this.state.reputation = clamp(this.state.reputation - 5, 0, 100);
+    if (banShifts > 0) {
+      this.state.meta.orderBanShiftsLeft = Math.max(this.state.meta.orderBanShiftsLeft || 0, banShifts);
+      this.pushLog(
+        `🚫 اتقبض عليك في سرقة متكررة! غرامة -${deducted} ج.م + حظر طلب بضاعة لمدة ${banShifts} شيفت!`,
+      );
+    } else {
+      this.pushLog(`🚓 اتقبض عليك أثناء السرقة! غرامة -${deducted} ج.م لمحل ${victimShopName}`);
+    }
+    this.persistGroup(true);
+    return deducted;
+  }
+
+  public receiveTheftCompensation(amount: number, thiefName: string) {
+    const safeAmt = Math.max(0, Math.round(amount));
+    if (safeAmt > 0) {
+      this.state.cash += safeAmt;
+      this.recordLedger("income", "event", `تعويض ضبط حرامي (${thiefName})`, safeAmt);
+    }
+    this.state.reputation = clamp(this.state.reputation + 2, 0, 100);
+    this.pushLog(`🚓 تم ضبط الحرامي ${thiefName} واسترداد البضاعة (+${safeAmt} ج.م تعويض)!`);
+    this.persistGroup(true);
+  }
+
+  public grantFakkaReward(cashDelta: number, repDelta: number, xpDelta: number, labelAr: string) {
+    const safeCash = Math.max(0, Math.round(cashDelta));
+    if (safeCash > 0) {
+      this.state.cash += safeCash;
+      this.recordLedger("income", "tips", labelAr, safeCash);
+    }
+    if (repDelta !== 0) {
+      this.state.reputation = clamp(this.state.reputation + repDelta, 0, 100);
+    }
+    if (xpDelta > 0) {
+      this.grantShopXp(xpDelta);
+    }
+    this.state.meta.fakkaCompletedCount = Math.max(0, Number(this.state.meta.fakkaCompletedCount || 0)) + 1;
+    this.pushLog(`${labelAr} (+${safeCash} ج.م)`);
+    this.persistGroup(true);
   }
 
   private pushLog(msg: string) {

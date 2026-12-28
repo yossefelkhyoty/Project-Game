@@ -27,6 +27,7 @@ import {
   createWeeklyQuestBatch,
   advanceWeeklyQuestList,
 } from "./QuestManager";
+import { calcTheftCatchPenalty, normalizeFakkaAmount, THIEF_REPEAT_ORDER_BAN_SHIFTS } from "./thiefAndFakka";
 import {
   CATEGORY_REQUIREMENTS,
   checkProductOrderAccess,
@@ -728,5 +729,21 @@ describe("supermarket simulator shared formulas", () => {
     const updatedWeekly = advanceWeeklyQuestList(weekly, "checkout_customers", 12);
     const checkoutQuest = updatedWeekly.find((w) => w.kind === "checkout_customers");
     assert.equal(checkoutQuest?.progress, 12);
+  });
+
+  it("computes thief catch fines and 2-shift wholesale order ban on repeat offense + fakka tiers", () => {
+    const first = calcTheftCatchPenalty(0, 140);
+    assert.ok(first.fineCash >= 350);
+    assert.equal(first.banShifts, 0);
+    assert.equal(first.isRepeatOffense, false);
+
+    const repeat = calcTheftCatchPenalty(1, 200);
+    assert.ok(repeat.fineCash >= 400);
+    assert.equal(repeat.banShifts, THIEF_REPEAT_ORDER_BAN_SHIFTS);
+    assert.equal(repeat.isRepeatOffense, true);
+
+    assert.equal(normalizeFakkaAmount(40), 50);
+    assert.equal(normalizeFakkaAmount(100), 100);
+    assert.equal(normalizeFakkaAmount(200), 200);
   });
 });

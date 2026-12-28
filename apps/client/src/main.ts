@@ -9,6 +9,7 @@ import type {
   CustomerCartItem,
   CustomerOrder,
   CustomerSimSnapshot,
+  FakkaRequestRecord,
   FurnitureKind,
   LedgerEntry,
   LiveTaskRecord,
@@ -21,6 +22,7 @@ import type {
   RoleId,
   ShelfSlotRecord,
   ShiftSummary,
+  ThiefAlertRecord,
   WeeklyQuestRecord,
 } from "@mashro3/shared/types";
 import { DISTRICT_SLOTS } from "./engine/StreetBuilder";
@@ -234,6 +236,18 @@ const world = new World3D(container, {
   onCatchShoplifter(customerId) {
     net.shopRoom?.send("catch_shoplifter", { customerId });
   },
+  onStealSidewalkBox(targetStoreId, boxId) {
+    net.shopRoom?.send("steal_sidewalk_box", { targetStoreId, boxId });
+  },
+  onStealShopBox(targetStoreId, furnitureId) {
+    net.shopRoom?.send("steal_shop_box", { targetStoreId, furnitureId });
+  },
+  onCatchPlayerThief(thiefSessionId) {
+    net.shopRoom?.send("catch_player_thief", { thiefSessionId });
+  },
+  onFulfillFakka(requestId) {
+    net.shopRoom?.send("fulfill_fakka", { requestId });
+  },
   onPlaceFurnitureAt(kind: FurnitureKind, gx: number, gz: number, rot: number) {
     net.shopRoom?.send("buy_furniture", { kind, gx, gz, rot });
   },
@@ -375,7 +389,7 @@ function extractStreetState() {
   cachedPlots = plots;
   hud.setPlots(plots, net.group?.id);
   world.syncStreetPlots(plots, net.group?.id);
-  if (world.mode === "street") {
+  if (world.mode === "street" && !net.shopRoom) {
     world.syncRemotePlayers(players, room.sessionId, false);
   }
   ui.setStreetPlayers(players, room.sessionId);
@@ -610,25 +624,60 @@ function extractShopState() {
     yaw?: number;
     holdingBox: boolean;
     selectedSkin: string;
+    isThief?: boolean;
+    thiefTargetStoreId?: string;
+    requestingFakka?: boolean;
+    fakkaAmount?: number;
   }> = [];
+  const streetShopPlayers: typeof shopPlayers = [];
   rootState.players?.forEach((pl: Record<string, unknown>) => {
     const sid = String(pl.sessionId);
     const pViewStore = String(pl.viewingStoreId || pl.storeId || "store_lot_A");
-    if (Boolean(pl.inStreet) || pViewStore !== viewingStoreId) return;
-    shopPlayers.push({
+    const entry = {
       sessionId: sid,
       userId: String(pl.userId || ""),
       name: String(pl.name || "شريك"),
       x: Number(pl.x || 0),
-      y: Number(pl.z || -7.2),
+      y: Number(pl.z || (pl.inStreet ? 2.5 : -7.2)),
       yaw: Number(pl.yaw || 0),
-      holdingBox: Boolean(heldMap?.get?.(sid)),
+      holdingBox: Boolean(heldMap?.get?.(sid) || pl.isThief),
       selectedSkin: String(pl.selectedSkin || pl.role || "manager"),
-    });
+      isThief: Boolean(pl.isThief),
+      thiefTargetStoreId: String(pl.thiefTargetStoreId || ""),
+      requestingFakka: Boolean(pl.requestingFakka),
+      fakkaAmount: Number(pl.fakkaAmount || 0),
+    };
+    if (Boolean(pl.inStreet)) {
+      streetShopPlayers.push(entry);
+    } else if (pViewStore === viewingStoreId) {
+      shopPlayers.push(entry);
+    }
   });
   if (world.mode === "shop") {
     world.syncRemotePlayers(shopPlayers, room.sessionId, true);
+  } else {
+    world.syncRemotePlayers(streetShopPlayers, room.sessionId, true);
   }
+
+  const activeThiefAlerts = (() => {
+    try {
+      return JSON.parse(String(rootState.activeThiefAlertsJson || "[]")) as ThiefAlertRecord[];
+    } catch {
+      return [];
+    }
+  })();
+  const fakkaRequests = (() => {
+    try {
+      return JSON.parse(String(rootState.fakkaRequestsJson || "[]")) as FakkaRequestRecord[];
+    } catch {
+      return [];
+    }
+  })();
+  const primaryStore = rootState.stores?.get?.(rootState.primaryStoreId) as Record<string, unknown> | undefined;
+  const primaryMeta = (primaryStore?.meta || {}) as Record<string, unknown>;
+  const isCityHost =
+    myStoreId === String(rootState.primaryStoreId || "store_lot_A") ||
+    Boolean(net.profile?.userId && primaryMeta.ownerId === net.profile.userId);
 
   const m = (s.meta || {}) as Record<string, unknown>;
   const snapshot = {
@@ -779,6 +828,19 @@ function extractShopState() {
         return [];
       }
     })(),
+    thiefModeEnabled: Boolean(rootState.thiefModeEnabled),
+    isThief: Boolean(selfPlayerSchema?.isThief),
+    thiefTargetStoreId: String(selfPlayerSchema?.thiefTargetStoreId || ""),
+    thiefExpiresAt: Number(selfPlayerSchema?.thiefExpiresAt || 0),
+    requestingFakka: Boolean(selfPlayerSchema?.requestingFakka),
+    fakkaAmount: Number(selfPlayerSchema?.fakkaAmount || 0),
+    theftOffenseCount: Number(m.theftOffenseCount || 0),
+    orderBanShiftsLeft: Number(m.orderBanShiftsLeft || 0),
+    fakkaCompletedCount: Number(m.fakkaCompletedCount || 0),
+    activeThiefAlerts,
+    fakkaRequests,
+    mySessionId: room.sessionId,
+    isCityHost,
     shiftNumber: s.shiftNumber,
     shiftActive: s.shiftActive,
     shiftTimeLeft: s.shiftTimeLeft,
@@ -839,8 +901,7 @@ function extractShopState() {
     shopName: String(s.shopName || ""),
     rating: Number(m.starRating || 3.2),
     customers: simCustomers,
-    sidewalkBoxes,
-    playerHoldingBox: Boolean(heldBox),
+    playerHoldingBox: Boolean(heldBox || selfPlayerSchema?.isThief),
     playerHoldingTrolley,
     playerBoxCount: heldBox?.boxCount ?? 0,
     prices,
@@ -855,6 +916,40 @@ function extractShopState() {
     storeCleanerHired: Boolean(m.storeCleanerHired),
     cleanerStatus: (String(m.cleanerStatus || "idle") as "idle" | "cleaning" | "returning"),
   });
+
+  const allCitySidewalkBoxes: Array<{
+    storeId: string;
+    lotId: SupermarketLotId;
+    shopName: string;
+    id: string;
+    productId: string;
+    labelAr: string;
+    emoji: string;
+    units: number;
+    maxUnits: number;
+  }> = [];
+  rootState.stores?.forEach((st: Record<string, unknown>) => {
+    const stId = String(st.storeId || "");
+    const lotId = String(st.lotId || "lot_A") as SupermarketLotId;
+    const shopName = String(st.shopName || "سوبر ماركت");
+    (st.sidewalkBoxes as { forEach?: (cb: (b: Record<string, unknown>) => void) => void } | undefined)?.forEach?.(
+      (b) => {
+        allCitySidewalkBoxes.push({
+          storeId: stId,
+          lotId,
+          shopName,
+          id: String(b.id),
+          productId: String(b.productId),
+          labelAr: String(b.labelAr),
+          emoji: String(b.emoji),
+          units: Number(b.units),
+          maxUnits: Number(b.maxUnits),
+        });
+      },
+    );
+  });
+  world.syncCitySidewalkBoxes(allCitySidewalkBoxes, myStoreId, Boolean(rootState.thiefModeEnabled));
+  world.syncFakkaMarkers(fakkaRequests, room.sessionId);
 }
 
 async function ensureShopRoomConnected(
@@ -869,6 +964,7 @@ async function ensureShopRoomConnected(
     shopName?: string;
     requireExisting?: boolean;
     inStreet?: boolean;
+    thiefModeEnabled?: boolean;
   },
 ) {
   if (!net.group && !projectId) return null;
@@ -912,6 +1008,36 @@ async function ensureShopRoomConnected(
   shopRoom.onMessage("security_alarm", () => {
     world.triggerSecurityAlarm();
     ui.showToast("🚨 إنذار بوابات السكيورتي! اضغط على الحرامي للقبض عليه!", "error");
+  });
+  shopRoom.onMessage("thief_alert", (ev: ThiefAlertRecord) => {
+    const ownStore = getOwnStoreId();
+    if (ev?.victimStoreId && ownStore && ev.victimStoreId === ownStore) {
+      audioManager.playThiefAlarm();
+      showToastDeduped(
+        `🚨 حرامي! ${ev.thiefName} سرق كرتونة ${ev.productLabelAr} من محلك! الحق امسكه [E]!`,
+        "error",
+        `thief:${ev.thiefSessionId}:${ev.startedAt}`,
+      );
+    } else if (ev?.thiefSessionId !== shopRoom.sessionId) {
+      showToastDeduped(
+        `🕵️ إنذار سرقة عند محل «${ev.victimShopName}»!`,
+        "info",
+        `thief_city:${ev.thiefSessionId}:${ev.startedAt}`,
+      );
+    }
+    extractShopState();
+  });
+  shopRoom.onMessage("thief_caught", () => {
+    sfx.playGavel();
+    extractShopState();
+  });
+  shopRoom.onMessage("fakka_requested", () => {
+    sfx.playPop();
+    extractShopState();
+  });
+  shopRoom.onMessage("fakka_fulfilled", () => {
+    audioManager.playFakkaExchange();
+    extractShopState();
   });
   shopRoom.onMessage("task_claimed", () => {
     world.triggerTaskClaimedEmote();
@@ -1301,9 +1427,13 @@ async function launchCityFlow(opts: {
   project: NonNullable<typeof net.activeProject>;
   isNewProject: boolean;
   requireExisting?: boolean;
+  thiefModeEnabled?: boolean;
 }) {
   try {
     const { project, isNewProject } = opts;
+    if (typeof opts.thiefModeEnabled === "boolean") {
+      net.hostThiefMode = opts.thiefModeEnabled;
+    }
     if (opts.joinMode === "competitive" && opts.cityRoomKey) {
       project.cityRoomKey = opts.cityRoomKey;
       project.joinMode = "competitive";
@@ -1329,6 +1459,7 @@ async function launchCityFlow(opts: {
       targetStoreId: opts.targetStoreId,
       shopName: project.shopName,
       requireExisting: opts.requireExisting,
+      thiefModeEnabled: opts.thiefModeEnabled ?? net.hostThiefMode,
     });
     void net.reportPresence({
       online: true,
@@ -1402,6 +1533,9 @@ if (touch.enabled) ui.setPanelCollapsed(true);
 // Auto-restore Supabase Auth session on reload, or show Onboarding Gate!
 const urlSearch = new URLSearchParams(window.location.search);
 const urlInviteParam = (urlSearch.get("join") || urlSearch.get("code") || "").trim().toUpperCase();
+if (urlSearch.get("thief") === "1") {
+  net.hostThiefMode = true;
+}
 
 void (async () => {
   const restoredAuth = await net.restoreAuthSession();

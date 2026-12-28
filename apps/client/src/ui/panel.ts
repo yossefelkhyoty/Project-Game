@@ -34,6 +34,7 @@ import type {
   CustomerSimSnapshot,
   DepartmentId,
   DistrictDefinition,
+  FakkaRequestRecord,
   FurnitureKind,
   LedgerEntry,
   LiveTaskRecord,
@@ -43,6 +44,7 @@ import type {
   ProductMarketInsight,
   RoleId,
   ShiftSummary,
+  ThiefAlertRecord,
   WeeklyQuestRecord,
 } from "@mashro3/shared/types";
 import { net, type GroupInfo } from "../net";
@@ -228,6 +230,7 @@ export class GameUiController {
     lockedRivalLotId?: SupermarketLotId;
     competitiveProjectId: string;
     competitiveShopName: string;
+    thiefModeEnabled?: boolean;
     loading: boolean;
     errorMsg: string;
   } = {
@@ -243,6 +246,7 @@ export class GameUiController {
     lockedRivalLotId: undefined,
     competitiveProjectId: "__new__",
     competitiveShopName: "",
+    thiefModeEnabled: false,
     loading: false,
     errorMsg: "",
   };
@@ -350,8 +354,10 @@ export class GameUiController {
     this.hoverEl.style.display = "none";
     document.body.appendChild(this.hoverEl);
     this.alertSystem = new AlertBannerSystem({
-      onCatchThief: (customerId) => {
-        if (customerId) {
+      onCatchThief: (customerId, playerThiefSessionId) => {
+        if (playerThiefSessionId) {
+          this.handlers.onSendShopMsg("catch_player_thief", { thiefSessionId: playerThiefSessionId });
+        } else if (customerId) {
           this.handlers.onSendShopMsg("catch_shoplifter", { customerId });
         } else {
           this.handlers.onSendShopMsg("resolve_event");
@@ -362,6 +368,13 @@ export class GameUiController {
       },
       onOpenMarketFinance: () => {
         this.openMarketOs("finance");
+      },
+      onGoOutFakka: (requestId) => {
+        if (this.mode === "shop") {
+          this.handlers.onExitShop();
+        } else {
+          this.handlers.onSendShopMsg("fulfill_fakka", { requestId });
+        }
       },
     });
     const params = new URLSearchParams(window.location.search);
@@ -1119,6 +1132,39 @@ export class GameUiController {
               : ""
           }
           ${
+            Boolean(this.shopState.isCityHost)
+              ? `<button class="hud-clay-pill interactive" id="btn-hud-toggle-thief" title="تشغيل/إيقاف مود الحرامي للغرفة" style="cursor:pointer; background:${this.shopState.thiefModeEnabled ? "#ffe4e0" : "#FFF8EB"}; border-color:${this.shopState.thiefModeEnabled ? "#d94c3d" : "rgba(31,75,79,0.2)"}; color:${this.shopState.thiefModeEnabled ? "#9e1f16" : "#1F4B4F"};">
+                   <span>🕵️</span>
+                   <b>${this.shopState.thiefModeEnabled ? "الحرامي: شغال" : "الحرامي: مقفول"}</b>
+                 </button>`
+              : this.shopState.thiefModeEnabled
+                ? `<div class="hud-clay-pill" title="مود الحرامي شغال في المدينة" style="background:#ffe4e0; border-color:#d94c3d; color:#9e1f16;">
+                     <span>🕵️</span>
+                     <b>الحرامي شغال</b>
+                   </div>`
+                : ""
+          }
+          <button class="hud-clay-pill interactive" id="btn-hud-fakka" title="طلب فكة 100 ج.م أو إلغاء الطلب" style="cursor:pointer; background:${this.shopState.requestingFakka ? "#FFF3D6" : "#FFF8EB"}; border-color:${this.shopState.requestingFakka ? "#E8B04B" : "rgba(31,75,79,0.2)"}; color:#7a4806;">
+            <span>🪙</span>
+            <b>${this.shopState.requestingFakka ? "لغى الفكة ✕" : "عايز فكة"}</b>
+          </button>
+          ${
+            Number(this.shopState.orderBanShiftsLeft || 0) > 0
+              ? `<div class="hud-clay-pill" title="حظر طلب بضاعة بسبب السرقة المتكررة" style="background:#ffe4e0; border-color:#d94c3d; color:#9e1f16;">
+                   <span>🚫</span>
+                   <b>حظر طلب: ${Number(this.shopState.orderBanShiftsLeft)} شيفت</b>
+                 </div>`
+              : ""
+          }
+          ${
+            Boolean(this.shopState.isThief)
+              ? `<div class="hud-clay-pill" title="اهرب بالكرتونة لمحلك!" style="background:#D94B43; border-color:#FFE2DC; color:#FFF9F2;">
+                   <span>🚨</span>
+                   <b>معاك مسروقات — اهرب لمحلك!</b>
+                 </div>`
+              : ""
+          }
+          ${
             this.mode === "shop"
               ? `<button class="hud-open-switch ${this.shopState.shopOpen ? "is-open" : "is-closed"}" id="btn-toggle-open" title="تبديل مفتوح / مغلق" style="${this.shopState.isClosing ? "background:linear-gradient(135deg,#C4623F,#E8B04B); color:#FFF8E8;" : ""}">
                    <span class="hud-open-knob">${this.shopState.shopOpen ? "✓" : this.shopState.isClosing ? "⏰" : "✕"}</span>
@@ -1385,6 +1431,7 @@ export class GameUiController {
               shiftHistory: (this.shopState.shiftHistory as ShiftSummary[] | undefined) || [],
               marketInsights: (this.shopState.marketInsights as Record<string, ProductMarketInsight> | undefined) || {},
               missingComments,
+              orderBanShiftsLeft: Number(this.shopState.orderBanShiftsLeft || 0),
             })
           : ""
       }
@@ -1492,14 +1539,25 @@ export class GameUiController {
   }
 
   private syncCriticalAlerts() {
-    if (!this.joined || this.mode !== "shop" || this.cinematicActive || this.isVisitorMode()) {
+    if (!this.joined || this.cinematicActive) {
       this.alertSystem.clear();
       return;
     }
+
+    const activePlayerThiefAlerts =
+      (this.shopState.activeThiefAlerts as ThiefAlertRecord[] | undefined) || [];
+    const victimThiefAlert = activePlayerThiefAlerts.find((a) => a.victimStoreId === this.myStoreId);
+    const fakkaList = (this.shopState.fakkaRequests as FakkaRequestRecord[] | undefined) || [];
+    const mySid = String(this.shopState.mySessionId || "");
+    const openFakka = fakkaList.find((r) => r.requesterSessionId !== mySid);
+
     const activeEventId = String(this.shopState.activeEventId || "");
     const eventResolved = Boolean(this.shopState.eventResolved);
-    const thiefCust = this.simCustomers.find((c) => c.isShoplifter && c.state !== "leaving");
-    const isThiefEvent = activeEventId === "shoplifter" && !eventResolved;
+    const thiefCust =
+      this.mode === "shop" && !this.isVisitorMode()
+        ? this.simCustomers.find((c) => c.isShoplifter && c.state !== "leaving")
+        : undefined;
+    const isThiefEvent = this.mode === "shop" && !this.isVisitorMode() && activeEventId === "shoplifter" && !eventResolved;
     let dirHint: { arrow: string; labelAr: string; offScreen: boolean } | undefined;
     let sectionNameAr = "البضاعة";
     if (thiefCust) {
@@ -1523,25 +1581,41 @@ export class GameUiController {
       }
     }
 
-    const isOutageEvent = activeEventId === "power_outage" && !eventResolved;
-    const unpaid = Math.round(Number(this.shopState.unpaidElectricityBill || 0));
-    const curBill = Math.round(Number(this.shopState.currentElectricityBill || 0));
+    const isOutageEvent = this.mode === "shop" && !this.isVisitorMode() && activeEventId === "power_outage" && !eventResolved;
+    const unpaid = this.mode === "shop" && !this.isVisitorMode() ? Math.round(Number(this.shopState.unpaidElectricityBill || 0)) : 0;
+    const curBill = this.mode === "shop" && !this.isVisitorMode() ? Math.round(Number(this.shopState.currentElectricityBill || 0)) : 0;
 
     this.alertSystem.update({
       visible: true,
-      thief: {
-        active: Boolean(thiefCust) || isThiefEvent,
-        customerId: thiefCust?.id,
-        sectionNameAr,
-        directionArrow: dirHint?.arrow,
-        directionLabelAr: dirHint?.labelAr,
-        offScreen: dirHint?.offScreen,
-      },
+      thief: victimThiefAlert
+        ? {
+            active: true,
+            playerThiefSessionId: victimThiefAlert.thiefSessionId,
+            customMessageAr: `🚨 حرامي! ${victimThiefAlert.thiefName} سرق ${victimThiefAlert.productLabelAr} (${victimThiefAlert.source === "outside" ? "من الرصيف" : "من جوا المحل"}) — اجري وامسكه [E]!`,
+          }
+        : {
+            active: Boolean(thiefCust) || isThiefEvent,
+            customerId: thiefCust?.id,
+            sectionNameAr,
+            directionArrow: dirHint?.arrow,
+            directionLabelAr: dirHint?.labelAr,
+            offScreen: dirHint?.offScreen,
+          },
+      fakka: openFakka
+        ? {
+            active: true,
+            requesterName: openFakka.requesterName,
+            amount: openFakka.amount,
+            rewardCash: openFakka.rewardCash,
+            requestId: openFakka.id,
+            canExitToStreet: this.mode === "shop",
+          }
+        : undefined,
       electricity: {
-        powerCut: Boolean(this.shopState.electricityCutOff) || isOutageEvent,
+        powerCut: this.mode === "shop" && !this.isVisitorMode() && (Boolean(this.shopState.electricityCutOff) || isOutageEvent),
         isOutageEvent,
         billDueAmount: unpaid > 0 ? unpaid : curBill,
-        graceWarning: Boolean(this.shopState.electricityGraceWarning),
+        graceWarning: this.mode === "shop" && !this.isVisitorMode() && Boolean(this.shopState.electricityGraceWarning),
       },
     });
   }
@@ -1682,6 +1756,7 @@ export class GameUiController {
       creatingSlotIdx: this.hubCreatingSlotIdx,
       newShopNameDraft: this.hubNewShopName,
       confirmDeleteId: this.hubConfirmDeleteId,
+      thiefModeEnabled: net.hostThiefMode,
       errorMsg: this.hubError,
     });
     const modalHtml = this.profileModalOpen
@@ -1714,6 +1789,18 @@ export class GameUiController {
     if (this.lobbyModeModal.open) {
       this.bindLobbyModeModalEvents();
     }
+
+    document.getElementById("btn-hub-toggle-thief")?.addEventListener("click", () => {
+      net.hostThiefMode = !net.hostThiefMode;
+      sfx.playPop();
+      this.showToast(
+        net.hostThiefMode
+          ? "🕵️ تم تفعيل مود الحرامي للينك الدعوة والمدينة!"
+          : "🔒 تم إيقاف مود الحرامي.",
+        "info",
+      );
+      this.renderLobby();
+    });
 
     document.getElementById("hub-join-code")?.addEventListener("input", (e) => {
       this.joinCodeDraft = normalizeInviteCode((e.target as HTMLInputElement).value);
@@ -2181,6 +2268,7 @@ export class GameUiController {
               friendSearchDraft: this.mmFriendSearchDraft,
               confirmDeleteId: this.hubConfirmDeleteId,
               sfxMuted: sfx.muted,
+              thiefModeEnabled: net.hostThiefMode,
               autoRestoredName: net.autoRestoredName,
               errorMsg: this.startError,
               friendMsg: this.mmFriendMsg,
@@ -2213,6 +2301,7 @@ export class GameUiController {
               lockedRivalLotId: this.lobbyModeModal.lockedRivalLotId,
               competitiveProjectId: this.lobbyModeModal.competitiveProjectId,
               competitiveShopName: this.lobbyModeModal.competitiveShopName,
+              thiefModeEnabled: this.lobbyModeModal.thiefModeEnabled,
               loading: this.lobbyModeModal.loading,
               errorMsg: this.lobbyModeModal.errorMsg,
             })
@@ -2224,6 +2313,30 @@ export class GameUiController {
     if (this.lobbyModeModal.open) {
       this.bindLobbyModeModalEvents();
     }
+
+    document.getElementById("btn-hub-toggle-thief")?.addEventListener("click", () => {
+      net.hostThiefMode = !net.hostThiefMode;
+      sfx.playPop();
+      this.showToast(
+        net.hostThiefMode
+          ? "🕵️ تم تفعيل مود الحرامي للينك الدعوة والمدينة!"
+          : "🔒 تم إيقاف مود الحرامي.",
+        "info",
+      );
+      this.renderLobby();
+    });
+
+    document.getElementById("btn-toggle-host-thief")?.addEventListener("click", () => {
+      net.hostThiefMode = !net.hostThiefMode;
+      sfx.playPop();
+      this.showToast(
+        net.hostThiefMode
+          ? "🕵️ تم تفعيل مود الحرامي للينك الدعوة والمدينة!"
+          : "🔒 تم إيقاف مود الحرامي.",
+        "info",
+      );
+      this.renderLobby();
+    });
 
     this.root.querySelectorAll<HTMLElement>("[data-mm-tab]").forEach((btn) => {
       btn.onclick = () => {
@@ -2490,10 +2603,16 @@ export class GameUiController {
     this.root.querySelectorAll<HTMLElement>("[data-copy-invite]").forEach((btn) => {
       btn.onclick = () => {
         const code = btn.dataset.copyInvite || "";
-        const url = `${window.location.origin}${window.location.pathname}?join=${encodeURIComponent(code)}`;
+        const thiefSuffix = net.hostThiefMode ? "&thief=1" : "";
+        const url = `${window.location.origin}${window.location.pathname}?join=${encodeURIComponent(code)}${thiefSuffix}`;
         navigator.clipboard?.writeText(url).catch(() => {});
         sfx.playSuccess();
-        this.showToast(`📋 تم نسخ كود الدعوة: ${code}`, "success");
+        this.showToast(
+          net.hostThiefMode
+            ? `📋 تم نسخ رابط الدعوة بمود الحرامي 🕵️ (${code})`
+            : `📋 تم نسخ كود الدعوة: ${code}`,
+          "success",
+        );
       };
     });
     this.root.querySelectorAll<HTMLElement>("[data-start-ask-del]").forEach((btn) => {
@@ -3972,10 +4091,31 @@ export class GameUiController {
         net.activeProject?.inviteCode ||
         this.group?.inviteCode ||
         "MASH33";
-      const url = `${window.location.origin}${window.location.pathname}?join=${encodeURIComponent(code)}`;
+      const thiefActive = Boolean(this.shopState.thiefModeEnabled || net.hostThiefMode);
+      const url = `${window.location.origin}${window.location.pathname}?join=${encodeURIComponent(code)}${thiefActive ? "&thief=1" : ""}`;
       navigator.clipboard?.writeText(url).catch(() => {});
       sfx.playSuccess();
-      this.showToast(`🔗 تم نسخ كود المدينة ورابط الدعوة! (${code})`, "success");
+      this.showToast(
+        thiefActive
+          ? `🔗 تم نسخ رابط الدعوة + مود الحرامي 🕵️ (${code})`
+          : `🔗 تم نسخ كود المدينة ورابط الدعوة! (${code})`,
+        "success",
+      );
+    });
+    document.getElementById("btn-hud-toggle-thief")?.addEventListener("click", () => {
+      sfx.playPop();
+      this.handlers.onSendShopMsg("toggle_thief_mode", {
+        enabled: !Boolean(this.shopState.thiefModeEnabled),
+      });
+    });
+    document.getElementById("btn-hud-fakka")?.addEventListener("click", () => {
+      sfx.playPop();
+      if (this.shopState.requestingFakka) {
+        this.handlers.onSendShopMsg("cancel_fakka", {});
+        this.showToast("تم إلغاء طلب الفكة.", "info");
+      } else {
+        this.handlers.onSendShopMsg("request_fakka", { amount: 100 });
+      }
     });
     document.getElementById("btn-hud-fullscreen")?.addEventListener("click", async () => {
       sfx.playPop();
@@ -4927,6 +5067,7 @@ export class GameUiController {
         lockedRivalLotId: lockedLot,
         competitiveProjectId: existingRivalStore?.projectId || "__new__",
         competitiveShopName: "",
+        thiefModeEnabled: Boolean(info.thiefModeEnabled),
         loading: false,
         errorMsg: "",
       };
