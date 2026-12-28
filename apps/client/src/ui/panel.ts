@@ -322,6 +322,7 @@ export class GameUiController {
   private lastRenderAt = 0;
   private bgRenderTimer: number | null = null;
   private lastRenderedHtml = "";
+  private lastHudStructSig = "";
 
   private shiftSummary: ShiftSummary | null = null;
   private dmReply = "";
@@ -562,18 +563,86 @@ export class GameUiController {
     );
   }
 
+  private computeHudStructSig(): string {
+    if (!this.joined) return "lobby";
+    const s = this.shopState;
+    return [
+      this.mode,
+      this.cinematicActive,
+      this.panelCollapsed,
+      this.tasksCollapsed,
+      this.marketOsOpen,
+      this.cashierCustomerId || "",
+      this.activeFurnitureId || "",
+      this.competitionBoardOpen,
+      Boolean(this.shiftSummary),
+      this.buildModeActive,
+      this.hudSettingsOpen,
+      this.helpOpen,
+      this.levelUnlocksOpen,
+      this.ratingPopoverOpen,
+      Boolean(s.shopOpen),
+      Boolean(s.isClosing),
+      Boolean(s.thiefModeEnabled),
+      Boolean(s.requestingFakka),
+      Boolean(s.isThief),
+      Number(s.orderBanShiftsLeft || 0),
+      Number(s.marketingBoostSecondsLeft || 0) > 0,
+      Number(s.level || 1),
+      this.simCustomers.length,
+      this.deliveries.length,
+      this.sidewalkBoxes.length,
+      this.heldBox?.productId || "",
+      this.heldBox?.units ?? 0,
+      this.logs[0] || "",
+      this.cityLeaderboard.length,
+    ].join("|");
+  }
+
+  private patchLiveHudStats(): boolean {
+    if (!this.joined || this.cinematicActive) return false;
+    const cashEl = document.getElementById("hud-cash-val");
+    if (!cashEl) return false;
+    const cash = Number(this.shopState.cash ?? this.group?.cash ?? 5000);
+    const rep = Number(this.shopState.reputation ?? this.group?.reputation ?? 25);
+    const hype = Number(this.shopState.hype ?? this.group?.hype ?? 15);
+    cashEl.textContent = `${cash.toLocaleString("en-US")} ج.م`;
+    const repEl = document.getElementById("hud-rep-val");
+    if (repEl) repEl.textContent = String(rep);
+    const hypeEl = document.getElementById("hud-hype-val");
+    if (hypeEl) hypeEl.textContent = String(hype);
+    const openEl = document.getElementById("hud-open-label");
+    if (openEl) {
+      openEl.textContent = this.shopState.shopOpen
+        ? `مفتوح · ${formatDayClock(Number(this.shopState.dayClockMinutes || 540))}`
+        : this.shopState.isClosing
+          ? `إغلاق (${this.simCustomers.length})`
+          : "مغلق";
+    }
+    const boostEl = document.getElementById("hud-boost-val");
+    if (boostEl) {
+      boostEl.textContent = `${Math.max(0, Math.min(60, Math.round(Number(this.shopState.marketingBoostSecondsLeft ?? 0) || 0)))}ث`;
+    }
+    this.syncCriticalAlerts();
+    return true;
+  }
+
   private scheduleStateRender() {
     if (this.isPointerDown || this.hasFocusedInput()) {
       this.pendingBgRender = true;
       return;
     }
+    const sig = this.computeHudStructSig();
+    if (this.joined && sig === this.lastHudStructSig && this.patchLiveHudStats()) {
+      return;
+    }
     const elapsed = performance.now() - this.lastRenderAt;
-    if (elapsed < 450) {
+    if (elapsed < 650) {
       if (this.bgRenderTimer === null) {
         this.bgRenderTimer = window.setTimeout(() => {
           this.bgRenderTimer = null;
           this.scheduleStateRender();
-        }, 460 - elapsed);
+        }, 660 - elapsed);
       }
       return;
     }
@@ -1104,11 +1173,11 @@ export class GameUiController {
         <div class="hud-island-center">
           <div class="hud-clay-pill" title="الخزنة" style="background:#FFF8E3; border-color:rgba(232,176,75,0.45);">
             ${renderCurrencyThumb(1, 17)}
-            <b style="color:#6a3d10;">${cash.toLocaleString("en-US")} ج.م</b>
+            <b id="hud-cash-val" style="color:#6a3d10;">${cash.toLocaleString("en-US")} ج.م</b>
           </div>
           <div class="hud-clay-pill" title="السمعة">
             <span>⭐</span>
-            <b>${rep}</b>
+            <b id="hud-rep-val">${rep}</b>
           </div>
           ${
             this.mode === "shop"
@@ -1120,14 +1189,14 @@ export class GameUiController {
           }
           <div class="hud-clay-pill" title="الهايب والحماس">
             <span>⚡</span>
-            <b style="color:#b53d2a;">${hype}</b>
+            <b id="hud-hype-val" style="color:#b53d2a;">${hype}</b>
           </div>
           ${renderCompetitionPill(this.cityLeaderboard, this.myStoreId, marketingBoostSecondsLeft)}
           ${
             marketingBoostSecondsLeft > 0
               ? `<div class="hud-clay-pill" title="عداد حملة التسويق النشطة" style="background:#FFF1EE; border-color:#F07A5B; color:#b53d2a;">
                    <span>🔥</span>
-                   <b>${marketingBoostSecondsLeft}ث</b>
+                   <b id="hud-boost-val">${marketingBoostSecondsLeft}ث</b>
                  </div>`
               : ""
           }
@@ -1168,7 +1237,7 @@ export class GameUiController {
             this.mode === "shop"
               ? `<button class="hud-open-switch ${this.shopState.shopOpen ? "is-open" : "is-closed"}" id="btn-toggle-open" title="تبديل مفتوح / مغلق" style="${this.shopState.isClosing ? "background:linear-gradient(135deg,#C4623F,#E8B04B); color:#FFF8E8;" : ""}">
                    <span class="hud-open-knob">${this.shopState.shopOpen ? "✓" : this.shopState.isClosing ? "⏰" : "✕"}</span>
-                   <span>${this.shopState.shopOpen ? `مفتوح · ${formatDayClock(Number(this.shopState.dayClockMinutes || 540))}` : this.shopState.isClosing ? `إغلاق (${this.simCustomers.length})` : "مغلق"}</span>
+                   <span id="hud-open-label">${this.shopState.shopOpen ? `مفتوح · ${formatDayClock(Number(this.shopState.dayClockMinutes || 540))}` : this.shopState.isClosing ? `إغلاق (${this.simCustomers.length})` : "مغلق"}</span>
                  </button>`
               : ""
           }
@@ -1532,6 +1601,7 @@ export class GameUiController {
         this.helpOpen,
     );
     hudModalManager.setOpen("panel_modal", anyPanelModalOpen);
+    this.lastHudStructSig = this.computeHudStructSig();
     if (this.setRootHtml(html)) {
       this.bindEvents(myOwnedPlot);
     }
@@ -1549,7 +1619,9 @@ export class GameUiController {
     const victimThiefAlert = activePlayerThiefAlerts.find((a) => a.victimStoreId === this.myStoreId);
     const fakkaList = (this.shopState.fakkaRequests as FakkaRequestRecord[] | undefined) || [];
     const mySid = String(this.shopState.mySessionId || "");
-    const openFakka = fakkaList.find((r) => r.requesterSessionId !== mySid);
+    const openFakka = fakkaList.find(
+      (r) => r.requesterSessionId !== mySid && (!r.storeId || r.storeId !== this.myStoreId),
+    );
 
     const activeEventId = String(this.shopState.activeEventId || "");
     const eventResolved = Boolean(this.shopState.eventResolved);
@@ -1604,7 +1676,7 @@ export class GameUiController {
       fakka: openFakka
         ? {
             active: true,
-            requesterName: openFakka.requesterName,
+            requesterName: openFakka.shopName && !openFakka.isNpc ? `فريق «${openFakka.shopName}»` : openFakka.requesterName,
             amount: openFakka.amount,
             rewardCash: openFakka.rewardCash,
             requestId: openFakka.id,

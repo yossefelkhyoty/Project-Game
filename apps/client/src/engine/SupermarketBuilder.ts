@@ -136,6 +136,8 @@ export class SupermarketBuilder {
   private lastFurnitureSig = "";
   private lastFurniture: PlacedFurnitureRecord[] = [];
   private lastFurnitureGrid = 10;
+  private cachedBlueprintStaticKey = "";
+  private cachedBlueprintStatic: Pick<ShopMinimapBlueprint, "gridSize" | "bounds" | "furniture" | "decor" | "pcDesk"> | null = null;
   private shellGeometryGroup = new THREE.Group();
   private currentShellGrid = 0;
   private pcDeskGroup?: THREE.Group;
@@ -316,32 +318,40 @@ export class SupermarketBuilder {
   /** Live floor bounds, rotated furniture, placed decor, and customers for MinimapRenderer. */
   public getMinimapBlueprint(): ShopMinimapBlueprint {
     const gs = this.currentShellGrid || this.lastFurnitureGrid || 10;
-    const bounds = getShopFloorBoundsForGrid(gs);
-    const furniture = this.lastFurniture.map((f) => {
-      const aabb = getFurnitureRotatedAABB(f.kind, f.rot, f.id, f.tier || 1);
-      const p = getFurnitureWorldCenter(f, this.lastFurnitureGrid || gs);
-      return {
-        id: f.id,
-        kind: f.kind,
-        x: p.x,
-        z: p.z,
-        w: aabb.halfX * 2,
-        d: aabb.halfZ * 2,
-        rot: f.rot,
-      };
-    });
-    const decor = this.placedDecorGroup.children.map((ch) => ({
-      x: ch.position.x,
-      z: ch.position.z,
-    }));
+    const staticKey = `${gs}|${this.lastFurnitureSig}|${this.lastPlacedDecorSig}`;
+    if (!this.cachedBlueprintStatic || this.cachedBlueprintStaticKey !== staticKey) {
+      this.cachedBlueprintStaticKey = staticKey;
+      const bounds = getShopFloorBoundsForGrid(gs);
+      const furniture = this.lastFurniture.map((f) => {
+        const aabb = getFurnitureRotatedAABB(f.kind, f.rot, f.id, f.tier || 1);
+        const p = getFurnitureWorldCenter(f, this.lastFurnitureGrid || gs);
+        return {
+          id: f.id,
+          kind: f.kind,
+          x: p.x,
+          z: p.z,
+          w: aabb.halfX * 2,
+          d: aabb.halfZ * 2,
+          rot: f.rot,
+        };
+      });
+      const decor = this.placedDecorGroup.children.map((ch) => ({
+        x: ch.position.x,
+        z: ch.position.z,
+      }));
+      const pcDesk = this.pcDeskGroup
+        ? { x: this.pcDeskGroup.position.x, z: this.pcDeskGroup.position.z, w: 1.4, d: 1.4 }
+        : null;
+      this.cachedBlueprintStatic = { gridSize: gs, bounds, furniture, decor, pcDesk };
+    }
     const customers: Array<{ x: number; z: number; isVip?: boolean }> = [];
     for (const vis of this.simCustomerVisuals.values()) {
       customers.push({ x: vis.group.position.x, z: vis.group.position.z });
     }
-    const pcDesk = this.pcDeskGroup
-      ? { x: this.pcDeskGroup.position.x, z: this.pcDeskGroup.position.z, w: 1.4, d: 1.4 }
-      : null;
-    return { gridSize: gs, bounds, furniture, decor, customers, pcDesk };
+    return {
+      ...this.cachedBlueprintStatic,
+      customers,
+    };
   }
 
   public getFurnitureColliders(): Array<{

@@ -192,13 +192,13 @@ export class StreetBuilder {
     const sun = new THREE.DirectionalLight(0xffe9c2, 2.35);
     sun.position.set(34, 44, 30);
     sun.castShadow = true;
-    sun.shadow.mapSize.set(2048, 2048);
-    sun.shadow.camera.near = 4;
-    sun.shadow.camera.far = 190;
-    sun.shadow.camera.left = -80;
-    sun.shadow.camera.right = 80;
-    sun.shadow.camera.top = 80;
-    sun.shadow.camera.bottom = -80;
+    sun.shadow.mapSize.set(1024, 1024);
+    sun.shadow.camera.near = 6;
+    sun.shadow.camera.far = 165;
+    sun.shadow.camera.left = -58;
+    sun.shadow.camera.right = 58;
+    sun.shadow.camera.top = 58;
+    sun.shadow.camera.bottom = -58;
     sun.shadow.bias = -0.0005;
     this.sunLight = sun;
     this.root.add(sun);
@@ -1279,8 +1279,12 @@ export class StreetBuilder {
     });
   }
 
-  public syncFakkaMarkers(requests: FakkaRequestRecord[], mySessionId: string) {
-    const visible = (requests || []).filter((r) => r.requesterSessionId !== mySessionId);
+  public syncFakkaMarkers(requests: FakkaRequestRecord[], mySessionId: string, myStoreId = "") {
+    const visible = (requests || []).filter(
+      (r) =>
+        r.requesterSessionId !== mySessionId &&
+        (!myStoreId || !r.storeId || r.storeId !== myStoreId),
+    );
     const sig = visible.map((r) => `${r.id}:${r.x}:${r.z}:${r.amount}`).join("|");
     if (sig === this.lastFakkaSig) return;
     this.lastFakkaSig = sig;
@@ -1337,7 +1341,7 @@ export class StreetBuilder {
       grp.add(coin);
 
       const label = createArabicLabelSprite({
-        text: `🪙 فكة ${r.amount}ج (+${r.rewardCash}ج)`,
+        text: r.shopName && !r.isNpc ? `🪙 فكة ${r.amount}ج (${r.shopName})` : `🪙 فكة ${r.amount}ج (+${r.rewardCash}ج)`,
         bgHex: "#8c5608",
         fgHex: "#FFF8EB",
         worldHeight: 0.34,

@@ -949,7 +949,7 @@ function extractShopState() {
     );
   });
   world.syncCitySidewalkBoxes(allCitySidewalkBoxes, myStoreId, Boolean(rootState.thiefModeEnabled));
-  world.syncFakkaMarkers(fakkaRequests, room.sessionId);
+  world.syncFakkaMarkers(fakkaRequests, room.sessionId, myStoreId);
 }
 
 async function ensureShopRoomConnected(
