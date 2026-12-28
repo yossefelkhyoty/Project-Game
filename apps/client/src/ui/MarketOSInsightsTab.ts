@@ -6,7 +6,7 @@ import {
   evaluatePriceSentiment,
   getProductCategoryId,
 } from "@mashro3/shared";
-import type { ProductMarketInsight } from "@mashro3/shared/types";
+import type { MissingCommentRecord, ProductMarketInsight } from "@mashro3/shared/types";
 import type { ProductStateView } from "./MarketModals";
 import { renderSpriteThumb } from "../assets/supermarketSprites";
 
@@ -16,6 +16,7 @@ export interface MarketInsightsTabOpts {
   departments: Record<string, number>;
   unlockedCategories?: string[];
   insights: Record<string, ProductMarketInsight>;
+  missingComments?: MissingCommentRecord[];
 }
 
 export function countMarketInsightAlerts(
@@ -100,8 +101,76 @@ export function renderMarketOSInsightsTab(opts: MarketInsightsTabOpts): string {
     return calcWholesaleBoxCost(p.id, 1, lvl);
   };
 
+  // 4. 🗣️ Customer missing-product comments + aggregated top requests
+  const escapeHtml = (raw: string): string =>
+    String(raw ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+
+  const missingCommentsRaw = Array.isArray(opts.missingComments) ? opts.missingComments : [];
+  const topMissingMap = new Map<
+    string,
+    { productId: string; productNameAr: string; count: number; lastTimestamp: number; customers: Set<string> }
+  >();
+  for (const rec of missingCommentsRaw) {
+    const key = rec.productId || rec.productNameAr || rec.id;
+    const existing = topMissingMap.get(key);
+    const cnt = Math.max(1, Number(rec.count) || 1);
+    if (existing) {
+      existing.count += cnt;
+      existing.lastTimestamp = Math.max(existing.lastTimestamp, Number(rec.timestamp) || 0);
+      if (rec.customerName) existing.customers.add(rec.customerName);
+    } else {
+      topMissingMap.set(key, {
+        productId: rec.productId || "",
+        productNameAr: rec.productNameAr || rec.productId || "منتج غير معروف",
+        count: cnt,
+        lastTimestamp: Number(rec.timestamp) || 0,
+        customers: new Set(rec.customerName ? [rec.customerName] : []),
+      });
+    }
+  }
+  const topMissing = Array.from(topMissingMap.values())
+    .sort((a, b) => b.count - a.count || b.lastTimestamp - a.lastTimestamp)
+    .slice(0, 8);
+  const maxMissingCount = Math.max(1, ...topMissing.map((t) => t.count));
+  const recentComments = [...missingCommentsRaw]
+    .sort((a, b) => (Number(b.timestamp) || 0) - (Number(a.timestamp) || 0))
+    .slice(0, 10);
+  const formatCommentAge = (ts: number): string => {
+    const diffSec = Math.max(0, Math.round((Date.now() - ts) / 1000));
+    if (!Number.isFinite(diffSec) || diffSec < 60) return "الآن";
+    const mins = Math.floor(diffSec / 60);
+    if (mins < 60) return `منذ ${mins} د`;
+    const hrs = Math.floor(mins / 60);
+    return `منذ ${hrs} س`;
+  };
+  const productLookup = new Map(unlocked.map((p) => [p.id, p]));
+  const missingProductFor = (productId: string): ProductStateView | undefined =>
+    productLookup.get(productId) ||
+    (MARKET_PRODUCT_MAP[productId]
+      ? {
+          id: productId,
+          labelAr: MARKET_PRODUCT_MAP[productId].labelAr,
+          emoji: MARKET_PRODUCT_MAP[productId].emoji,
+          category: MARKET_PRODUCT_MAP[productId].category,
+          department: MARKET_PRODUCT_MAP[productId].department,
+          wholesaleCost: MARKET_PRODUCT_MAP[productId].wholesaleCost,
+          marketPrice: MARKET_PRODUCT_MAP[productId].recommendedPrice,
+          retailPrice: MARKET_PRODUCT_MAP[productId].recommendedPrice,
+          boxCapacity: MARKET_PRODUCT_MAP[productId].boxCapacity,
+          shelfStock: 0,
+          storageBoxes: 0,
+          isTrending: false,
+        }
+      : undefined);
+
   return `
-    <div style="display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:10px; align-items:start;">
+    <div style="display:flex; flex-direction:column; gap:10px;">
+    <div class="mos-insights-top-grid" style="display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:10px; align-items:start;">
       <!-- Column 1: High Demand -->
       <div class="mos-card" style="padding:10px; display:flex; flex-direction:column; gap:7px; background:#FFFDF8; border-color:rgba(240,122,91,0.45);">
         <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1.5px dashed rgba(31,75,79,0.14); padding-bottom:5px;">
@@ -216,6 +285,83 @@ export function renderMarketOSInsightsTab(opts: MarketInsightsTabOpts): string {
           }
         </div>
       </div>
+    </div>
+
+    <!-- Bottom Row: Customer Missing-Product Comments + Top Requests -->
+    <div class="mos-insights-bottom-grid" style="display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:10px; align-items:start;">
+      <!-- Customer comments about missing items -->
+      <div class="mos-card" style="padding:10px; display:flex; flex-direction:column; gap:7px; background:#FFFDF8; border-color:rgba(196,98,63,0.45);">
+        <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1.5px dashed rgba(31,75,79,0.14); padding-bottom:5px;">
+          <b style="font-size:13px; color:#C4623F;">🗣️ تعليقات الزباين على النواقص</b>
+          <span class="mos-badge" style="background:#ffe2d8; color:#b53d2a;">${recentComments.length}</span>
+        </div>
+        <div style="display:flex; flex-direction:column; gap:6px; max-height:260px; overflow-y:auto;">
+          ${
+            recentComments.length === 0
+              ? `<div style="padding:18px 10px; text-align:center; font-size:12px; font-weight:800; color:#1d7a4a;">✅ مفيش تعليقات نواقص من الزباين حالياً — كل المنتجات المطلوبة موجودة!</div>`
+              : recentComments
+                  .map((rec) => {
+                    const count = Math.max(1, Number(rec.count) || 1);
+                    return `
+                      <div style="background:#FFF8EB; border:1.5px solid rgba(196,98,63,0.25); border-radius:12px; padding:6px 8px; display:flex; justify-content:space-between; align-items:center; gap:8px;">
+                        <div style="display:flex; flex-direction:column; gap:2px; min-width:0;">
+                          <div style="font-size:11.5px; font-weight:900; color:#1F4B4F; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
+                            👤 ${escapeHtml(rec.customerName || "زبون")} سأل على <span style="color:#C4623F;">${escapeHtml(rec.productNameAr || rec.productId)}</span> ومالقاهوش
+                          </div>
+                          <div style="font-size:10px; font-weight:800; color:#5a7577;">
+                            🕒 ${formatCommentAge(Number(rec.timestamp) || 0)}${count > 1 ? ` · تكرر ${count} مرة` : ""}
+                          </div>
+                        </div>
+                        <span class="mos-badge mos-deal-red" style="flex-shrink:0;">×${count}</span>
+                      </div>
+                    `;
+                  })
+                  .join("")
+          }
+        </div>
+      </div>
+
+      <!-- Aggregated top requested missing products -->
+      <div class="mos-card" style="padding:10px; display:flex; flex-direction:column; gap:7px; background:#FFFDF8; border-color:rgba(232,176,75,0.65);">
+        <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1.5px dashed rgba(31,75,79,0.14); padding-bottom:5px;">
+          <b style="font-size:13px; color:#9c660c;">📈 الأكثر طلباً (نواقص مطلوبة)</b>
+          <span class="mos-badge ${topMissing.length > 0 ? "mos-deal-yellow" : "mos-deal-green"}">${topMissing.length}</span>
+        </div>
+        <div style="display:flex; flex-direction:column; gap:6px; max-height:260px; overflow-y:auto;">
+          ${
+            topMissing.length === 0
+              ? `<div style="padding:18px 10px; text-align:center; font-size:12px; font-weight:800; color:#1d7a4a;">👍 مفيش نواقص متكررة — استمر في تغطية الرفوف!</div>`
+              : topMissing
+                  .map((item) => {
+                    const pct = Math.min(100, Math.max(12, Math.round((item.count / maxMissingCount) * 100)));
+                    const prod = missingProductFor(item.productId);
+                    const label = item.productNameAr || prod?.labelAr || item.productId || "منتج";
+                    const emoji = prod?.emoji || "🛒";
+                    return `
+                      <div style="background:#FFF8E3; border:1.5px solid rgba(232,176,75,0.45); border-radius:12px; padding:6px 8px; display:flex; flex-direction:column; gap:5px;">
+                        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+                          <div style="display:flex; align-items:center; gap:6px; min-width:0;">
+                            ${prod ? renderSpriteThumb(prod.id, emoji, 24, "product") : `<span style="font-size:17px; line-height:1;">${emoji}</span>`}
+                            <div style="min-width:0;">
+                              <div style="font-weight:900; font-size:11.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(label)}</div>
+                              <div style="font-size:10px; font-weight:800; color:#5a7577;">
+                                👥 ${item.customers.size} زبون · 🗣️ ${item.count} طلب
+                              </div>
+                            </div>
+                          </div>
+                          <span class="mos-badge mos-deal-yellow" style="flex-shrink:0;">${item.count}</span>
+                        </div>
+                        <div style="width:100%; height:5px; border-radius:99px; background:rgba(31,75,79,0.1); overflow:hidden;">
+                          <div style="width:${pct}%; height:100%; background:linear-gradient(90deg, #E8B04B, #F07A5B); border-radius:99px;"></div>
+                        </div>
+                      </div>
+                    `;
+                  })
+                  .join("")
+          }
+        </div>
+      </div>
+    </div>
     </div>
   `;
 }

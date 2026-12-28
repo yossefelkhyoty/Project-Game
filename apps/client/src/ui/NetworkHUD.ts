@@ -99,7 +99,7 @@ export class NetworkPingMonitor {
     el.style.borderColor = style.borderColor;
     el.style.color = style.textColor;
     el.title = `جودة الاتصال بالسيرفر: ${style.qualityAr} (${style.labelAr})`;
-    el.innerHTML = `<span style="display:inline-block;width:7px;height:7px;border-radius:999px;background:${style.dotColor};box-shadow:0 0 5px ${style.dotColor};flex-shrink:0;"></span><span dir="ltr" style="font-weight:900;font-size:11px;line-height:1;">${style.labelAr}</span>`;
+    el.innerHTML = `<span style="display:inline-block;width:7px;height:7px;border-radius:999px;background:${style.dotColor};box-shadow:0 0 5px ${style.dotColor};flex-shrink:0;"></span>`;
   }
 
   public detach(): void {

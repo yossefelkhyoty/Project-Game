@@ -281,6 +281,46 @@ export const PRODUCT_TO_SPRITE_KEY: Record<string, SupermarketSpriteKey> = {
   tomato_fresh: "item_tomato",
 };
 
+/** Category / department visual identity (icons + accent colors) for MarketOS. */
+export const CATEGORY_ICON_EMOJI: Record<string, string> = {
+  dairy_drinks: "🥛",
+  snacks_grocery: "🛒",
+  produce: "🥬",
+  ice_cream: "🍦",
+  bakery: "🥐",
+  deli_cheese: "🧀",
+  meat_poultry_fish: "🥩",
+  coffee: "☕",
+};
+
+export const CATEGORY_ACCENT_HEX: Record<string, string> = {
+  dairy_drinks: "#3b82c4",
+  snacks_grocery: "#c47a1a",
+  produce: "#2f8a4c",
+  ice_cream: "#c65b9a",
+  bakery: "#b06a24",
+  deli_cheese: "#d0a21c",
+  meat_poultry_fish: "#b8292f",
+  coffee: "#6a4b32",
+};
+
+export const FURNITURE_ACCENT_HEX: Record<string, string> = {
+  dept_butcher_fish: "#b8292f",
+  butcher_fish_fridge: "#b8292f",
+  dept_deli_cheese: "#d0a21c",
+};
+
+/** Emoji fallback for products that do not ship a dedicated PNG sprite yet. */
+export const PRODUCT_EMOJI_FALLBACK: Record<string, string> = {
+  meat: "🥩",
+  poultry: "🍗",
+  fish: "🐟",
+  baladi_beef: "🥩",
+  chicken_pane: "🍗",
+  bolti_fish: "🐟",
+  fresh_shrimp: "🦐",
+};
+
 export const FURNITURE_TO_SPRITE_KEY: Record<string, SupermarketSpriteKey> = {
   shelf_mint: "shelf_100",
   fridge_double: "fridge_double_full",

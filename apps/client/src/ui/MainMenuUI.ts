@@ -249,7 +249,7 @@ export interface MainMenuUIOpts {
   creatingNew: boolean;
   newShopNameDraft: string;
   selectedRole: RoleId;
-  joinCodeDraft: string;
+  joinCodeDraft?: string;
   friendSearchDraft: string;
   confirmDeleteId: string | null;
   sfxMuted: boolean;
@@ -277,7 +277,7 @@ export function renderMainMenuUI(opts: MainMenuUIOpts): string {
           <div>
             <div style="display:flex; align-items:center; gap:7px;">
               <h1 style="margin:0; font-size:20px; font-weight:900; color:#1F4B4F;">المشروع — El-Mashro3</h1>
-              <span class="badge" style="background:#E8B04B; color:#2b1c04; font-size:10.5px;">3D Co-op</span>
+              <span class="badge" style="background:#E8B04B; color:#2b1c04; font-size:10.5px;">لعب جماعي 3D</span>
             </div>
             <div style="font-size:11px; font-weight:800; color:#7a5232;">افتح سوبر ماركت مع صحابك أو نافسهم في نفس المدينة!</div>
           </div>
@@ -407,6 +407,7 @@ export function renderMainMenuUI(opts: MainMenuUIOpts): string {
                               <div style="display:flex; gap:5px; align-items:center; flex-wrap:wrap; margin-top:6px;">
                                 <span class="stat-pill cash" style="font-size:11px; padding:2px 7px;">🪙 ${proj.groupCash.toLocaleString("en-US")} ج.م</span>
                                 <span class="stat-pill rep" style="font-size:11px; padding:2px 7px;">⭐ ${estimateStarRating(proj)}</span>
+                                <span class="stat-pill" style="font-size:11px; padding:2px 7px; background:#eef8f5; color:#1F4B4F;">👥 ${Math.min(4, Math.max(0, Number(proj.members?.length) || 0))}/4</span>
                               </div>
                             </div>
 
@@ -437,7 +438,7 @@ export function renderMainMenuUI(opts: MainMenuUIOpts): string {
                 <div style="font-size:11px; opacity:0.86; font-weight:700;">اختار تعاون في نفس المحل أو منافسة بمحلك الخاص!</div>
               </div>
               <div style="display:flex; gap:6px; align-items:center;">
-                <input class="clay-input" id="start-join-code" value="${opts.joinCodeDraft}" maxlength="6" placeholder="كود من 6 حروف" style="width:152px; text-transform:uppercase; text-align:center; font-weight:900; letter-spacing:2px; padding:6px 9px; font-size:12.5px;" />
+                <input class="clay-input" id="start-join-code" value="${opts.joinCodeDraft || ""}" maxlength="6" placeholder="كود من 6 حروف" style="width:152px; text-transform:uppercase; text-align:center; font-weight:900; letter-spacing:2px; padding:6px 9px; font-size:12.5px;" />
                 <button type="button" class="clay-btn btn-coral" id="btn-start-join-code" style="padding:7px 14px; font-size:12.5px; white-space:nowrap;">انضمام 🚀</button>
               </div>
             </div>

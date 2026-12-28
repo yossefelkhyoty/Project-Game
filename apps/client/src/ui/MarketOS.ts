@@ -21,12 +21,20 @@ import {
 import type {
   DepartmentId,
   LedgerEntry,
+  MissingCommentRecord,
   PlacedFurnitureRecord,
   ProductMarketInsight,
   ShiftSummary,
 } from "@mashro3/shared/types";
 import type { DeliveryView, ProductStateView, SidewalkBoxView } from "./MarketModals";
-import { renderCurrencyThumb, renderSpriteThumb } from "../assets/supermarketSprites";
+import {
+  CATEGORY_ACCENT_HEX,
+  CATEGORY_ICON_EMOJI,
+  FURNITURE_ACCENT_HEX,
+  PRODUCT_EMOJI_FALLBACK,
+  renderCurrencyThumb,
+  renderSpriteThumb,
+} from "../assets/supermarketSprites";
 import { countMarketInsightAlerts, renderMarketOSInsightsTab } from "./MarketOSInsightsTab";
 
 let marketOsStylesInjected = false;
@@ -212,6 +220,7 @@ export interface MarketOSProps {
   ledger?: LedgerEntry[];
   shiftHistory?: ShiftSummary[];
   marketInsights?: Record<string, ProductMarketInsight>;
+  missingComments?: MissingCommentRecord[];
   currentElectricityBill?: number;
   unpaidElectricityBill?: number;
   electricityShiftRate?: number;
@@ -280,9 +289,14 @@ export function renderMarketOS(opts: MarketOSProps): string {
         const hasLic = unlockedCats.includes(cat.id);
         const hasEq = hasRequiredEquipmentOnFloor(floorFurniture, cat.id);
         const icon = !hasLic ? "🔒" : !hasEq ? "🪑" : "✅";
+        const catIcon = CATEGORY_ICON_EMOJI[cat.id] || "🛒";
+        const accent = CATEGORY_ACCENT_HEX[cat.id];
         const cnt = catCountMap.get(cat.id) || cat.products.length;
-        return `<button class="clay-btn ${isAct ? "btn-teal" : hasLic && hasEq ? "btn-ghost" : "btn-mustard"}" style="padding:4px 9px; font-size:11px; opacity:${hasLic || isAct ? 1 : 0.88};" data-cat-filter="${cat.id}">
-          ${icon} ${cat.nameAr} (${cnt})
+        const accentStyle = accent && cat.id === "meat_poultry_fish"
+          ? `border-color:${accent}; ${hasLic ? `color:${accent};` : ""}`
+          : "";
+        return `<button class="clay-btn ${isAct ? "btn-teal" : hasLic && hasEq ? "btn-ghost" : "btn-mustard"}" style="padding:4px 9px; font-size:11px; opacity:${hasLic || isAct ? 1 : 0.88}; ${accentStyle}" data-cat-filter="${cat.id}">
+          ${catIcon} ${icon} ${cat.nameAr} (${cnt})
         </button>`;
       }).join("")}
     </div>
@@ -332,11 +346,14 @@ export function renderMarketOS(opts: MarketOSProps): string {
               ? "☕"
               : access.req.id === "deli_cheese"
                 ? "🧀"
-                : p.category === "fridge"
-                  ? "🧊"
-                  : p.category === "produce"
-                    ? "🥬"
-                    : "🗄️";
+                : access.req.id === "meat_poultry_fish"
+                  ? "🥩"
+                  : p.category === "fridge"
+                    ? "🧊"
+                    : p.category === "produce"
+                      ? "🥬"
+                      : "🗄️";
+      const prodEmoji = PRODUCT_EMOJI_FALLBACK[p.id] || p.emoji;
 
       if (!access.allowed) {
         const levelLocked = shopLevel < access.req.minShopLevel;
@@ -362,7 +379,7 @@ export function renderMarketOS(opts: MarketOSProps): string {
             <div style="filter:blur(0.7px); opacity:0.6; pointer-events:none;">
               <div style="display:flex; justify-content:space-between; align-items:center; gap:5px; margin-bottom:4px;">
                 <div style="display:flex; align-items:center; gap:6px; min-width:0;">
-                  ${renderSpriteThumb(p.id, p.emoji, 28, "product")}
+                  ${renderSpriteThumb(p.id, prodEmoji, 28, "product")}
                   <b style="font-size:11px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${p.labelAr}</b>
                 </div>
                 <span class="mos-badge" style="background:#F2E4CB; color:#1F4B4F;">${storTag}${p.boxCapacity}</span>
@@ -380,7 +397,7 @@ export function renderMarketOS(opts: MarketOSProps): string {
         <div class="mos-card">
           <div style="display:flex; justify-content:space-between; align-items:center; gap:5px; margin-bottom:4px;">
             <div style="display:flex; align-items:center; gap:6px; min-width:0;">
-              ${renderSpriteThumb(p.id, p.emoji, 30, "product")}
+              ${renderSpriteThumb(p.id, prodEmoji, 30, "product")}
               <b style="font-size:11.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${p.labelAr}</b>
             </div>
             ${p.isTrending ? `<span class="mos-badge" style="background:#ffe2d8; color:#c4623f;">🔥</span>` : `<span class="mos-badge" style="background:#F2E4CB; color:#1F4B4F;">${storTag}${p.boxCapacity}</span>`}
@@ -438,11 +455,13 @@ export function renderMarketOS(opts: MarketOSProps): string {
           )
           .join("");
 
+        const catAccent = CATEGORY_ACCENT_HEX[cat.id];
+        const catIcon = CATEGORY_ICON_EMOJI[cat.id] || "🛒";
         return `
-          <div class="mos-section-block" style="${!hasLic || !hasEq ? "border-color:rgba(196,98,63,0.38); background:rgba(242,228,203,0.55);" : ""}">
+          <div class="mos-section-block" style="${!hasLic || !hasEq ? "border-color:rgba(196,98,63,0.38); background:rgba(242,228,203,0.55);" : catAccent ? `border-inline-start:4px solid ${catAccent};` : ""}">
             <div class="mos-section-head">
               <div>
-                <b style="font-size:13px; color:#1F4B4F;">${cat.nameAr}</b>
+                <b style="font-size:13px; color:${catAccent || "#1F4B4F"};">${catIcon} ${cat.nameAr}</b>
                 <span style="font-size:11px; color:#5a7577; font-weight:800;"> · ${catItems.length} منتجات · ${cat.furnitureNameAr}</span>
               </div>
               ${headerAction}
@@ -778,6 +797,7 @@ export function renderMarketOS(opts: MarketOSProps): string {
       departments: depts,
       unlockedCategories: unlockedCats,
       insights: opts.marketInsights || {},
+      missingComments: opts.missingComments || [],
     });
   } else {
     const nextExp = SHOP_EXPANSIONS.find((e) => e.tier === opts.gridTier + 1);
@@ -802,13 +822,16 @@ export function renderMarketOS(opts: MarketOSProps): string {
         opts.highlightFurnitureKind &&
           (item.id === opts.highlightFurnitureKind ||
             (opts.highlightFurnitureKind === "produce_stand" && item.id === "stand_produce") ||
-            (opts.highlightFurnitureKind === "deli_cheese_fridge" && item.id === "dept_deli_cheese")),
+            (opts.highlightFurnitureKind === "deli_cheese_fridge" && item.id === "dept_deli_cheese") ||
+            (opts.highlightFurnitureKind === "butcher_fish_fridge" && item.id === "dept_butcher_fish")),
       );
+      const furnAccent = FURNITURE_ACCENT_HEX[item.id];
+      const furnFallbackEmoji = PRODUCT_EMOJI_FALLBACK[item.id] || item.emoji;
       return `
-        <div class="mos-card ${(short && !owned) || lvlLocked ? "is-short" : ""}" style="padding:7px 8px; ${isHighlighted ? "border:2.5px solid #E8B04B; background:#FFF6DF; box-shadow:0 0 0 3px rgba(232,176,75,0.28);" : ""}">
+        <div class="mos-card ${(short && !owned) || lvlLocked ? "is-short" : ""}" style="padding:7px 8px; ${isHighlighted ? "border:2.5px solid #E8B04B; background:#FFF6DF; box-shadow:0 0 0 3px rgba(232,176,75,0.28);" : furnAccent ? `border:2px solid ${furnAccent}; background:#FFF5F1;` : ""}">
           <div style="display:flex; align-items:center; justify-content:space-between; gap:5px;">
             <div style="display:flex; align-items:center; gap:6px; min-width:0;">
-              ${renderSpriteThumb(item.id, item.emoji, 30, "furniture")}
+              ${renderSpriteThumb(item.id, furnFallbackEmoji, 30, "furniture")}
               <div style="font-weight:900; font-size:11.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${item.titleAr}</div>
             </div>
             ${item.requiredLevel ? `<span class="mos-badge ${lvlLocked ? "mos-deal-red" : "mos-deal-green"}">Lv.${item.requiredLevel}</span>` : ""}
@@ -887,7 +910,9 @@ export function renderMarketOS(opts: MarketOSProps): string {
           <button class="mos-tab-btn ${opts.tab === "orders" ? "active" : ""}" data-pc-tab="orders">📦 البضاعة</button>
           <button class="mos-tab-btn ${opts.tab === "pricing" ? "active" : ""}" data-pc-tab="pricing">🏷️ الأسعار</button>
           <button class="mos-tab-btn ${opts.tab === "insights" ? "active" : ""}" data-pc-tab="insights">📊 تحليل السوق والطلب${(() => {
-            const c = countMarketInsightAlerts(list, depts, opts.marketInsights || {}, unlockedCats);
+            const c =
+              countMarketInsightAlerts(list, depts, opts.marketInsights || {}, unlockedCats) +
+              (Array.isArray(opts.missingComments) ? opts.missingComments.length : 0);
             return c > 0 ? ` <span class="mos-badge mos-deal-red">${c}</span>` : "";
           })()}</button>
           <button class="mos-tab-btn ${opts.tab === "furniture" ? "active" : ""}" data-pc-tab="furniture">🏗️ الأثاث</button>

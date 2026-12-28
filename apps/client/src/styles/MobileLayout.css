@@ -299,6 +299,143 @@
   .cui-card {
     max-height: calc(100vh - 16px) !important;
   }
+
+  body.is-mobile-touch .mos-window,
+  body.touch-ui-on .mos-window {
+    width: 98vw;
+    padding: 8px 10px;
+    border-width: 2px;
+    border-radius: 18px;
+  }
+
+  body.is-mobile-touch .mos-header h2,
+  body.touch-ui-on .mos-header h2 {
+    font-size: 14px !important;
+  }
+
+  body.is-mobile-touch .mos-tabs,
+  body.touch-ui-on .mos-tabs {
+    gap: 4px;
+    margin: 6px 0;
+  }
+
+  body.is-mobile-touch .mos-tab-btn,
+  body.touch-ui-on .mos-tab-btn {
+    padding: 4px 8px;
+    font-size: 10.5px;
+    border-radius: 10px;
+  }
+
+  body.is-mobile-touch .mos-section-block,
+  body.touch-ui-on .mos-section-block {
+    padding: 6px 8px 8px;
+    margin-bottom: 8px;
+  }
+
+  body.is-mobile-touch .mos-card,
+  body.touch-ui-on .mos-card {
+    padding: 6px 7px;
+  }
+
+  body.is-mobile-touch .mos-scroll-body,
+  body.touch-ui-on .mos-scroll-body {
+    padding: 2px 2px 12px 4px;
+  }
+
+  body.is-mobile-touch .public-chat-root,
+  body.touch-ui-on .public-chat-root {
+    top: calc(42px + env(safe-area-inset-top, 0px));
+    right: calc(8px + env(safe-area-inset-right, 0px));
+  }
+
+  body.is-mobile-touch .public-chat-toggle,
+  body.touch-ui-on .public-chat-toggle {
+    padding: 4px 9px;
+    font-size: 10.5px;
+  }
+
+  body.is-mobile-touch .public-chat-panel,
+  body.touch-ui-on .public-chat-panel {
+    width: min(262px, calc(100vw - 16px));
+  }
+
+  body.is-mobile-touch .public-chat-list,
+  body.touch-ui-on .public-chat-list {
+    height: 160px;
+    max-height: 28vh;
+  }
+
+  body.is-mobile-touch .public-chat-input,
+  body.touch-ui-on .public-chat-input {
+    font-size: 11px;
+    padding: 4px 7px;
+  }
+
+  body.is-mobile-touch .public-chat-send,
+  body.touch-ui-on .public-chat-send {
+    padding: 4px 9px;
+    font-size: 11px;
+  }
+
+  body.is-mobile-touch .public-chat-close,
+  body.touch-ui-on .public-chat-close {
+    min-width: 30px;
+    min-height: 28px;
+    font-size: 12px;
+  }
+
+  /* MarketOS insights: stack the 3-column market board on narrow touch screens */
+  body.is-mobile-touch .mos-insights-top-grid,
+  body.touch-ui-on .mos-insights-top-grid,
+  body.is-mobile-touch .mos-insights-bottom-grid,
+  body.touch-ui-on .mos-insights-bottom-grid {
+    grid-template-columns: 1fr !important;
+  }
+
+  body.is-mobile-touch .mos-insights-bottom-grid .mos-card,
+  body.touch-ui-on .mos-insights-bottom-grid .mos-card {
+    max-height: 220px;
+  }
+
+  body.is-mobile-touch .mos-grid-5,
+  body.touch-ui-on .mos-grid-5 {
+    grid-template-columns: repeat(auto-fill, minmax(138px, 1fr)) !important;
+  }
+
+  /* Competition board: quests + boost counter fit inside small screens */
+  body.is-mobile-touch .competition-modal,
+  body.touch-ui-on .competition-modal {
+    width: 97vw;
+    padding: 10px;
+    border-radius: 18px;
+  }
+
+  body.is-mobile-touch .competition-modal-head h2,
+  body.touch-ui-on .competition-modal-head h2 {
+    font-size: 14px !important;
+  }
+
+  body.is-mobile-touch .competition-list,
+  body.touch-ui-on .competition-list {
+    gap: 7px;
+  }
+
+  body.is-mobile-touch [data-claim-weekly-quest],
+  body.touch-ui-on [data-claim-weekly-quest] {
+    min-height: 34px;
+    font-size: 12px !important;
+  }
+
+  body.is-mobile-touch .dock-tile-btn,
+  body.touch-ui-on .dock-tile-btn {
+    touch-action: manipulation;
+    min-height: 46px;
+  }
+
+  body.is-mobile-touch .clay-btn,
+  body.touch-ui-on .clay-btn {
+    touch-action: manipulation;
+  }
 }
 
 @media (max-height: 540px) and (pointer: coarse) {

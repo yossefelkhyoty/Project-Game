@@ -37,11 +37,13 @@ import type {
   FurnitureKind,
   LedgerEntry,
   LiveTaskRecord,
+  MissingCommentRecord,
   PlacedFurnitureRecord,
   PlotSnapshot,
   ProductMarketInsight,
   RoleId,
   ShiftSummary,
+  WeeklyQuestRecord,
 } from "@mashro3/shared/types";
 import { net, type GroupInfo } from "../net";
 import { audioManager } from "../audio/AudioManager";
@@ -84,9 +86,13 @@ import { BOOMBOX_TRACK_LABELS, QUICK_EMOTES } from "../engine/InteractiveEvents"
 import { renderJoinModeSelectorModal } from "./LobbyUI";
 import { getShiftClosingBannerText } from "@mashro3/shared";
 import { renderCompetitionLeaderboardModal, renderCompetitionPill } from "./CompetitionBoard";
+import { renderPublicChat, renderPublicChatMessages, type ChatMessage } from "./PublicChatUI";
 import { AlertBannerSystem } from "./AlertBannerSystem";
 
 const district = districtJson as DistrictDefinition;
+
+// Track recent toasts to prevent duplicates within 800ms
+const recentToasts = new Map<string, number>();
 
 export interface StreetPlayerSummary {
   sessionId: string;
@@ -189,8 +195,12 @@ export class GameUiController {
   private profileModalError = "";
   private lobbyDrawer: "none" | "profile" | "coop" | "settings" = "none";
   private lobbyDioramaPreview = false;
-  private lobbyInviteCode = "MASH33";
+  private lobbyInviteCode = "";
+  private joinCodeDraft = "";
+  private urlJoinCode = "";
   private lobbyGroupName = "";
+  private publicChatOpen = false;
+  private publicChatDraft = "";
   private streetPlayers: StreetPlayerSummary[] = [];
   private selfSessionId = "";
   private selectedRentPlotId = "";
@@ -357,7 +367,9 @@ export class GameUiController {
     const params = new URLSearchParams(window.location.search);
     const joinCode = normalizeInviteCode(params.get("join") || params.get("code") || "");
     if (joinCode && joinCode.length >= 4) {
+      this.urlJoinCode = joinCode;
       this.lobbyInviteCode = joinCode;
+      this.joinCodeDraft = joinCode;
       this.lobbyScreen = net.profile ? "hub" : "onboarding";
     }
     onFullscreenStateChange(() => {
@@ -590,6 +602,13 @@ export class GameUiController {
   }
 
   public showToast(text: string, type: "info" | "success" | "error" = "info") {
+    const key = `${type}:${text}`;
+    const lastShow = recentToasts.get(key) || 0;
+    const now = Date.now();
+    // If same text+type shown within last 800ms, don't show again
+    if (now - lastShow < 800) return;
+    recentToasts.set(key, now);
+
     const el = document.createElement("div");
     el.className = `toast-item ${type}`;
     const span = document.createElement("span");
@@ -641,9 +660,6 @@ export class GameUiController {
 
   public setGroup(g: GroupInfo) {
     this.group = g;
-    if (g.inviteCode) {
-      this.lobbyInviteCode = g.inviteCode;
-    }
     this.scheduleStateRender();
   }
 
@@ -731,6 +747,7 @@ export class GameUiController {
     this.shopState = snapshot;
     this.logs = logs;
     this.votes = votes;
+    if (this.joined) this.syncPublicChatList();
     if (extended) {
       this.products = extended.products;
       this.deliveries = extended.deliveries;
@@ -745,6 +762,16 @@ export class GameUiController {
     }
     this.updateOnboardingProgress();
     this.scheduleStateRender();
+  }
+
+  private syncPublicChatList() {
+    if (!this.publicChatOpen) return;
+    const listEl = document.getElementById("public-chat-list");
+    if (!listEl) return;
+    const messages = (this.shopState.publicChat as ChatMessage[] | undefined) || [];
+    const nearBottom = listEl.scrollHeight - listEl.scrollTop - listEl.clientHeight < 56;
+    listEl.innerHTML = renderPublicChatMessages(messages);
+    if (nearBottom) listEl.scrollTop = listEl.scrollHeight;
   }
 
   private updateOnboardingProgress() {
@@ -825,7 +852,7 @@ export class GameUiController {
       this.lobbyScreen = "main";
       this.renderLobby();
       void this.refreshMainMenuSocialData(true);
-      if (this.lobbyInviteCode && this.lobbyInviteCode !== "MASH33" && !this.joined) {
+      if (this.lobbyInviteCode && !this.joined) {
         void this.openCityJoinModeSelector(this.lobbyInviteCode, "main");
       }
     } else if (!net.profile && !this.joined) {
@@ -858,6 +885,10 @@ export class GameUiController {
     this.competitionBoardOpen = false;
     this.hudSettingsOpen = false;
     this.helpOpen = false;
+    this.publicChatOpen = false;
+    this.publicChatDraft = "";
+    this.lobbyInviteCode = this.urlJoinCode;
+    this.joinCodeDraft = this.urlJoinCode;
     this.render();
     void this.refreshMainMenuSocialData(true);
   }
@@ -901,13 +932,22 @@ export class GameUiController {
       this.showToast("👀 وضع الزيارة — للمشاهدة فقط! لا يمكنك استخدام كاشير المنافس.", "info");
       return;
     }
+    const waiting = this.simCustomers
+      .filter((c) => c.state === "queued" || c.state === "checking_out")
+      .sort((a, b) => {
+        if (a.state === "checking_out" && b.state !== "checking_out") return -1;
+        if (b.state === "checking_out" && a.state !== "checking_out") return 1;
+        return 0;
+      });
     const requested = customerId
-      ? this.simCustomers.find((c) => c.id === customerId && c.cartItems.length > 0)
+      ? this.simCustomers.find((c) => c.id === customerId)
       : undefined;
     const target =
-      requested ||
-      this.simCustomers.find((c) => c.state === "checking_out" && c.cartItems.length > 0) ||
-      this.simCustomers.find((c) => c.state === "queued" && c.cartItems.length > 0);
+      requested && requested.cartItems.length > 0
+        ? requested
+        : waiting.find((c) => c.cartItems.length > 0) ||
+          waiting[0] ||
+          this.simCustomers.find((c) => c.cartItems.length > 0 && c.state !== "leaving");
     if (!target) {
       const anyShopping = this.simCustomers.some((c) => c.state === "shopping");
       this.showToast(
@@ -918,6 +958,14 @@ export class GameUiController {
       );
       return;
     }
+    // Close competing overlays so the cashier modal is visible and responsive immediately.
+    this.marketOsOpen = false;
+    this.activeFurnitureId = null;
+    this.competitionBoardOpen = false;
+    this.helpOpen = false;
+    this.levelUnlocksOpen = false;
+    this.ratingPopoverOpen = false;
+    this.shiftSummary = null;
     this.cashierCustomerId = target.id;
     this.cashierScannedIndices = [];
     this.cashierScannedCount = 0;
@@ -999,6 +1047,13 @@ export class GameUiController {
     const rep = Number(this.shopState.reputation ?? this.group?.reputation ?? 25);
     const hype = Number(this.shopState.hype ?? this.group?.hype ?? 15);
     const xp = Number(this.shopState.xp ?? this.group?.xp ?? 0);
+    const marketingBoostSecondsLeft = Math.max(
+      0,
+      Math.min(60, Math.round(Number(this.shopState.marketingBoostSecondsLeft ?? 0) || 0)),
+    );
+    const weeklyQuests = (this.shopState.weeklyQuests as WeeklyQuestRecord[] | undefined) || [];
+    const missingComments = (this.shopState.missingComments as MissingCommentRecord[] | undefined) || [];
+    const publicChatMessages = (this.shopState.publicChat as ChatMessage[] | undefined) || [];
     const chapter = getChapterForXp(xp);
     const lvlInfo = getShopLevelInfo(xp);
     const shopLevel = Math.max(Number(this.shopState.level || 1), lvlInfo.level);
@@ -1018,8 +1073,8 @@ export class GameUiController {
       <div class="top-hud">
         <!-- TOP-LEFT ISLAND: Crown Level & XP bar directly above 188px Minimap -->
         <div class="hud-island-left">
-          <button class="hud-clay-pill" id="btn-level-unlocks" title="${chapter.titleAr} — عرض مميزات ومكافآت المستويات" style="width:210px; justify-content:space-between; padding:5px 10px; cursor:pointer; border-color:#E8B04B;">
-            <img src="${spriteUrl("emote_crown")}" alt="Level" style="width:24px; height:24px; object-fit:contain;" />
+          <button class="hud-clay-pill" id="btn-level-unlocks" title="${chapter.titleAr} — عرض مميزات ومكافآت المستويات" style="width:186px; justify-content:space-between; padding:3px 8px; cursor:pointer; border-color:#E8B04B;">
+            <img src="${spriteUrl("emote_crown")}" alt="Level" style="width:19px; height:19px; object-fit:contain;" />
             <div style="flex:1; text-align:right; line-height:1.15;">
               <div style="display:flex; justify-content:space-between; font-weight:900; font-size:11.5px; color:#1F4B4F;">
                 <span>مستوى ${shopLevel}</span>
@@ -1054,7 +1109,15 @@ export class GameUiController {
             <span>⚡</span>
             <b style="color:#b53d2a;">${hype}</b>
           </div>
-          ${renderCompetitionPill(this.cityLeaderboard, this.myStoreId)}
+          ${renderCompetitionPill(this.cityLeaderboard, this.myStoreId, marketingBoostSecondsLeft)}
+          ${
+            marketingBoostSecondsLeft > 0
+              ? `<div class="hud-clay-pill" title="عداد حملة التسويق النشطة" style="background:#FFF1EE; border-color:#F07A5B; color:#b53d2a;">
+                   <span>🔥</span>
+                   <b>${marketingBoostSecondsLeft}ث</b>
+                 </div>`
+              : ""
+          }
           ${
             this.mode === "shop"
               ? `<button class="hud-open-switch ${this.shopState.shopOpen ? "is-open" : "is-closed"}" id="btn-toggle-open" title="تبديل مفتوح / مغلق" style="${this.shopState.isClosing ? "background:linear-gradient(135deg,#C4623F,#E8B04B); color:#FFF8E8;" : ""}">
@@ -1075,9 +1138,9 @@ export class GameUiController {
             <span class="badge" style="font-size:10px; padding:1px 7px; background:#E8B04B; color:#2b1c04;">🔑 كود المدينة: ${inviteCode}</span>
           </button>
 
-          <div id="hud-ping-pill" class="hud-ping-pill" title="جودة الاتصال بالسيرفر">
+          <!-- Color dot for connection quality (moved from main display) -->
+          <div id="hud-ping-pill" class="hud-ping-pill" title="جودة الاتصال بالسيرفر" style="width:22px; padding:3px 4px;">
             <span style="display:inline-block;width:7px;height:7px;border-radius:999px;background:#7FBFB0;flex-shrink:0;"></span>
-            <span dir="ltr" style="font-weight:900;font-size:11px;line-height:1;">-- ms</span>
           </div>
           <button class="hud-fullscreen-btn ${isFullscreen ? "active" : ""}" id="btn-hud-fullscreen" title="تبديل ملء الشاشة">${isFullscreen ? "✕ خروج ملء" : "⛶ ملء الشاشة"}</button>
           <button class="hud-circle-btn" id="btn-open-hub" title="مشاريعي (تبديل المشروع)">📂</button>
@@ -1321,6 +1384,7 @@ export class GameUiController {
               ledger: (this.shopState.ledger as LedgerEntry[] | undefined) || [],
               shiftHistory: (this.shopState.shiftHistory as ShiftSummary[] | undefined) || [],
               marketInsights: (this.shopState.marketInsights as Record<string, ProductMarketInsight> | undefined) || {},
+              missingComments,
             })
           : ""
       }
@@ -1373,7 +1437,14 @@ export class GameUiController {
       ${this.shiftSummary ? this.renderShiftSummaryModal(this.shiftSummary) : ""}
       ${this.levelUnlocksOpen ? this.renderLevelUnlocksModal(shopLevel, xp) : ""}
       ${this.ratingPopoverOpen && this.mode === "shop" ? this.renderStarRatingModal() : ""}
-      ${this.competitionBoardOpen ? renderCompetitionLeaderboardModal(this.cityLeaderboard, this.myStoreId) : ""}
+      ${
+        this.competitionBoardOpen
+          ? renderCompetitionLeaderboardModal(this.cityLeaderboard, this.myStoreId, {
+              weeklyQuests,
+              marketingBoostSecondsLeft,
+            })
+          : ""
+      }
       ${
         this.levelUpBannerLevel
           ? `<div style="position:fixed; top:76px; left:50%; transform:translateX(-50%); z-index:96; pointer-events:none; background:linear-gradient(135deg,#E8B04B,#C4623F); color:#FFF9EE; border:3px solid #FFF9EE; border-radius:999px; padding:10px 24px; font-weight:900; font-size:15px; box-shadow:0 14px 32px rgba(0,0,0,0.32); display:flex; align-items:center; gap:10px;">
@@ -1383,6 +1454,11 @@ export class GameUiController {
           : ""
       }
       ${this.helpOpen ? this.renderHelpModal() : ""}
+      ${renderPublicChat({
+        open: this.publicChatOpen,
+        messages: publicChatMessages,
+        draft: this.publicChatDraft,
+      })}
     `;
 
     document.body.classList.toggle(
@@ -1475,7 +1551,7 @@ export class GameUiController {
       displayName: net.playerName || "يوسف",
       selectedSkin: this.authSkin,
       emailMode: this.authEmailMode,
-      pendingJoinCode: this.lobbyInviteCode !== "MASH33" ? this.lobbyInviteCode : "",
+      pendingJoinCode: this.urlJoinCode,
       loading: this.authLoading,
       errorMsg: this.authError,
     });
@@ -1601,7 +1677,7 @@ export class GameUiController {
     const hubHtml = renderProjectHub({
       profile,
       projects: net.projects,
-      joinCodeDraft: this.lobbyInviteCode === "MASH33" ? "" : this.lobbyInviteCode,
+      joinCodeDraft: this.joinCodeDraft,
       selectedRole: net.role,
       creatingSlotIdx: this.hubCreatingSlotIdx,
       newShopNameDraft: this.hubNewShopName,
@@ -1640,7 +1716,8 @@ export class GameUiController {
     }
 
     document.getElementById("hub-join-code")?.addEventListener("input", (e) => {
-      this.lobbyInviteCode = normalizeInviteCode((e.target as HTMLInputElement).value);
+      this.joinCodeDraft = normalizeInviteCode((e.target as HTMLInputElement).value);
+      this.lobbyInviteCode = this.joinCodeDraft;
     });
     document.getElementById("hub-new-shop-name")?.addEventListener("input", (e) => {
       this.hubNewShopName = (e.target as HTMLInputElement).value;
@@ -1655,18 +1732,29 @@ export class GameUiController {
     });
 
     document.getElementById("btn-hub-join-code")?.addEventListener("click", async () => {
-      const code = normalizeInviteCode((document.getElementById("hub-join-code") as HTMLInputElement | null)?.value || this.lobbyInviteCode);
+      const typed = normalizeInviteCode(
+        (document.getElementById("hub-join-code") as HTMLInputElement | null)?.value || this.joinCodeDraft || "",
+      );
       this.hubError = "";
-      await this.openCityJoinModeSelector(code, "hub");
+      await this.openCityJoinModeSelector(typed, "hub");
     });
 
     this.root.querySelectorAll<HTMLElement>("[data-continue-project]").forEach((btn) => {
-      btn.onclick = async () => {
-        const pid = btn.dataset.continueProject;
+      const b = btn as HTMLButtonElement;
+      b.onclick = async () => {
+        const pid = b.dataset.continueProject;
         const proj = net.projects.find((p) => p.id === pid);
         if (!proj) return;
+        b.disabled = true;
+        b.textContent = "جاري الدخول...";
         sfx.playSuccess();
-        await this.handlers.onLaunchProject?.(proj, false);
+        try {
+          await this.handlers.onLaunchProject?.(proj, false);
+        } catch (err) {
+          b.disabled = false;
+          b.textContent = "▶️ استكمال اللعب";
+          this.showToast((err as Error).message || "تعذر استكمال المشروع", "error");
+        }
       };
     });
 
@@ -1812,7 +1900,11 @@ export class GameUiController {
   public openAuthOrHub(preferHub = true, joinCode?: string) {
     if (joinCode) {
       const clean = normalizeInviteCode(joinCode);
-      if (clean.length >= 4) this.lobbyInviteCode = clean;
+      if (clean.length >= 4) {
+        this.urlJoinCode = clean;
+        this.lobbyInviteCode = clean;
+        this.joinCodeDraft = clean;
+      }
     }
     this.joined = false;
     this.lobbyDioramaPreview = false;
@@ -1830,7 +1922,7 @@ export class GameUiController {
       displayName: net.playerName && net.playerName !== "يوسف" ? net.playerName : "",
       selectedSkin: this.authSkin,
       emailDraft: this.gateEmailDraft,
-      pendingJoinCode: this.lobbyInviteCode !== "MASH33" ? this.lobbyInviteCode : "",
+      pendingJoinCode: this.urlJoinCode,
       loading: this.gateLoading,
       errorMsg: this.gateError,
     });
@@ -1878,7 +1970,7 @@ export class GameUiController {
         this.lobbyScreen = "main";
         await this.refreshMainMenuSocialData(true);
         this.renderLobby();
-        if (this.lobbyInviteCode && this.lobbyInviteCode !== "MASH33") {
+        if (this.lobbyInviteCode) {
           void this.openCityJoinModeSelector(this.lobbyInviteCode, "main");
         }
       } catch (err) {
@@ -1918,7 +2010,7 @@ export class GameUiController {
         this.lobbyScreen = "main";
         await this.refreshMainMenuSocialData(true);
         this.renderLobby();
-        if (this.lobbyInviteCode && this.lobbyInviteCode !== "MASH33") {
+        if (this.lobbyInviteCode) {
           void this.openCityJoinModeSelector(this.lobbyInviteCode, "main");
         }
       } catch (err) {
@@ -1949,7 +2041,7 @@ export class GameUiController {
         this.lobbyScreen = "main";
         await this.refreshMainMenuSocialData(true);
         this.renderLobby();
-        if (this.lobbyInviteCode && this.lobbyInviteCode !== "MASH33") {
+        if (this.lobbyInviteCode) {
           void this.openCityJoinModeSelector(this.lobbyInviteCode, "main");
         }
       } catch (err) {
@@ -2045,7 +2137,7 @@ export class GameUiController {
 
                 <div style="border-top:2px dashed rgba(119,63,32,0.18); padding-top:10px; display:flex; flex-direction:column; gap:8px;">
                   <div style="display:grid; grid-template-columns:1fr auto; gap:8px;">
-                    <input class="clay-input" id="lobby-code" value="${this.lobbyInviteCode}" placeholder="كود الدعوة (6 حروف)" style="text-transform:uppercase; text-align:center;" />
+                    <input class="clay-input" id="lobby-code" value="${this.joinCodeDraft}" placeholder="كود الدعوة (6 حروف)" style="text-transform:uppercase; text-align:center;" />
                     <button class="clay-btn btn-primary" id="btn-join-code">ادخل بالكود 🚀</button>
                   </div>
                   <div style="display:grid; grid-template-columns:1fr auto; gap:8px;">
@@ -2085,7 +2177,7 @@ export class GameUiController {
               creatingNew: this.startCreatingNew,
               newShopNameDraft: this.hubNewShopName,
               selectedRole: net.role,
-              joinCodeDraft: this.lobbyInviteCode === "MASH33" ? "" : this.lobbyInviteCode,
+              joinCodeDraft: this.joinCodeDraft,
               friendSearchDraft: this.mmFriendSearchDraft,
               confirmDeleteId: this.hubConfirmDeleteId,
               sfxMuted: sfx.muted,
@@ -2316,7 +2408,9 @@ export class GameUiController {
       this.hubNewShopName = (e.target as HTMLInputElement).value;
     });
     document.getElementById("start-join-code")?.addEventListener("input", (e) => {
-      this.lobbyInviteCode = normalizeInviteCode((e.target as HTMLInputElement).value) || "MASH33";
+      const code = normalizeInviteCode((e.target as HTMLInputElement).value);
+      this.joinCodeDraft = code;
+      this.lobbyInviteCode = code;
     });
     document.getElementById("btn-start-open-new")?.addEventListener("click", () => {
       sfx.playPop();
@@ -2367,10 +2461,13 @@ export class GameUiController {
       }
     });
     this.root.querySelectorAll<HTMLElement>("[data-start-continue]").forEach((btn) => {
-      btn.onclick = async () => {
-        const pid = btn.dataset.startContinue;
+      const b = btn as HTMLButtonElement;
+      b.onclick = async () => {
+        const pid = b.dataset.startContinue;
         const proj = net.projects.find((p) => p.id === pid);
         if (!proj) return;
+        b.disabled = true;
+        b.textContent = "جاري الدخول...";
         this.startError = "";
         try {
           await net.ensureAuthenticated();
@@ -2382,6 +2479,8 @@ export class GameUiController {
           sfx.playSuccess();
           await this.handlers.onLaunchProject?.(serverProj, false);
         } catch (err) {
+          b.disabled = false;
+          b.textContent = "▶️ استكمال اللعب";
           this.startError = (err as Error).message || "تعذر استكمال المشروع";
           sfx.playAlert();
           this.renderLobby();
@@ -2420,11 +2519,11 @@ export class GameUiController {
       };
     });
     document.getElementById("btn-start-join-code")?.addEventListener("click", async () => {
-      const code = normalizeInviteCode(
-        (document.getElementById("start-join-code") as HTMLInputElement | null)?.value || this.lobbyInviteCode,
+      const typed = normalizeInviteCode(
+        (document.getElementById("start-join-code") as HTMLInputElement | null)?.value || this.joinCodeDraft || "",
       );
       this.startError = "";
-      await this.openCityJoinModeSelector(code, "main");
+      await this.openCityJoinModeSelector(typed, "main");
     });
 
     // Main 3 tactile clay buttons (kept as fallback hooks)
@@ -2473,8 +2572,11 @@ export class GameUiController {
     const syncInputs = () => {
       const nameVal = (document.getElementById("lobby-name") as HTMLInputElement | null)?.value.trim();
       if (nameVal) net.playerName = nameVal;
-      const codeVal = (document.getElementById("lobby-code") as HTMLInputElement | null)?.value.trim().toUpperCase();
-      if (codeVal !== undefined) this.lobbyInviteCode = codeVal || "MASH33";
+      const codeInput = document.getElementById("lobby-code") as HTMLInputElement | null;
+      if (codeInput) {
+        this.joinCodeDraft = normalizeInviteCode(codeInput.value);
+        this.lobbyInviteCode = this.joinCodeDraft;
+      }
       const grpVal = (document.getElementById("lobby-new-group") as HTMLInputElement | null)?.value;
       if (grpVal !== undefined) this.lobbyGroupName = grpVal;
     };
@@ -2499,7 +2601,7 @@ export class GameUiController {
       await this.handlers.onJoinGame({
         playerName: net.playerName || "يوسف",
         role: net.role,
-        inviteCode: this.lobbyInviteCode || "MASH33",
+        inviteCode: this.joinCodeDraft || this.lobbyInviteCode || "MASH33",
       });
     });
 
@@ -3767,6 +3869,43 @@ export class GameUiController {
         this.competitionBoardOpen = false;
         sfx.playPop();
         this.handlers.onVisitStore?.(sid);
+      };
+    });
+    document.getElementById("btn-toggle-public-chat")?.addEventListener("click", () => {
+      this.publicChatOpen = true;
+      sfx.playPop();
+      this.render();
+      window.setTimeout(() => {
+        const listEl = document.getElementById("public-chat-list");
+        if (listEl) listEl.scrollTop = listEl.scrollHeight;
+        document.getElementById("public-chat-input")?.focus();
+      }, 0);
+    });
+    document.getElementById("btn-close-public-chat")?.addEventListener("click", () => {
+      this.publicChatOpen = false;
+      sfx.playPop();
+      this.render();
+    });
+    document.getElementById("public-chat-input")?.addEventListener("input", (ev) => {
+      this.publicChatDraft = (ev.target as HTMLInputElement | null)?.value || "";
+    });
+    document.getElementById("public-chat-form")?.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      const input = document.getElementById("public-chat-input") as HTMLInputElement | null;
+      const text = String(input?.value ?? this.publicChatDraft ?? "").trim().slice(0, 180);
+      if (!text) return;
+      this.publicChatDraft = "";
+      if (input) input.value = "";
+      sfx.playPop();
+      this.handlers.onSendShopMsg("public_chat", { text });
+    });
+    this.root.querySelectorAll<HTMLElement>("[data-claim-weekly-quest]").forEach((btn) => {
+      btn.onclick = () => {
+        const questId = btn.dataset.claimWeeklyQuest || "";
+        if (!questId || btn.hasAttribute("disabled")) return;
+        btn.setAttribute("disabled", "disabled");
+        sfx.playCash();
+        this.handlers.onSendShopMsg("claim_weekly_quest", { questId });
       };
     });
     document.getElementById("btn-return-my-store")?.addEventListener("click", () => {

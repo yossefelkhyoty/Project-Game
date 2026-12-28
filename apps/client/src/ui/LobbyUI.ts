@@ -35,6 +35,13 @@ export function renderJoinModeSelectorModal(opts: LobbyModeSelectorOpts): string
   const isCompetitive = opts.joinMode === "competitive";
   const hasLockedLot = Boolean(opts.lockedRivalLotId && isRivalLotId(opts.lockedRivalLotId));
   const hasFreeLots = opts.availableLots.some((id) => isRivalLotId(id)) || hasLockedLot;
+  const maxRoomPlayers = 4;
+  const rawRoomPlayers = (opts.stores || []).reduce(
+    (sum, st) => sum + Math.max(0, Number(st.playerCount) || 0),
+    0,
+  );
+  const roomPlayers = Math.min(maxRoomPlayers, rawRoomPlayers);
+  const roomFull = rawRoomPlayers >= maxRoomPlayers;
 
   return `
     <div class="hub-canvas" id="lobby-mode-modal" style="z-index: 10500;">
@@ -53,13 +60,17 @@ export function renderJoinModeSelectorModal(opts: LobbyModeSelectorOpts): string
             ? `<div style="background:#ffe4e0; border:2px solid #d94c3d; color:#8f1f14; border-radius:12px; padding:8px 12px; font-size:12.5px; font-weight:900;">⚠️ ${opts.errorMsg}</div>`
             : ""
         }
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:4px; padding:6px 10px; border-radius:12px; font-size:12px; font-weight:900; background:${roomFull ? "#ffe4e0" : "#FFF8E3"}; color:${roomFull ? "#8f1f14" : "#C4623F"}; border:1.5px solid ${roomFull ? "#d94c3d" : "rgba(232,176,75,0.5)"};">
+          <span>👥 اللاعبون في الغرفة: <b id="room-player-count">${roomPlayers}/${maxRoomPlayers}</b></span>
+          ${roomFull ? `<span>🚫 الغرفة ممتلئة ${roomPlayers}/${maxRoomPlayers}</span>` : `<span style="opacity:0.8;">متاح للانضمام</span>`}
+        </div>
 
         <div style="display:grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px;">
           <!-- Option 1: Co-op Shared Project -->
           <div id="card-mode-coop" data-pick-join-mode="coop" style="cursor:pointer; border-radius:20px; padding:14px 16px; background:${!isCompetitive ? "#E8F7F3" : "#FFFDF8"}; border:3px solid ${!isCompetitive ? "#1F4B4F" : "rgba(31,75,79,0.18)"}; box-shadow:0 8px 18px rgba(31,75,79,0.08); display:flex; flex-direction:column; gap:10px;">
             <div style="display:flex; justify-content:space-between; align-items:center;">
               <span style="font-size:16px; font-weight:900; color:#1F4B4F;">🤝 تعاون مع صاحبك</span>
-              <span class="badge" style="background:${!isCompetitive ? "#1F4B4F" : "#E5ECEB"}; color:${!isCompetitive ? "#FFF8EB" : "#385254"};">${!isCompetitive ? "مختار ✓" : "Co-op"}</span>
+              <span class="badge" style="background:${!isCompetitive ? "#1F4B4F" : "#E5ECEB"}; color:${!isCompetitive ? "#FFF8EB" : "#385254"};">${!isCompetitive ? "مختار ✓" : "تعاون"}</span>
             </div>
             <div style="font-size:12px; color:#4b6769; font-weight:700; line-height:1.55;">
               انضم لنفس المحل كشريك فريق — تشاركون الكاش، المستوى، البضاعة، المهام، وأدوار التشغيل والكاشير.
@@ -82,7 +93,7 @@ export function renderJoinModeSelectorModal(opts: LobbyModeSelectorOpts): string
                         (st) => `
                         <button type="button" class="clay-btn ${opts.targetStoreId === st.storeId ? "btn-mint" : "btn-ghost"}" data-target-store="${st.storeId}" style="justify-content:space-between; padding:6px 10px; font-size:12px; width:100%;">
                           <span>🏪 ${st.shopName} <small>(${st.ownerName})</small></span>
-                          <span>⭐ ${st.starRating.toFixed(1)} · 👥 ${st.playerCount}</span>
+                          <span>⭐ ${st.starRating.toFixed(1)} · 👥 ${Math.min(maxRoomPlayers, Math.max(0, Number(st.playerCount) || 0))}/${maxRoomPlayers}</span>
                         </button>
                       `,
                       )
@@ -161,8 +172,8 @@ export function renderJoinModeSelectorModal(opts: LobbyModeSelectorOpts): string
         </div>
 
         <div class="clay-modal-footer" style="display:flex; justify-content:flex-end; gap:10px; align-items:center; border-top:2px solid rgba(31,75,79,0.1); padding-top:10px;">
-          <button type="button" class="clay-btn btn-coral" id="btn-confirm-join-city" ${opts.loading ? "disabled" : ""} style="padding:10px 24px; font-size:14.5px;">
-            ${opts.loading ? "جاري دخول المدينة..." : isCompetitive ? "🏆 افتح محلك المنافس الآن" : "🤝 انضم للفريق الآن"}
+          <button type="button" class="clay-btn btn-coral" id="btn-confirm-join-city" ${opts.loading || roomFull ? "disabled" : ""} style="padding:10px 24px; font-size:14.5px; ${roomFull ? "opacity:0.6; cursor:not-allowed;" : ""}">
+            ${opts.loading ? "جاري دخول المدينة..." : roomFull ? `🚫 الغرفة ممتلئة ${roomPlayers}/${maxRoomPlayers}` : isCompetitive ? "🏆 افتح محلك المنافس الآن" : "🤝 انضم للفريق الآن"}
           </button>
         </div>
       </div>

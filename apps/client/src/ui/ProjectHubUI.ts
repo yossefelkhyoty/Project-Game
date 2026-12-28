@@ -83,7 +83,7 @@ function formatRelativeTime(iso: string): string {
 export interface ProjectHubOpts {
   profile: PlayerProfile;
   projects: ProjectSummary[];
-  joinCodeDraft: string;
+  joinCodeDraft?: string;
   selectedRole: RoleId;
   creatingSlotIdx: number | null;
   newShopNameDraft: string;
@@ -143,8 +143,9 @@ export function renderProjectHub(opts: ProjectHubOpts): string {
             </div>
           </div>
           <div style="display:flex; gap:7px; align-items:center;">
-            <input class="clay-input" id="hub-join-code" value="${opts.joinCodeDraft}" maxlength="6" placeholder="كود من 6 حروف (MSH492)" style="width:185px; text-transform:uppercase; text-align:center; font-weight:900; letter-spacing:2px; padding:6px 10px;" />
+            <input class="clay-input" id="hub-join-code" value="${opts.joinCodeDraft || ""}" maxlength="6" placeholder="كود من 6 حروف (MSH492)" style="width:185px; text-transform:uppercase; text-align:center; font-weight:900; letter-spacing:2px; padding:6px 10px;" />
             <button class="clay-btn btn-coral" id="btn-hub-join-code" style="padding:7px 15px; font-size:13px;">دخول المشروع 🚀</button>
+
           </div>
         </div>
 
@@ -172,7 +173,7 @@ export function renderProjectHub(opts: ProjectHubOpts): string {
                       </div>
 
                       <div style="margin-top:8px;">
-                        <div style="font-size:10.5px; font-weight:800; color:#5a7577; margin-bottom:4px;">👥 الفريق (${proj.members.length}/4):</div>
+                        <div style="font-size:10.5px; font-weight:800; color:#5a7577; margin-bottom:4px;">👥 الفريق (${Math.min(4, Math.max(0, proj.members.length))}/4):</div>
                         <div class="hub-member-chips">
                           ${proj.members
                             .map(
