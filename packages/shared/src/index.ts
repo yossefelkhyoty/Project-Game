@@ -16,3 +16,4 @@ export * from "./QuestManager";
 export * from "./ShiftSystem";
 export * from "./SpecialtySectionsLogic";
 export * from "./categoryRequirements";
+export * from "./thiefAndFakka";

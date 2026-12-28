@@ -77,6 +77,10 @@ export interface WorldCallbacks {
   onInteractFurniture?: (furnitureId: string, furnitureKind: string) => void;
   onOpenCashier?: (customerId?: string) => void;
   onCatchShoplifter?: (customerId: string) => void;
+  onStealSidewalkBox?: (targetStoreId: string, boxId: string) => void;
+  onStealShopBox?: (targetStoreId: string, furnitureId: string) => void;
+  onCatchPlayerThief?: (thiefSessionId: string) => void;
+  onFulfillFakka?: (requestId: string) => void;
   onPlaceFurnitureAt?: (kind: FurnitureKind, gx: number, gz: number, rot: number) => void;
   onMoveFurnitureAt?: (furnitureId: string, gx: number, gz: number, rot: number) => void;
   onSellFurniture?: (furnitureId: string) => void;
@@ -200,6 +204,8 @@ export class World3D {
   public activeStoreId = "store_lot_A";
   public myStoreId = "store_lot_A";
   public myLotId: SupermarketLotId = "lot_A";
+  public thiefModeEnabled = false;
+  private remoteInteractables: THREE.Object3D[] = [];
   private activeCityStores: CityStoreSummary[] = [];
   private menuOrbitAngle = 0.72;
   private isoRadius = 74;
@@ -585,6 +591,36 @@ export class World3D {
     }
   }
 
+  public setThiefModeEnabled(enabled: boolean) {
+    this.thiefModeEnabled = Boolean(enabled);
+  }
+
+  public syncCitySidewalkBoxes(
+    boxes: Array<{
+      storeId: string;
+      lotId: SupermarketLotId;
+      shopName: string;
+      id: string;
+      productId: string;
+      labelAr: string;
+      emoji: string;
+      units: number;
+      maxUnits: number;
+    }>,
+    myStoreId: string,
+    thiefModeEnabled: boolean,
+  ) {
+    this.thiefModeEnabled = thiefModeEnabled;
+    this.street.syncCitySidewalkBoxes(boxes, myStoreId, thiefModeEnabled);
+  }
+
+  public syncFakkaMarkers(
+    requests: import("@mashro3/shared/types").FakkaRequestRecord[],
+    mySessionId: string,
+  ) {
+    this.street.syncFakkaMarkers(requests, mySessionId);
+  }
+
   public syncTrafficLightPhase(phase: string) {
     this.street.setTrafficLightPhase(phase);
   }
@@ -904,7 +940,7 @@ export class World3D {
       });
     }
     if (opts.sidewalkBoxes) {
-      this.street.syncSidewalkBoxes(opts.sidewalkBoxes);
+      this.street.syncSidewalkBoxes(opts.sidewalkBoxes, this.activeStoreId === this.myStoreId);
     }
     if (typeof opts.playerHoldingBox === "boolean" || typeof opts.playerHoldingTrolley === "boolean") {
       this.setHoldingBox(
@@ -1101,11 +1137,25 @@ export class World3D {
   }
 
   public syncRemotePlayers(
-    players: Array<{ sessionId: string; userId?: string; name: string; x: number; y: number; yaw?: number; holdingBox?: boolean; selectedSkin?: string }>,
+    players: Array<{
+      sessionId: string;
+      userId?: string;
+      name: string;
+      x: number;
+      y: number;
+      yaw?: number;
+      holdingBox?: boolean;
+      selectedSkin?: string;
+      isThief?: boolean;
+      thiefTargetStoreId?: string;
+      requestingFakka?: boolean;
+      fakkaAmount?: number;
+    }>,
     selfId?: string,
     isWorldCoords = false,
   ) {
     const seen = new Set<string>();
+    this.remoteInteractables.length = 0;
     for (const p of players) {
       if (p.sessionId === selfId) continue;
       seen.add(p.sessionId);
@@ -1163,14 +1213,88 @@ export class World3D {
         heldBoxMesh.castShadow = true;
         heldBoxMesh.visible = false;
         grp.userData.heldBoxMesh = heldBoxMesh;
-        grp.add(tag, heldBoxMesh);
+
+        const thiefRing = new THREE.Mesh(
+          new THREE.RingGeometry(0.5, 0.68, 24),
+          new THREE.MeshBasicMaterial({
+            color: 0xff2b2b,
+            side: THREE.DoubleSide,
+            transparent: true,
+            opacity: 0.9,
+          }),
+        );
+        thiefRing.rotation.x = -Math.PI / 2;
+        thiefRing.position.y = 0.05;
+        thiefRing.visible = false;
+        grp.userData.thiefRing = thiefRing;
+
+        const thiefBadge = createArabicLabelSprite({
+          text: "🚨 حرامي!",
+          bgHex: "#b5201a",
+          fgHex: "#FFF8EB",
+          worldHeight: 0.34,
+          alwaysOnTop: true,
+        });
+        thiefBadge.position.set(0, 2.52, 0);
+        thiefBadge.visible = false;
+        grp.userData.thiefBadge = thiefBadge;
+
+        const fakkaBadge = createArabicLabelSprite({
+          text: "🪙 عايز فكة",
+          bgHex: "#b3730e",
+          fgHex: "#FFF8EB",
+          worldHeight: 0.32,
+          alwaysOnTop: true,
+        });
+        fakkaBadge.position.set(0, 2.48, 0);
+        fakkaBadge.visible = false;
+        grp.userData.fakkaBadge = fakkaBadge;
+
+        const actionHit = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.58, 0.58, 1.9, 10),
+          new THREE.MeshBasicMaterial({ visible: false }),
+        );
+        actionHit.position.set(0, 0.95, 0);
+        grp.userData.actionHit = actionHit;
+
+        grp.add(tag, heldBoxMesh, thiefRing, thiefBadge, fakkaBadge, actionHit);
         this.scene.add(grp);
         this.remotePlayers.set(p.sessionId, grp);
       }
 
       const heldBoxMesh = grp.userData.heldBoxMesh as THREE.Mesh | undefined;
-      if (heldBoxMesh) heldBoxMesh.visible = Boolean(p.holdingBox);
-      (grp.userData.rig as CharacterMeshRig | HeroCharacterRig | undefined)?.setHoldingBox?.(Boolean(p.holdingBox));
+      if (heldBoxMesh) heldBoxMesh.visible = Boolean(p.holdingBox || p.isThief);
+      (grp.userData.rig as CharacterMeshRig | HeroCharacterRig | undefined)?.setHoldingBox?.(
+        Boolean(p.holdingBox || p.isThief),
+      );
+
+      const thiefRing = grp.userData.thiefRing as THREE.Mesh | undefined;
+      const thiefBadge = grp.userData.thiefBadge as THREE.Sprite | undefined;
+      const fakkaBadge = grp.userData.fakkaBadge as THREE.Sprite | undefined;
+      const actionHit = grp.userData.actionHit as THREE.Mesh | undefined;
+      if (thiefRing) thiefRing.visible = Boolean(p.isThief);
+      if (thiefBadge) thiefBadge.visible = Boolean(p.isThief);
+      if (fakkaBadge) fakkaBadge.visible = Boolean(p.requestingFakka && !p.isThief);
+
+      if (actionHit) {
+        if (p.isThief) {
+          actionHit.userData = {
+            action: "catch_player_thief",
+            thiefSessionId: p.sessionId,
+            labelAr: `🚓 امسك الحرامي (${p.name})!`,
+          };
+          this.remoteInteractables.push(actionHit);
+        } else if (p.requestingFakka) {
+          actionHit.userData = {
+            action: "fulfill_fakka",
+            requestId: "",
+            labelAr: `🪙 فكّ ${p.fakkaAmount || 100} ج.م لـ ${p.name}!`,
+          };
+          this.remoteInteractables.push(actionHit);
+        } else {
+          actionHit.userData = {};
+        }
+      }
 
       grp.userData.userId = p.userId || grp.userData.userId || "";
       grp.userData.targetPos = targetPos.clone();
@@ -1880,12 +2004,15 @@ export class World3D {
     } else {
       for (let i = 0; i < this.market.interactables.length; i++) list.push(this.market.interactables[i]);
     }
+    for (let i = 0; i < this.remoteInteractables.length; i++) list.push(this.remoteInteractables[i]);
     return list;
   }
 
   private getInteractablePriority(obj: THREE.Object3D): { maxRange: number; bias: number } {
     const data = obj.userData;
     const action = String(data?.action || "");
+    if (action === "catch_player_thief") return { maxRange: 4.4, bias: -2.4 };
+    if (action === "fulfill_fakka") return { maxRange: 3.8, bias: -1.4 };
     if (this.mode === "shop") {
       if (action === "sim_customer") {
         const custState = String(data?.state || "");
@@ -1902,6 +2029,7 @@ export class World3D {
       return { maxRange: 2.8, bias: 0 };
     }
     // Street mode
+    if (action === "steal_sidewalk_box") return { maxRange: 3.4, bias: -1.25 };
     if (action === "pickup_box") return { maxRange: 3.0, bias: -1.0 };
     if (action === "dispose_dumpster") return { maxRange: 3.2, bias: this.holdingBox ? -1.2 : 0.0 };
     if (action === "enter_shop" || action === "enter_store_lot") return { maxRange: 2.35, bias: 0.45 };
@@ -1935,6 +2063,14 @@ export class World3D {
       return this.holdingBox
         ? "رمي الكرتونة 🗑️"
         : "🗑️ صندوق الكراتين (احمل كرتونة فاضية لرميها)";
+    }
+    if (
+      this.isVisitorMode &&
+      this.thiefModeEnabled &&
+      ((obj.userData?.action === "furniture_slot" && obj.userData?.furnitureKind !== "counter_coral") ||
+        obj.userData?.action === "open_backroom_storage")
+    ) {
+      return "🕵️ اسرق كرتونة بضاعة من محل صاحبك!";
     }
     return String(obj.userData?.labelAr || "");
   }
@@ -1970,12 +2106,23 @@ export class World3D {
       return;
     }
     if (chosen?.userData?.labelAr) {
+      const canStealInside =
+        this.isVisitorMode &&
+        this.thiefModeEnabled &&
+        ((chosen.userData.action === "furniture_slot" && chosen.userData.furnitureKind !== "counter_coral") ||
+          chosen.userData.action === "open_backroom_storage");
+      const allowedInVisitor =
+        chosen.userData.action === "catch_player_thief" ||
+        chosen.userData.action === "fulfill_fakka" ||
+        chosen.userData.action === "furniture_slot";
       this.callbacks.onHoverPrompt(
-        this.isVisitorMode && chosen.userData.action !== "furniture_slot"
-          ? "👀 وضع الزيارة — للمشاهدة فقط"
-          : this.isVisitorMode && chosen.userData.action === "furniture_slot"
-            ? "👀 اضغط [E] لعرض الأسعار والمنتجات (للمشاهدة فقط)"
-            : `[E] ${this.formatInteractLabel(chosen)}`,
+        canStealInside
+          ? "[E] 🕵️ اسرق كرتونة بضاعة من محل صاحبك!"
+          : this.isVisitorMode && !allowedInVisitor
+            ? "👀 وضع الزيارة — للمشاهدة فقط"
+            : this.isVisitorMode && chosen.userData.action === "furniture_slot"
+              ? "👀 اضغط [E] لعرض الأسعار والمنتجات (للمشاهدة فقط)"
+              : `[E] ${this.formatInteractLabel(chosen)}`,
       );
     } else {
       this.callbacks.onHoverPrompt("");
@@ -2203,10 +2350,29 @@ export class World3D {
       data.action !== "enter_shop" &&
       data.action !== "enter_store_lot" &&
       data.action !== "select_plot" &&
-      data.action !== "furniture_slot"
+      data.action !== "furniture_slot" &&
+      data.action !== "catch_player_thief" &&
+      data.action !== "fulfill_fakka" &&
+      !(this.thiefModeEnabled && data.action === "open_backroom_storage")
     ) {
       sfx.playPop();
       this.callbacks.onVisitorBlocked?.();
+      return;
+    }
+
+    if (data.action === "catch_player_thief" && data.thiefSessionId) {
+      sfx.playSuccess();
+      this.callbacks.onCatchPlayerThief?.(String(data.thiefSessionId));
+      return;
+    }
+    if (data.action === "fulfill_fakka") {
+      sfx.playPop();
+      this.callbacks.onFulfillFakka?.(String(data.requestId || ""));
+      return;
+    }
+    if (data.action === "steal_sidewalk_box" && data.targetStoreId) {
+      sfx.playPop();
+      this.callbacks.onStealSidewalkBox?.(String(data.targetStoreId), String(data.boxId || ""));
       return;
     }
 
@@ -2255,9 +2421,17 @@ export class World3D {
         return;
       }
       sfx.playPop();
+      if (this.isVisitorMode && this.thiefModeEnabled && data.furnitureKind !== "counter_coral") {
+        this.callbacks.onStealShopBox?.(this.activeStoreId, String(data.furnitureId));
+        return;
+      }
       this.callbacks.onInteractFurniture?.(data.furnitureId, data.furnitureKind);
     } else if (data.action === "open_backroom_storage") {
       sfx.playPop();
+      if (this.isVisitorMode && this.thiefModeEnabled) {
+        this.callbacks.onStealShopBox?.(this.activeStoreId, "__backroom__");
+        return;
+      }
       this.callbacks.onInteractFurniture?.("__backroom__", "storage_rack");
     } else if (data.action === "toggle_hand_trolley") {
       sfx.playPop();

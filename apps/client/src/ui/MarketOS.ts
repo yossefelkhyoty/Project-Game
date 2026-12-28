@@ -221,6 +221,7 @@ export interface MarketOSProps {
   shiftHistory?: ShiftSummary[];
   marketInsights?: Record<string, ProductMarketInsight>;
   missingComments?: MissingCommentRecord[];
+  orderBanShiftsLeft?: number;
   currentElectricityBill?: number;
   unpaidElectricityBill?: number;
   electricityShiftRate?: number;
@@ -472,7 +473,16 @@ export function renderMarketOS(opts: MarketOSProps): string {
       })
       .join("");
 
+    const orderBanShifts = Math.max(0, Math.round(Number(opts.orderBanShiftsLeft || 0)));
+    const banBannerHtml =
+      orderBanShifts > 0
+        ? `<div style="margin-bottom:8px; background:#ffe4e0; border:2px solid #d94c3d; color:#8f1f14; border-radius:12px; padding:8px 12px; font-size:12.5px; font-weight:900;">
+             🚫 محلك محظور من طلب بضاعة جديدة لمدة ${orderBanShifts} شيفت بسبب تكرار السرقة!
+           </div>`
+        : "";
+
     bodyHtml = `
+      ${banBannerHtml}
       ${categoryFilterPillsHtml}
       ${sectionsHtml}
     `;
@@ -501,8 +511,8 @@ export function renderMarketOS(opts: MarketOSProps): string {
         }
         <div class="mos-cart-footer" style="margin-top:0;">
           <div style="font-weight:900; font-size:13px;">🛒 ${cartBoxes} كرتونة · الإجمالي: <span style="color:#C4623F;">${cartCost} ج.م</span></div>
-          <button class="clay-btn btn-coral" id="btn-pc-place-order" style="font-size:12.5px; padding:6px 16px;" ${cartBoxes <= 0 || opts.cash < cartCost ? "disabled" : ""}>
-            اطلب الآن 🚚
+          <button class="clay-btn btn-coral" id="btn-pc-place-order" style="font-size:12.5px; padding:6px 16px;" ${cartBoxes <= 0 || opts.cash < cartCost || orderBanShifts > 0 ? "disabled" : ""}>
+            ${orderBanShifts > 0 ? `🚫 محظور (${orderBanShifts} شيفت)` : "اطلب الآن 🚚"}
           </button>
         </div>
       </div>

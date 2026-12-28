@@ -23,7 +23,7 @@ import { CityTrafficSystem } from "./CityTrafficSystem";
 import { StreetCleanerController } from "./CleanerNPCSystem";
 import { DeliverySystem } from "./DeliverySystem";
 import { DumpsterSystem } from "./DumpsterSystem";
-import type { PlotSnapshot } from "@mashro3/shared/types";
+import type { FakkaRequestRecord, PlotSnapshot } from "@mashro3/shared/types";
 import {
   buildCafeAlleySet,
   buildConstructionPlot,
@@ -122,6 +122,7 @@ export class StreetBuilder {
   public interactables: THREE.Object3D[] = [];
   public plotEntries = new Map<string, PlotMeshEntry>();
   public deliveryBoxesGroup = new THREE.Group();
+  public fakkaMarkersGroup = new THREE.Group();
   public deliverySystem = new DeliverySystem();
   public dumpsterSystem!: DumpsterSystem;
   public trafficSystem!: CityTrafficSystem;
@@ -151,6 +152,7 @@ export class StreetBuilder {
   private boxMarkers: Array<{
     worldX: number;
     worldZ: number;
+    isEnemy?: boolean;
     labelAr: string;
     units: number;
     beam: THREE.Mesh;
@@ -163,10 +165,13 @@ export class StreetBuilder {
     lastDistMeters: number;
   }> = [];
   private lastBoxDistUpdateAt = -1;
+  private lastCityBoxesSig = "";
+  private lastFakkaSig = "";
 
   constructor(scene: THREE.Scene) {
     scene.add(this.root);
     this.root.add(this.deliveryBoxesGroup);
+    this.root.add(this.fakkaMarkersGroup);
     this.root.add(this.deliverySystem.group);
     this.root.add(this.heroRoofGroup);
     this.dumpsterSystem = new DumpsterSystem(this.root);
@@ -1103,7 +1108,36 @@ export class StreetBuilder {
 
   public syncSidewalkBoxes(
     boxes: Array<{ id: string; productId: string; labelAr: string; emoji: string; units: number; maxUnits: number }>,
+    _isOwnStore = true,
   ) {
+    const wrapped = boxes.map((b) => ({
+      ...b,
+      storeId: "store_" + this.activeLiveLotId,
+      lotId: this.activeLiveLotId,
+      shopName: "محلك",
+    }));
+    this.syncCitySidewalkBoxes(wrapped, "store_" + this.activeLiveLotId, false);
+  }
+
+  public syncCitySidewalkBoxes(
+    boxes: Array<{
+      storeId: string;
+      lotId: SupermarketLotId;
+      shopName: string;
+      id: string;
+      productId: string;
+      labelAr: string;
+      emoji: string;
+      units: number;
+      maxUnits: number;
+    }>,
+    myStoreId: string,
+    thiefModeEnabled: boolean,
+  ) {
+    const sig = `${myStoreId}|${thiefModeEnabled}|${boxes.map((b) => `${b.storeId}:${b.id}:${b.units}`).join(",")}`;
+    if (sig === this.lastCityBoxesSig) return;
+    this.lastCityBoxesSig = sig;
+
     while (this.deliveryBoxesGroup.children.length > 0) {
       this.deliveryBoxesGroup.remove(this.deliveryBoxesGroup.children[0]);
     }
@@ -1112,21 +1146,37 @@ export class StreetBuilder {
     }
     this.boxMarkers = [];
     this.lastBoxDistUpdateAt = -1;
-    this.interactables = this.interactables.filter((o) => o.userData?.action !== "pickup_box");
+    this.interactables = this.interactables.filter(
+      (o) => o.userData?.action !== "pickup_box" && o.userData?.action !== "steal_sidewalk_box",
+    );
 
     const boxTex = makeCardboardTexture();
     const boxMat = new THREE.MeshStandardMaterial({ map: boxTex, roughness: 0.85 });
-    const beamMat = new THREE.MeshBasicMaterial({
+    const ownBeamMat = new THREE.MeshBasicMaterial({
       color: 0xffdf6b,
       transparent: true,
       opacity: 0.28,
       depthWrite: false,
       side: THREE.DoubleSide,
     });
-    const ringMat = new THREE.MeshBasicMaterial({
+    const enemyBeamMat = new THREE.MeshBasicMaterial({
+      color: 0xff5a4a,
+      transparent: true,
+      opacity: 0.3,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const ownRingMat = new THREE.MeshBasicMaterial({
       color: 0xffe066,
       transparent: true,
       opacity: 0.72,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const enemyRingMat = new THREE.MeshBasicMaterial({
+      color: 0xff4d3d,
+      transparent: true,
+      opacity: 0.78,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
@@ -1137,32 +1187,53 @@ export class StreetBuilder {
       roughness: 0.35,
     });
 
-    const activeLot = resolveLotDef(this.activeLiveLotId);
+    const perLotIndex = new Map<string, number>();
     const fpBoxes = computeStoreBuildingFootprint(10);
-    const visible = boxes.slice(0, 8);
-    visible.forEach((b, i) => {
+    const visible = boxes.slice(0, 24);
+    visible.forEach((b) => {
+      const idx = perLotIndex.get(b.lotId) ?? 0;
+      if (idx >= 8) return;
+      perLotIndex.set(b.lotId, idx + 1);
+
+      const isOwn = b.storeId === myStoreId;
+      const canSteal = !isOwn && thiefModeEnabled;
+      if (!isOwn && !canSteal) return;
+
+      const lotDef = resolveLotDef(b.lotId);
       const box = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.56, 0.68), boxMat);
       const wp = storeLocalToWorld(
-        4.1 + (i % 3) * 0.85,
-        fpBoxes.frontWallZ + 1.1 + (i % 2) * 0.55,
-        activeLot,
+        4.1 + (idx % 3) * 0.85,
+        fpBoxes.frontWallZ + 1.1 + (idx % 2) * 0.55,
+        lotDef,
       );
-      const boxY = 0.4 + Math.floor(i / 3) * 0.58;
+      const boxY = 0.4 + Math.floor(idx / 3) * 0.58;
       box.position.set(wp.x, boxY, wp.z);
       box.castShadow = true;
       box.receiveShadow = true;
-      box.userData = {
-        action: "pickup_box",
-        boxId: b.id,
-        labelAr: `📦 ${b.emoji} كرتونة ${b.labelAr} (${b.units}) — اضغط للحمل`,
-      };
+      box.userData = isOwn
+        ? {
+            action: "pickup_box",
+            boxId: b.id,
+            labelAr: `📦 ${b.emoji} كرتونة ${b.labelAr} (${b.units}) — اضغط للحمل`,
+          }
+        : {
+            action: "steal_sidewalk_box",
+            targetStoreId: b.storeId,
+            boxId: b.id,
+            labelAr: `🕵️ اسرق كرتونة ${b.emoji} ${b.labelAr} من «${b.shopName}»!`,
+          };
 
-      // Light pillar beacon + ground ring + downward pulsing arrow
-      const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.28, 3.2, 12, 1, true), beamMat.clone());
+      const beam = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.14, 0.28, 3.2, 12, 1, true),
+        (isOwn ? ownBeamMat : enemyBeamMat).clone(),
+      );
       beam.position.set(0, 1.85, 0);
       box.add(beam);
 
-      const ring = new THREE.Mesh(new THREE.RingGeometry(0.46, 0.66, 20), ringMat.clone());
+      const ring = new THREE.Mesh(
+        new THREE.RingGeometry(0.46, 0.66, 20),
+        (isOwn ? ownRingMat : enemyRingMat).clone(),
+      );
       ring.rotation.x = -Math.PI / 2;
       ring.position.set(0, -(boxY - 0.14), 0);
       box.add(ring);
@@ -1184,12 +1255,14 @@ export class StreetBuilder {
       sprite.scale.set(1.5, 0.42, 1);
       box.add(sprite);
 
-      this.drawBoxDistanceCanvas(ctx, tex, `${b.emoji} ${b.units}`, -1);
+      const prefix = isOwn ? `${b.emoji} ${b.units}` : `🕵️ ${b.emoji} سرقة`;
+      this.drawBoxDistanceCanvas(ctx, tex, prefix, -1);
 
       this.boxMarkers.push({
         worldX: wp.x,
         worldZ: wp.z,
-        labelAr: `${b.emoji} ${b.units}`,
+        isEnemy: !isOwn,
+        labelAr: prefix,
         units: b.units,
         beam,
         ring,
@@ -1204,6 +1277,90 @@ export class StreetBuilder {
       this.deliveryBoxesGroup.add(box);
       this.interactables.push(box);
     });
+  }
+
+  public syncFakkaMarkers(requests: FakkaRequestRecord[], mySessionId: string) {
+    const visible = (requests || []).filter((r) => r.requesterSessionId !== mySessionId);
+    const sig = visible.map((r) => `${r.id}:${r.x}:${r.z}:${r.amount}`).join("|");
+    if (sig === this.lastFakkaSig) return;
+    this.lastFakkaSig = sig;
+
+    while (this.fakkaMarkersGroup.children.length > 0) {
+      this.fakkaMarkersGroup.remove(this.fakkaMarkersGroup.children[0]);
+    }
+    this.interactables = this.interactables.filter((o) => o.userData?.action !== "fulfill_fakka");
+
+    for (const r of visible) {
+      const grp = new THREE.Group();
+      grp.position.set(r.x, 0.14, r.z);
+
+      const ring = new THREE.Mesh(
+        new THREE.RingGeometry(0.5, 0.72, 24),
+        new THREE.MeshBasicMaterial({
+          color: 0xe8b04b,
+          side: THREE.DoubleSide,
+          transparent: true,
+          opacity: 0.85,
+        }),
+      );
+      ring.rotation.x = -Math.PI / 2;
+      grp.add(ring);
+
+      if (r.isNpc) {
+        const body = new THREE.Mesh(
+          new THREE.CapsuleGeometry(0.24, 0.85, 6, 10),
+          new THREE.MeshStandardMaterial({ color: 0x3b8ea5, roughness: 0.55 }),
+        );
+        body.position.y = 0.65;
+        body.castShadow = true;
+        const head = new THREE.Mesh(
+          new THREE.SphereGeometry(0.22, 12, 10),
+          new THREE.MeshStandardMaterial({ color: 0xf2c9a0, roughness: 0.6 }),
+        );
+        head.position.y = 1.32;
+        head.castShadow = true;
+        grp.add(body, head);
+      }
+
+      const coin = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.28, 0.28, 0.08, 16),
+        new THREE.MeshStandardMaterial({
+          color: 0xffd54f,
+          emissive: 0xe8b04b,
+          emissiveIntensity: 0.7,
+          metalness: 0.45,
+          roughness: 0.25,
+        }),
+      );
+      coin.rotation.x = Math.PI / 2;
+      coin.position.y = r.isNpc ? 1.85 : 1.35;
+      grp.add(coin);
+
+      const label = createArabicLabelSprite({
+        text: `🪙 فكة ${r.amount}ج (+${r.rewardCash}ج)`,
+        bgHex: "#8c5608",
+        fgHex: "#FFF8EB",
+        worldHeight: 0.34,
+        alwaysOnTop: true,
+      });
+      label.position.y = r.isNpc ? 2.35 : 1.85;
+      grp.add(label);
+
+      const hit = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.7, 0.7, 2.0, 10),
+        new THREE.MeshBasicMaterial({ visible: false }),
+      );
+      hit.position.y = 1.0;
+      hit.userData = {
+        action: "fulfill_fakka",
+        requestId: r.id,
+        labelAr: `🪙 فكّ ${r.amount} ج.م لـ ${r.requesterName} (+${r.rewardCash} ج.م)`,
+      };
+      grp.add(hit);
+
+      this.fakkaMarkersGroup.add(grp);
+      this.interactables.push(hit);
+    }
   }
 
   private drawBoxDistanceCanvas(
@@ -1238,6 +1395,7 @@ export class StreetBuilder {
     let bestIdx = -1;
     for (let i = 0; i < this.boxMarkers.length; i++) {
       const m = this.boxMarkers[i];
+      if (m.isEnemy) continue;
       const dx = m.worldX - fromPos.x;
       const dz = m.worldZ - fromPos.z;
       const dSq = dx * dx + dz * dz;

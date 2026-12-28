@@ -1044,6 +1044,9 @@ export class DatabaseService {
     if (Array.isArray(meta.missingComments)) {
       sm.missingComments = meta.missingComments as typeof sm.missingComments;
     }
+    if (typeof meta.theftOffenseCount === "number") sm.theftOffenseCount = meta.theftOffenseCount;
+    if (typeof meta.orderBanShiftsLeft === "number") sm.orderBanShiftsLeft = meta.orderBanShiftsLeft;
+    if (typeof meta.fakkaCompletedCount === "number") sm.fakkaCompletedCount = meta.fakkaCompletedCount;
     if (Array.isArray(meta.decorProps)) sm.decorProps = meta.decorProps as string[];
     if (Array.isArray(meta.placedDecor)) sm.placedDecor = meta.placedDecor as PlacedDecorRecord[];
     if (Array.isArray(meta.ledger)) sm.ledger = meta.ledger as LedgerEntry[];
@@ -1291,6 +1294,9 @@ export class DatabaseService {
       weeklyQuests,
       claimedWeeklyQuestIds,
       missingComments: missingComments.slice(0, 25),
+      theftOffenseCount: Number(storeState.meta.theftOffenseCount || 0),
+      orderBanShiftsLeft: Number(storeState.meta.orderBanShiftsLeft || 0),
+      fakkaCompletedCount: Number(storeState.meta.fakkaCompletedCount || 0),
       floorTheme: storeState.meta.floorTheme,
       wallTheme: storeState.meta.wallTheme,
       decorProps: Array.from(storeState.meta.decorProps).filter(Boolean),

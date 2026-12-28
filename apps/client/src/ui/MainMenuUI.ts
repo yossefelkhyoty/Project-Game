@@ -253,6 +253,7 @@ export interface MainMenuUIOpts {
   friendSearchDraft: string;
   confirmDeleteId: string | null;
   sfxMuted: boolean;
+  thiefModeEnabled?: boolean;
   autoRestoredName?: string | null;
   errorMsg?: string;
   friendMsg?: string;
@@ -339,11 +340,16 @@ export function renderMainMenuUI(opts: MainMenuUIOpts): string {
               <h2 style="margin:0; font-size:17px; font-weight:900; color:#C4623F;">🏪 مركز المشاريع (${opts.projects.length}/${MAX_PROJECTS_PER_USER})</h2>
               <div style="font-size:11.5px; color:#6a4b32; font-weight:800;">استكمل مشروعك المحفوظ أو ابدأ سوبر ماركت جديد برأس مال 5,000 ج.م</div>
             </div>
-            ${
-              opts.projects.length < MAX_PROJECTS_PER_USER
-                ? `<button type="button" class="clay-btn btn-mint" id="btn-start-open-new" style="padding:7px 14px; font-size:12.5px;">+ مشروع جديد</button>`
-                : `<span class="badge" style="background:#ffe4e0; color:#8f1f14;">3/3 خانات ممتلئة</span>`
-            }
+            <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+              <button type="button" class="clay-btn ${opts.thiefModeEnabled ? "btn-coral" : "btn-ghost"}" id="btn-toggle-host-thief" title="تفعيل مود الحرامي للينك الدعوة والمدينة" style="padding:6px 11px; font-size:11.5px;">
+                🕵️ مود الحرامي: ${opts.thiefModeEnabled ? "شغال ✓" : "مقفول"}
+              </button>
+              ${
+                opts.projects.length < MAX_PROJECTS_PER_USER
+                  ? `<button type="button" class="clay-btn btn-mint" id="btn-start-open-new" style="padding:7px 14px; font-size:12.5px;">+ مشروع جديد</button>`
+                  : `<span class="badge" style="background:#ffe4e0; color:#8f1f14;">3/3 خانات ممتلئة</span>`
+              }
+            </div>
           </div>
 
           ${

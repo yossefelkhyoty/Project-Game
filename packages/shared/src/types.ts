@@ -373,3 +373,32 @@ export interface CustomerSimSnapshot {
   couponApplied?: boolean;
   couponDiscount?: number;
 }
+
+export type FakkaAmount = 50 | 100 | 200;
+
+export interface ThiefAlertRecord {
+  thiefSessionId: string;
+  thiefName: string;
+  thiefStoreId: string;
+  victimStoreId: string;
+  victimShopName: string;
+  productLabelAr: string;
+  stolenValue: number;
+  source: "inside" | "outside";
+  startedAt: number;
+  expiresAt: number;
+}
+
+export interface FakkaRequestRecord {
+  id: string;
+  requesterSessionId: string;
+  requesterName: string;
+  storeId: string;
+  shopName: string;
+  amount: FakkaAmount;
+  rewardCash: number;
+  x: number;
+  z: number;
+  isNpc?: boolean;
+  createdAt: number;
+}

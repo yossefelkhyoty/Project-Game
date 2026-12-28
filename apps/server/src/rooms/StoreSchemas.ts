@@ -121,6 +121,11 @@ export class ShopPlayerState extends Schema {
   @type("string") joinMode = "coop";
   @type("string") lotId = "lot_A";
   @type("boolean") inStreet = false;
+  @type("boolean") isThief = false;
+  @type("string") thiefTargetStoreId = "";
+  @type("number") thiefExpiresAt = 0;
+  @type("boolean") requestingFakka = false;
+  @type("number") fakkaAmount = 0;
 }
 
 export class ShopMetaState extends Schema {
@@ -170,6 +175,9 @@ export class ShopMetaState extends Schema {
   @type("string") missingCommentsJson = "[]";
   @type("string") weeklyQuestsJson = "[]";
   @type("string") claimedWeeklyQuestIdsJson = "[]";
+  @type("number") theftOffenseCount = 0;
+  @type("number") orderBanShiftsLeft = 0;
+  @type("number") fakkaCompletedCount = 0;
 }
 
 /**
@@ -246,6 +254,9 @@ export class ShopRoomState extends Schema {
   @type("string") cityPedestriansJson = "[]";
   @type("string") trafficLightPhase = "ew_green";
   @type("string") publicChatJson = "[]";
+  @type("boolean") thiefModeEnabled = false;
+  @type("string") activeThiefAlertsJson = "[]";
+  @type("string") fakkaRequestsJson = "[]";
   @type({ map: StoreState }) stores = new MapSchema<StoreState>();
   @type({ map: ShopPlayerState }) players = new MapSchema<ShopPlayerState>();
 }

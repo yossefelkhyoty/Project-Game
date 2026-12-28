@@ -3,10 +3,15 @@ const { Room } = colyseus;
 import {
   OWNER_LOT_ID,
   RIVAL_LOT_IDS,
+  THIEF_CATCH_DISTANCE,
+  THIEF_CHASE_DURATION_MS,
+  FAKKA_REWARDS,
+  calcTheftCatchPenalty,
   clamp,
   computeStoreBuildingFootprint,
   computeStorePedestrianWeight,
   isRivalLotId,
+  normalizeFakkaAmount,
   normalizeInviteCode,
   pickBestStoreForPedestrian,
   rankCityStoresLeaderboard,
@@ -17,7 +22,12 @@ import {
   type MultiplayerJoinMode,
   type SupermarketLotId,
 } from "@mashro3/shared";
-import type { PublicChatMessage, RoleId } from "@mashro3/shared/types";
+import type {
+  FakkaRequestRecord,
+  PublicChatMessage,
+  RoleId,
+  ThiefAlertRecord,
+} from "@mashro3/shared/types";
 import { gameStore } from "../store";
 import { projectService } from "../services/ProjectService";
 import { ShopPlayerState, ShopRoomState, StoreState } from "./StoreSchemas";
@@ -34,6 +44,7 @@ export interface CityDirectoryEntry {
   cityRoomKey: string;
   inviteCode: string;
   cityName: string;
+  thiefModeEnabled: boolean;
   stores: CityStoreSummary[];
   availableLots: SupermarketLotId[];
 }
@@ -71,6 +82,7 @@ interface JoinCityOptions {
   targetStoreId?: string;
   shopName?: string;
   inStreet?: boolean;
+  thiefModeEnabled?: boolean;
 }
 
 interface CityPedestrianSim {
@@ -93,9 +105,19 @@ export class ShopRoom extends Room<ShopRoomState> {
   private pedSeq = 0;
   private publicChatHistory: PublicChatMessage[] = [];
   private lastChatSentBySession = new Map<string, number>();
+  private activeThefts = new Map<
+    string,
+    ThiefAlertRecord & {
+      box: { productId: string; labelAr: string; emoji: string; units: number; maxUnits: number };
+    }
+  >();
+  private fakkaRequests: FakkaRequestRecord[] = [];
+  private fakkaSeq = 0;
+  private npcFakkaAccum = 16_000;
 
   async onCreate(options: JoinCityOptions) {
     const state = new ShopRoomState();
+    state.thiefModeEnabled = Boolean(options.thiefModeEnabled);
     const rawCityKey = normalizeInviteCode(options.cityCode || options.cityRoomKey || "");
     if (rawCityKey) {
       await projectService.warmupCityFromDb(rawCityKey);
@@ -342,6 +364,221 @@ export class ShopRoom extends Room<ShopRoomState> {
       }
     });
 
+    this.onMessage("toggle_thief_mode", (client, msg: { enabled?: boolean }) => {
+      const p = this.state.players.get(client.sessionId);
+      if (!p) return;
+      const primary = this.state.stores.get(this.state.primaryStoreId);
+      const isHost =
+        p.storeId === this.state.primaryStoreId ||
+        Boolean(p.userId && primary?.meta.ownerId && primary.meta.ownerId === p.userId);
+      if (!isHost) {
+        client.send("toast", { type: "error", text: "👑 صاحب السيرفر (الهوست) فقط يقدر يشغّل أو يوقف مود الحرامي!" });
+        return;
+      }
+      const next = typeof msg?.enabled === "boolean" ? msg.enabled : !this.state.thiefModeEnabled;
+      this.state.thiefModeEnabled = next;
+      this.refreshLeaderboardAndDirectory();
+      this.broadcast("toast", {
+        type: next ? "info" : "success",
+        text: next
+          ? "🕵️ الهوست فعّل مود الحرامي! تقدر تسرق كراتين المحلات المنافسة واحمِ بضاعتك!"
+          : "🔒 الهوست أوقف مود الحرامي — المدينة في أمان!",
+      });
+    });
+
+    this.onMessage("steal_sidewalk_box", (client, msg: { targetStoreId?: string; boxId?: string }) => {
+      this.handlePlayerSteal(client, String(msg?.targetStoreId || ""), "outside", String(msg?.boxId || ""));
+    });
+
+    this.onMessage("steal_shop_box", (client, msg: { targetStoreId?: string; furnitureId?: string }) => {
+      this.handlePlayerSteal(
+        client,
+        String(msg?.targetStoreId || ""),
+        "inside",
+        String(msg?.furnitureId || ""),
+      );
+    });
+
+    this.onMessage("catch_player_thief", (client, msg: { thiefSessionId?: string }) => {
+      const catcher = this.state.players.get(client.sessionId);
+      if (!catcher) return;
+      const thiefSid = String(msg?.thiefSessionId || "");
+      const thief = this.state.players.get(thiefSid);
+      if (!thief || !thief.isThief || thiefSid === client.sessionId) {
+        client.send("toast", { type: "info", text: "الحرامي مش موجود أو هرب بالفعل!" });
+        return;
+      }
+      const dist = Math.hypot(catcher.x - thief.x, catcher.z - thief.z);
+      if (dist > THIEF_CATCH_DISTANCE + 1.8) {
+        client.send("toast", { type: "info", text: "🏃 قرّب أكتر من الحرامي عشان تمسكه!" });
+        return;
+      }
+
+      const alert = this.activeThefts.get(thiefSid);
+      const thiefCtrl = this.storeControllers.get(thief.storeId) || this.storeControllers.get(this.state.primaryStoreId);
+      const victimCtrl =
+        this.storeControllers.get(alert?.victimStoreId || thief.thiefTargetStoreId) ||
+        this.storeControllers.get(catcher.storeId);
+
+      thief.isThief = false;
+      thief.thiefTargetStoreId = "";
+      thief.thiefExpiresAt = 0;
+      this.activeThefts.delete(thiefSid);
+      this.syncActiveThiefAlertsJson();
+
+      thiefCtrl?.confiscateHeldBox(thiefSid);
+      if (alert && victimCtrl) {
+        victimCtrl.restoreStolenBox(alert.box);
+      }
+
+      const prevOffenses = Number(thiefCtrl?.state.meta.theftOffenseCount || 0);
+      const penalty = calcTheftCatchPenalty(prevOffenses, alert?.stolenValue ?? 120);
+      const actualFine = thiefCtrl
+        ? thiefCtrl.applyTheftCatchPenalty(
+            penalty.fineCash,
+            penalty.banShifts,
+            victimCtrl?.state.shopName || "المنافس",
+          )
+        : penalty.fineCash;
+      if (victimCtrl && victimCtrl.state.storeId !== thiefCtrl?.state.storeId) {
+        victimCtrl.receiveTheftCompensation(actualFine, thief.name);
+      }
+
+      this.broadcast("thief_caught", {
+        thiefSessionId: thiefSid,
+        thiefName: thief.name,
+        catcherName: catcher.name,
+        fine: actualFine,
+        banShifts: penalty.banShifts,
+      });
+
+      const thiefClient = this.clients.find((c) => c.sessionId === thiefSid);
+      thiefClient?.send("toast", {
+        type: "error",
+        text:
+          penalty.banShifts > 0
+            ? `🚓 اتقبض عليك في سرقة متكررة! غرامة -${actualFine} ج.م + حظر طلب بضاعة لمدة ${penalty.banShifts} شيفت!`
+            : `🚓 ${catcher.name} مسكك! اتغرمت -${actualFine} ج.م ورجّعت الكرتونة!`,
+      });
+      client.send("toast", {
+        type: "success",
+        text: `🚓 بطل! مسكت الحرامي ${thief.name} واسترديت البضاعة (+${actualFine} ج.م تعويض)!`,
+      });
+    });
+
+    this.onMessage("request_fakka", (client, msg: { amount?: number }) => {
+      const p = this.state.players.get(client.sessionId);
+      if (!p) return;
+      const amount = normalizeFakkaAmount(msg?.amount);
+      const store = this.storeControllers.get(p.storeId)?.state;
+      const lot = resolveLotDef(store?.lotId || p.lotId);
+      const rx = p.inStreet ? p.x : lot.doorX;
+      const rz = p.inStreet ? p.z : lot.doorZ;
+      this.fakkaRequests = this.fakkaRequests.filter((r) => r.requesterSessionId !== client.sessionId);
+      this.fakkaSeq += 1;
+      const rewards = FAKKA_REWARDS[amount];
+      const rec: FakkaRequestRecord = {
+        id: `fak_${this.fakkaSeq}`,
+        requesterSessionId: client.sessionId,
+        requesterName: p.name,
+        storeId: p.storeId,
+        shopName: store?.shopName || "سوبر ماركت",
+        amount,
+        rewardCash: rewards.helperBonus,
+        x: Number(rx.toFixed(2)),
+        z: Number(rz.toFixed(2)),
+        createdAt: Date.now(),
+      };
+      this.fakkaRequests.push(rec);
+      p.requestingFakka = true;
+      p.fakkaAmount = amount;
+      this.syncFakkaRequestsJson();
+      this.broadcast("fakka_requested", rec);
+      this.broadcast("toast", {
+        type: "info",
+        text: `🪙 ${p.name} محتاج فكة ${amount} ج.م! اطلع الشارع فكّ له واكسب +${rewards.helperBonus} ج.م!`,
+      });
+    });
+
+    this.onMessage("cancel_fakka", (client) => {
+      const p = this.state.players.get(client.sessionId);
+      if (!p) return;
+      p.requestingFakka = false;
+      p.fakkaAmount = 0;
+      this.fakkaRequests = this.fakkaRequests.filter((r) => r.requesterSessionId !== client.sessionId);
+      this.syncFakkaRequestsJson();
+    });
+
+    this.onMessage("fulfill_fakka", (client, msg: { requestId?: string }) => {
+      const helper = this.state.players.get(client.sessionId);
+      if (!helper) return;
+      const reqId = String(msg?.requestId || "");
+      const idx = reqId
+        ? this.fakkaRequests.findIndex((r) => r.id === reqId)
+        : this.fakkaRequests.findIndex(
+            (r) => r.requesterSessionId !== client.sessionId && Math.hypot(helper.x - r.x, helper.z - r.z) <= 5.5,
+          );
+      if (idx < 0) {
+        client.send("toast", { type: "info", text: "طلب الفكة ده خلص بالفعل!" });
+        return;
+      }
+      const req = this.fakkaRequests[idx];
+      if (req.requesterSessionId === client.sessionId) {
+        client.send("toast", { type: "info", text: "استنى صاحبك أو زميلك ييجي يفكلك الفكة!" });
+        return;
+      }
+      const reqPlayer = !req.isNpc ? this.state.players.get(req.requesterSessionId) : undefined;
+      const targetX = reqPlayer ? (reqPlayer.inStreet ? reqPlayer.x : req.x) : req.x;
+      const targetZ = reqPlayer ? (reqPlayer.inStreet ? reqPlayer.z : req.z) : req.z;
+      if (Math.hypot(helper.x - targetX, helper.z - targetZ) > 5.8) {
+        client.send("toast", { type: "info", text: "🏃 اطلع الشارع وقرّب من اللي محتاج فكة عشان تفكّ له!" });
+        return;
+      }
+
+      this.fakkaRequests.splice(idx, 1);
+      if (reqPlayer) {
+        reqPlayer.requestingFakka = false;
+        reqPlayer.fakkaAmount = 0;
+      }
+      this.syncFakkaRequestsJson();
+
+      const rewards = FAKKA_REWARDS[req.amount];
+      const helperCtrl = this.storeControllers.get(helper.storeId);
+      helperCtrl?.grantFakkaReward(
+        rewards.helperBonus,
+        rewards.repBonus,
+        rewards.xpBonus,
+        `🪙 فكّ فكة ${req.amount} ج.م لـ ${req.requesterName}`,
+      );
+      if (!req.isNpc && req.storeId !== helper.storeId) {
+        const reqCtrl = this.storeControllers.get(req.storeId);
+        reqCtrl?.grantFakkaReward(
+          rewards.requesterBonus,
+          1,
+          10,
+          `🪙 تم توفير فكة ${req.amount} ج.م بمساعدة ${helper.name}`,
+        );
+      }
+
+      this.broadcast("fakka_fulfilled", {
+        helperName: helper.name,
+        requesterName: req.requesterName,
+        amount: req.amount,
+        reward: rewards.helperBonus,
+      });
+      client.send("toast", {
+        type: "success",
+        text: `🪙 فكّيت ${req.amount} ج.م لـ ${req.requesterName}! (+${rewards.helperBonus} ج.م عمولة و +${rewards.repBonus} سمعة)`,
+      });
+      if (reqPlayer) {
+        const reqClient = this.clients.find((c) => c.sessionId === req.requesterSessionId);
+        reqClient?.send("toast", {
+          type: "success",
+          text: `🪙 ${helper.name} فكّلك ${req.amount} ج.م! (+${rewards.requesterBonus} ج.م)`,
+        });
+      }
+    });
+
     this.onMessage("set_skin", (client, msg: { selectedSkin?: string; skin?: string }) => {
       const p = this.state.players.get(client.sessionId);
       if (!p) return;
@@ -549,6 +786,12 @@ export class ShopRoom extends Room<ShopRoomState> {
     const leaving = this.state.players.get(client.sessionId);
     if (leaving) {
       leaving.holdingTrolley = false;
+      leaving.isThief = false;
+      leaving.requestingFakka = false;
+      this.activeThefts.delete(client.sessionId);
+      this.syncActiveThiefAlertsJson();
+      this.fakkaRequests = this.fakkaRequests.filter((r) => r.requesterSessionId !== client.sessionId);
+      this.syncFakkaRequestsJson();
       const ctrl = this.storeControllers.get(leaving.storeId);
       ctrl?.dropHeldBoxForSession(client.sessionId);
       ctrl?.persistGroup(true);
@@ -722,6 +965,75 @@ export class ShopRoom extends Room<ShopRoomState> {
       ctrl.tick(dt, weights.get(storeId) ?? 1.0);
     }
 
+    // Track active thief chase expirations & safe return to own store
+    const nowMs = Date.now();
+    let theftsChanged = false;
+    for (const [thiefSid, alert] of Array.from(this.activeThefts.entries())) {
+      const thief = this.state.players.get(thiefSid);
+      const returnedHome = Boolean(thief && !thief.inStreet && thief.viewingStoreId === thief.storeId);
+      if (!thief || nowMs >= alert.expiresAt || returnedHome) {
+        this.activeThefts.delete(thiefSid);
+        theftsChanged = true;
+        if (thief) {
+          thief.isThief = false;
+          thief.thiefTargetStoreId = "";
+          thief.thiefExpiresAt = 0;
+          const thiefClient = this.clients.find((c) => c.sessionId === thiefSid);
+          thiefClient?.send("toast", {
+            type: "success",
+            text: `😈 هربت بالكرتونة المسروقة (${alert.productLabelAr})! تقدر ترصها في محلك دلوقتي!`,
+          });
+        }
+        for (const c of this.clients) {
+          const pl = this.state.players.get(c.sessionId);
+          if (pl && pl.storeId === alert.victimStoreId) {
+            c.send("toast", {
+              type: "error",
+              text: `💨 الحرامي ${alert.thiefName} هرب بكرتونة ${alert.productLabelAr}!`,
+            });
+          }
+        }
+      }
+    }
+    if (theftsChanged) {
+      this.syncActiveThiefAlertsJson();
+    }
+
+    // Periodic friendly street NPC Fakka request so solo players can also step outside to break change
+    this.npcFakkaAccum += dt;
+    if (this.npcFakkaAccum >= 32_000) {
+      this.npcFakkaAccum = 0;
+      const hasOpen = openSummaries.length > 0;
+      if (hasOpen && this.fakkaRequests.length === 0) {
+        this.fakkaSeq += 1;
+        const amounts = [50, 100, 200] as const;
+        const amt = amounts[Math.floor(Math.random() * amounts.length)];
+        const rewards = FAKKA_REWARDS[amt];
+        const spots: Array<[number, number, string]> = [
+          [-3.2, 2.2, "عمّ صابر (عايز فكة)"],
+          [3.6, 2.4, "مدام سعاد (عايزة فكة)"],
+          [0, 5.2, "الأسطى كريم (عايز فكة)"],
+        ];
+        const [sx, sz, sname] = spots[Math.floor(Math.random() * spots.length)];
+        const npcReq: FakkaRequestRecord = {
+          id: `fak_${this.fakkaSeq}`,
+          requesterSessionId: "__npc__",
+          requesterName: sname,
+          storeId: "",
+          shopName: "شارع النصر",
+          amount: amt,
+          rewardCash: rewards.helperBonus,
+          x: sx,
+          z: sz,
+          isNpc: true,
+          createdAt: Date.now(),
+        };
+        this.fakkaRequests.push(npcReq);
+        this.syncFakkaRequestsJson();
+        this.broadcast("fakka_requested", npcReq);
+      }
+    }
+
     // Deterministic synchronized city traffic light cycle
     this.trafficElapsedMs += dt;
     const nextLight = stepTrafficCyclePhase(this.trafficElapsedMs);
@@ -773,6 +1085,95 @@ export class ShopRoom extends Room<ShopRoomState> {
     this.state.cityPedestriansJson = JSON.stringify(this.cityPeds);
   }
 
+  private handlePlayerSteal(
+    client: Client,
+    targetStoreId: string,
+    source: "outside" | "inside",
+    boxOrFurnId?: string,
+  ) {
+    if (!this.state.thiefModeEnabled) {
+      client.send("toast", { type: "info", text: "🔒 مود الحرامي غير مفعّل في الغرفة دي — الهوست يقدر يشغله!" });
+      return;
+    }
+    const thief = this.state.players.get(client.sessionId);
+    if (!thief) return;
+    const victimCtrl = this.storeControllers.get(targetStoreId);
+    const thiefCtrl = this.storeControllers.get(thief.storeId);
+    if (!victimCtrl || !thiefCtrl) return;
+    if (victimCtrl.state.storeId === thiefCtrl.state.storeId) {
+      client.send("toast", {
+        type: "info",
+        text: "🕵️ السرقة متاحة من محلات المنافسين التانية فقط! (ادخل بمحل منافس عشان تسرق وتحتفظ بالبضاعة)",
+      });
+      return;
+    }
+    if (thief.isThief || thiefCtrl.state.heldBoxes.has(client.sessionId)) {
+      client.send("toast", { type: "error", text: "📦 في إيدك كرتونة بالفعل! فضّي إيدك أو اهرب لمحلك الأول!" });
+      return;
+    }
+
+    const stolen =
+      source === "outside"
+        ? victimCtrl.stealSidewalkBox(boxOrFurnId)
+        : victimCtrl.stealInteriorBox(boxOrFurnId);
+    if (!stolen) {
+      client.send("toast", { type: "info", text: "📦 مفيش كراتين أو بضاعة متاحة للسرقة هنا دلوقتي!" });
+      return;
+    }
+
+    thiefCtrl.grantStolenHeldBox(client.sessionId, stolen);
+    const now = Date.now();
+    const expiresAt = now + THIEF_CHASE_DURATION_MS;
+    thief.isThief = true;
+    thief.thiefTargetStoreId = victimCtrl.state.storeId;
+    thief.thiefExpiresAt = expiresAt;
+
+    const alert: ThiefAlertRecord & {
+      box: { productId: string; labelAr: string; emoji: string; units: number; maxUnits: number };
+    } = {
+      thiefSessionId: client.sessionId,
+      thiefName: thief.name,
+      thiefStoreId: thiefCtrl.state.storeId,
+      victimStoreId: victimCtrl.state.storeId,
+      victimShopName: victimCtrl.state.shopName,
+      productLabelAr: stolen.labelAr,
+      stolenValue: stolen.value,
+      source,
+      startedAt: now,
+      expiresAt,
+      box: stolen,
+    };
+    this.activeThefts.set(client.sessionId, alert);
+    this.syncActiveThiefAlertsJson();
+
+    this.broadcast("thief_alert", {
+      thiefSessionId: alert.thiefSessionId,
+      thiefName: alert.thiefName,
+      thiefStoreId: alert.thiefStoreId,
+      victimStoreId: alert.victimStoreId,
+      victimShopName: alert.victimShopName,
+      productLabelAr: alert.productLabelAr,
+      stolenValue: alert.stolenValue,
+      source: alert.source,
+      startedAt: alert.startedAt,
+      expiresAt: alert.expiresAt,
+    });
+
+    client.send("toast", {
+      type: "success",
+      text: `🕵️ سرقت كرتونة ${stolen.emoji} ${stolen.labelAr} من «${victimCtrl.state.shopName}»! اهرب لمحلك بسرعة!`,
+    });
+  }
+
+  private syncActiveThiefAlertsJson() {
+    const list: ThiefAlertRecord[] = Array.from(this.activeThefts.values()).map(({ box: _b, ...rest }) => rest);
+    this.state.activeThiefAlertsJson = JSON.stringify(list);
+  }
+
+  private syncFakkaRequestsJson() {
+    this.state.fakkaRequestsJson = JSON.stringify(this.fakkaRequests);
+  }
+
   private refreshLeaderboardAndDirectory() {
     const summaries: CityStoreSummary[] = [];
     const usedLots = new Set<string>();
@@ -797,6 +1198,7 @@ export class ShopRoom extends Room<ShopRoomState> {
       cityRoomKey: this.state.cityRoomKey,
       inviteCode: primary?.inviteCode || this.state.cityRoomKey,
       cityName: this.state.cityName,
+      thiefModeEnabled: Boolean(this.state.thiefModeEnabled),
       stores: summaries,
       availableLots,
     });

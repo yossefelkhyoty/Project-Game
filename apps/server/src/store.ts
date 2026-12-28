@@ -44,6 +44,9 @@ export interface PersistedSupermarketData {
   weeklyQuests?: WeeklyQuestRecord[];
   claimedWeeklyQuestIds?: string[];
   missingComments?: MissingCommentRecord[];
+  theftOffenseCount?: number;
+  orderBanShiftsLeft?: number;
+  fakkaCompletedCount?: number;
   floorTheme?: string;
   wallTheme?: string;
   decorProps?: string[];

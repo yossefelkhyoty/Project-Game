@@ -108,10 +108,20 @@ export interface CriticalAlertInput {
   thief: {
     active: boolean;
     customerId?: string;
+    playerThiefSessionId?: string;
+    customMessageAr?: string;
     sectionNameAr?: string;
     directionArrow?: string;
     directionLabelAr?: string;
     offScreen?: boolean;
+  };
+  fakka?: {
+    active: boolean;
+    requesterName?: string;
+    amount?: number;
+    rewardCash?: number;
+    requestId?: string;
+    canExitToStreet?: boolean;
   };
   electricity: {
     powerCut: boolean;
@@ -122,9 +132,10 @@ export interface CriticalAlertInput {
 }
 
 export interface AlertBannerCallbacks {
-  onCatchThief: (customerId?: string) => void;
+  onCatchThief: (customerId?: string, playerThiefSessionId?: string) => void;
   onFixBreaker: () => void;
   onOpenMarketFinance: () => void;
+  onGoOutFakka?: (requestId?: string) => void;
 }
 
 /**
@@ -162,19 +173,26 @@ export class AlertBannerSystem {
     // 1) Thief / Shoplifter Alert
     if (input.thief.active) {
       this.vignetteEl.classList.add("active-thief");
-      const thiefKey = input.thief.customerId || "event_shoplifter";
+      const thiefKey = input.thief.playerThiefSessionId || input.thief.customerId || "event_shoplifter";
       if (this.lastThiefKey !== thiefKey) {
         this.lastThiefKey = thiefKey;
-        audioManager.playSirenBlip();
+        if (input.thief.playerThiefSessionId) {
+          audioManager.playThiefAlarm();
+        } else {
+          audioManager.playSirenBlip();
+        }
       }
       const section = input.thief.sectionNameAr || "البضاعة";
       const dirHtml = input.thief.directionArrow
         ? `<span class="crit-dir-badge">${input.thief.directionArrow} ${input.thief.offScreen ? `اتجه ${input.thief.directionLabelAr || ""}` : input.thief.directionLabelAr || "قريب"}</span>`
         : "";
+      const alertText =
+        input.thief.customMessageAr ||
+        `🚨 تحذير! حرامي يحاول سرقة ${section} — اقبض عليه [E]!`;
       blocks.push(`
         <div class="crit-alert-pill is-thief" role="alert">
           <div style="display:flex; align-items:center; gap:8px; flex:1; min-width:0; flex-wrap:wrap;">
-            <span style="font-weight:900; font-size:13px;">🚨 تحذير! حرامي يحاول سرقة ${section} — اقبض عليه [E]!</span>
+            <span style="font-weight:900; font-size:13px;">${alertText}</span>
             ${dirHtml}
           </div>
           <button type="button" class="clay-btn btn-mustard" id="btn-crit-catch-thief" style="padding:4px 12px; font-size:11.5px; white-space:nowrap;">
@@ -185,6 +203,20 @@ export class AlertBannerSystem {
     } else {
       this.vignetteEl.classList.remove("active-thief");
       this.lastThiefKey = "";
+    }
+
+    // 1b) Fakka (Change) Request Alert
+    if (input.fakka?.active) {
+      blocks.push(`
+        <div class="crit-alert-pill is-power" role="status">
+          <div style="display:flex; align-items:center; gap:8px; flex:1; min-width:0;">
+            <span style="font-weight:900; font-size:12.5px;">🪙 ${input.fakka.requesterName || "لاعب"} محتاج فكة ${input.fakka.amount || 100} ج.م! (عمولة +${input.fakka.rewardCash || 35} ج.م)</span>
+          </div>
+          <button type="button" class="clay-btn btn-mint" id="btn-crit-fakka-go" style="padding:4px 12px; font-size:11.5px; white-space:nowrap;">
+            ${input.fakka.canExitToStreet ? "🏃 اطلع الشارع أفكّ له" : "🪙 فكّ الآن [E]"}
+          </button>
+        </div>
+      `);
     }
 
     // 2) Electricity Outage / Unpaid Bill Alert
@@ -240,7 +272,10 @@ export class AlertBannerSystem {
     this.layerEl.innerHTML = html;
 
     document.getElementById("btn-crit-catch-thief")?.addEventListener("click", () => {
-      this.callbacks.onCatchThief(input.thief.customerId);
+      this.callbacks.onCatchThief(input.thief.customerId, input.thief.playerThiefSessionId);
+    });
+    document.getElementById("btn-crit-fakka-go")?.addEventListener("click", () => {
+      this.callbacks.onGoOutFakka?.(input.fakka?.requestId);
     });
     document.getElementById("btn-crit-fix-power")?.addEventListener("click", () => {
       this.callbacks.onFixBreaker();
