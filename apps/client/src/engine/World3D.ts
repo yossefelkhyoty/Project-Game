@@ -309,6 +309,8 @@ export class World3D {
   private readonly tmpGroundPt = new THREE.Vector3();
   private readonly frameColliders: CollisionBox[] = [];
   private shadowUpdateAccum = 0;
+  private hudUpdateAccum = 0;
+  private labelUpdateAccum = 0;
   private playerBoxArrow?: THREE.Group;
   private lastManualLookAt = -10000;
   private inputForwardness = 0;
@@ -353,7 +355,7 @@ export class World3D {
     );
     this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
     this.renderer.shadowMap.enabled = mobile ? QUALITY.mobileShadows : QUALITY.desktopShadows;
-    this.renderer.shadowMap.type = mobile ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.shadowMap.autoUpdate = false;
     this.renderer.shadowMap.needsUpdate = true;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -617,8 +619,9 @@ export class World3D {
   public syncFakkaMarkers(
     requests: import("@mashro3/shared/types").FakkaRequestRecord[],
     mySessionId: string,
+    myStoreId = "",
   ) {
-    this.street.syncFakkaMarkers(requests, mySessionId);
+    this.street.syncFakkaMarkers(requests, mySessionId, myStoreId);
   }
 
   public syncTrafficLightPhase(phase: string) {
@@ -2887,7 +2890,11 @@ export class World3D {
     // Advance every animated character rig in the scene (player, walkers, remotes)
     this.playerRig?.update(dt);
     for (const w of this.streetWalkers) {
-      w.obj.update(dt);
+      const dx = w.obj.position.x - this.playerPos.x;
+      const dz = w.obj.position.z - this.playerPos.z;
+      if (dx * dx + dz * dz <= 1444) {
+        w.obj.update(dt);
+      }
     }
     // Smooth ~90ms buffered remote player interpolation & locomotion animation
     const frameNow = performance.now();
@@ -2921,13 +2928,22 @@ export class World3D {
     }
 
     this.shadowUpdateAccum += dt;
-    if (this.renderer.shadowMap.enabled && this.shadowUpdateAccum >= 0.12) {
+    if (this.renderer.shadowMap.enabled && this.shadowUpdateAccum >= 0.25) {
       this.shadowUpdateAccum = 0;
       this.renderer.shadowMap.needsUpdate = true;
     }
 
-    this.callbacks.onHud?.(this.getHudState());
-    updateFloatingLabelsForCamera(this.camera);
+    this.hudUpdateAccum += dt;
+    if (this.hudUpdateAccum >= 0.085) {
+      this.hudUpdateAccum = 0;
+      this.callbacks.onHud?.(this.getHudState());
+    }
+
+    this.labelUpdateAccum += dt;
+    if (this.labelUpdateAccum >= 0.1) {
+      this.labelUpdateAccum = 0;
+      updateFloatingLabelsForCamera(this.camera);
+    }
     this.renderer.render(this.scene, this.camera);
   };
 

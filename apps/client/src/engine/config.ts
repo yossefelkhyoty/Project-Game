@@ -52,7 +52,7 @@ const SHARED_MOVEMENT: Omit<MovementTuning, "walkSpeed" | "jogSpeed" | "sprintSp
   gravity: 24,
   groundSnap: 0.28,
   fixedStep: 1 / 60,
-  maxSubSteps: 5,
+  maxSubSteps: 3,
   slideIterations: 2,
 };
 
@@ -124,8 +124,8 @@ export const TOUCH = {
 } as const;
 
 export const QUALITY = {
-  desktopPixelRatio: 2,
-  mobilePixelRatio: 1.6,
+  desktopPixelRatio: 1.5,
+  mobilePixelRatio: 1.2,
   desktopShadows: true,
   mobileShadows: true,
 } as const;

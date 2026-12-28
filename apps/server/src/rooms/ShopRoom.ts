@@ -523,8 +523,8 @@ export class ShopRoom extends Room<ShopRoomState> {
         return;
       }
       const req = this.fakkaRequests[idx];
-      if (req.requesterSessionId === client.sessionId) {
-        client.send("toast", { type: "info", text: "استنى صاحبك أو زميلك ييجي يفكلك الفكة!" });
+      if (req.requesterSessionId === client.sessionId || (req.storeId && req.storeId === helper.storeId)) {
+        client.send("toast", { type: "info", text: "روح فكّ عند محل أو لاعب من الفريق التاني!" });
         return;
       }
       const reqPlayer = !req.isNpc ? this.state.players.get(req.requesterSessionId) : undefined;
@@ -548,15 +548,15 @@ export class ShopRoom extends Room<ShopRoomState> {
         rewards.helperBonus,
         rewards.repBonus,
         rewards.xpBonus,
-        `🪙 فكّ فكة ${req.amount} ج.م لـ ${req.requesterName}`,
+        `🪙 فكّ فكة ${req.amount} ج.م مع ${req.shopName || req.requesterName}`,
       );
-      if (!req.isNpc && req.storeId !== helper.storeId) {
+      if (req.storeId && req.storeId !== helper.storeId) {
         const reqCtrl = this.storeControllers.get(req.storeId);
         reqCtrl?.grantFakkaReward(
           rewards.requesterBonus,
           1,
           10,
-          `🪙 تم توفير فكة ${req.amount} ج.م بمساعدة ${helper.name}`,
+          `🪙 تم توفير فكة ${req.amount} ج.م عن طريق ${helper.name}`,
         );
       }
 
@@ -999,12 +999,44 @@ export class ShopRoom extends Room<ShopRoomState> {
       this.syncActiveThiefAlertsJson();
     }
 
-    // Periodic friendly street NPC Fakka request so solo players can also step outside to break change
+    // Team-vs-team / street Fakka requests:
+    // If rival teams exist in the city, automatically advertise Fakka windows at rival storefronts
+    // so teams can walk over to each other and break change ("تروح تفك منهم").
+    // If playing solo (1 store), spawn a friendly street NPC Fakka request periodically.
     this.npcFakkaAccum += dt;
-    if (this.npcFakkaAccum >= 32_000) {
+    if (this.npcFakkaAccum >= 22_000) {
       this.npcFakkaAccum = 0;
-      const hasOpen = openSummaries.length > 0;
-      if (hasOpen && this.fakkaRequests.length === 0) {
+      const allStores = Array.from(this.storeControllers.values());
+      if (allStores.length >= 2 && this.fakkaRequests.length < 3) {
+        for (const stCtrl of allStores) {
+          const alreadyHas = this.fakkaRequests.some((r) => r.storeId === stCtrl.state.storeId);
+          if (alreadyHas) continue;
+          const lot = resolveLotDef(stCtrl.state.lotId);
+          const sideX = lot.doorX + (lot.rotY === 0 ? 2.1 : -2.1);
+          const sideZ = lot.doorZ + (lot.rotY === 0 ? 0.9 : -0.9);
+          const amounts = [50, 100, 200] as const;
+          const amt = amounts[Math.floor(Math.random() * amounts.length)];
+          const rewards = FAKKA_REWARDS[amt];
+          this.fakkaSeq += 1;
+          const storeReq: FakkaRequestRecord = {
+            id: `fak_${this.fakkaSeq}`,
+            requesterSessionId: `__store_${stCtrl.state.storeId}`,
+            requesterName: `كاشير ${stCtrl.state.shopName}`,
+            storeId: stCtrl.state.storeId,
+            shopName: stCtrl.state.shopName,
+            amount: amt,
+            rewardCash: rewards.helperBonus,
+            x: Number(sideX.toFixed(2)),
+            z: Number(sideZ.toFixed(2)),
+            isNpc: false,
+            createdAt: Date.now(),
+          };
+          this.fakkaRequests.push(storeReq);
+          this.syncFakkaRequestsJson();
+          this.broadcast("fakka_requested", storeReq);
+          break;
+        }
+      } else if (openSummaries.length > 0 && this.fakkaRequests.length === 0) {
         this.fakkaSeq += 1;
         const amounts = [50, 100, 200] as const;
         const amt = amounts[Math.floor(Math.random() * amounts.length)];
