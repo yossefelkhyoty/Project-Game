@@ -42,6 +42,7 @@ import type {
   PlacedFurnitureRecord,
   PlotSnapshot,
   ProductMarketInsight,
+  PublicChatMessage,
   RoleId,
   ShiftSummary,
   ThiefAlertRecord,
@@ -566,12 +567,25 @@ export class GameUiController {
   private computeHudStructSig(): string {
     if (!this.joined) return "lobby";
     const s = this.shopState;
+    const publicChat = (s.publicChat as PublicChatMessage[] | undefined) || [];
+    const lastChatId = publicChat.length > 0 ? publicChat[publicChat.length - 1]?.id || "" : "";
+    let queuedCount = 0;
+    let checkingOutCount = 0;
+    for (const c of this.simCustomers) {
+      if (c.state === "queued") queuedCount += 1;
+      else if (c.state === "checking_out") checkingOutCount += 1;
+    }
+    const deliveryTimerSig = this.marketOsOpen
+      ? this.deliveries.map((d) => `${d.id}:${Math.max(0, Math.ceil(d.secondsLeft))}`).join(",")
+      : "";
     return [
       this.mode,
       this.cinematicActive,
       this.panelCollapsed,
       this.tasksCollapsed,
       this.marketOsOpen,
+      this.publicChatOpen,
+      `${publicChat.length}:${lastChatId}`,
       this.cashierCustomerId || "",
       this.activeFurnitureId || "",
       this.competitionBoardOpen,
@@ -590,7 +604,9 @@ export class GameUiController {
       Number(s.marketingBoostSecondsLeft || 0) > 0,
       Number(s.level || 1),
       this.simCustomers.length,
+      `${queuedCount}:${checkingOutCount}`,
       this.deliveries.length,
+      deliveryTimerSig,
       this.sidewalkBoxes.length,
       this.heldBox?.productId || "",
       this.heldBox?.units ?? 0,
@@ -683,7 +699,7 @@ export class GameUiController {
     this.hoverEl.style.display = "block";
   }
 
-  public showToast(text: string, type: "info" | "success" | "error" = "info") {
+  public showToast(text: string, type: "info" | "success" | "warning" | "error" = "info") {
     const key = `${type}:${text}`;
     const lastShow = recentToasts.get(key) || 0;
     const now = Date.now();
@@ -1648,7 +1664,9 @@ export class GameUiController {
                   ? "المخبز"
                   : f.kind === "dept_deli_cheese"
                     ? "ركن الأجبان"
-                    : "الرفوف";
+                    : f.kind === "dept_butcher_fish"
+                      ? "ركن اللحوم والأسماك"
+                      : "الرفوف";
         }
       }
     }
@@ -1920,10 +1938,16 @@ export class GameUiController {
     this.root.querySelectorAll<HTMLElement>("[data-copy-invite]").forEach((btn) => {
       btn.onclick = () => {
         const code = btn.dataset.copyInvite || "";
-        const url = `${window.location.origin}${window.location.pathname}?join=${encodeURIComponent(code)}`;
+        const thiefSuffix = net.hostThiefMode ? "&thief=1" : "";
+        const url = `${window.location.origin}${window.location.pathname}?join=${encodeURIComponent(code)}${thiefSuffix}`;
         navigator.clipboard?.writeText(url).catch(() => {});
         sfx.playSuccess();
-        this.showToast(`📋 تم نسخ كود ورابط الدعوة: ${code}`, "success");
+        this.showToast(
+          net.hostThiefMode
+            ? `🔗 تم نسخ رابط الدعوة + مود الحرامي 🕵️ (${code})`
+            : `📋 تم نسخ كود ورابط الدعوة: ${code}`,
+          "success",
+        );
       };
     });
 

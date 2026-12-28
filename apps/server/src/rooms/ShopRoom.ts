@@ -10,6 +10,7 @@ import {
   clamp,
   computeStoreBuildingFootprint,
   computeStorePedestrianWeight,
+  getFurnitureWorldCenter,
   isRivalLotId,
   normalizeFakkaAmount,
   normalizeInviteCode,
@@ -406,6 +407,13 @@ export class ShopRoom extends Room<ShopRoomState> {
       const thief = this.state.players.get(thiefSid);
       if (!thief || !thief.isThief || thiefSid === client.sessionId) {
         client.send("toast", { type: "info", text: "الحرامي مش موجود أو هرب بالفعل!" });
+        return;
+      }
+      if (Boolean(catcher.inStreet) !== Boolean(thief.inStreet)) {
+        client.send("toast", {
+          type: "info",
+          text: "🏃 الحرامي في مكان تاني (جوا أو برا المحل) — اطلعه وامسكه!",
+        });
         return;
       }
       const dist = Math.hypot(catcher.x - thief.x, catcher.z - thief.z);
@@ -1142,6 +1150,43 @@ export class ShopRoom extends Room<ShopRoomState> {
     if (thief.isThief || thiefCtrl.state.heldBoxes.has(client.sessionId)) {
       client.send("toast", { type: "error", text: "📦 في إيدك كرتونة بالفعل! فضّي إيدك أو اهرب لمحلك الأول!" });
       return;
+    }
+
+    const victimLot = resolveLotDef(victimCtrl.state.lotId);
+    if (source === "outside") {
+      if (!thief.inStreet) {
+        client.send("toast", { type: "info", text: "🏃 اطلع الشارع عند رصيف المحل الأول!" });
+        return;
+      }
+      const fpBoxes = computeStoreBuildingFootprint(10);
+      const boxZone = storeLocalToWorld(4.95, fpBoxes.frontWallZ + 1.35, victimLot);
+      if (Math.hypot(thief.x - boxZone.x, thief.z - boxZone.z) > 7.5) {
+        client.send("toast", { type: "info", text: "🏃 قرّب من كراتين الرصيف الأول عشان تسرقها!" });
+        return;
+      }
+    } else {
+      if (thief.inStreet || thief.viewingStoreId !== victimCtrl.state.storeId) {
+        client.send("toast", { type: "info", text: "🏃 ادخل جوا محل المنافس الأول عشان تسرق من الرفوف!" });
+        return;
+      }
+      const targetFurn =
+        boxOrFurnId && boxOrFurnId !== "__backroom__"
+          ? victimCtrl.state.furniture.get(boxOrFurnId)
+          : undefined;
+      if (targetFurn) {
+        const localPt = getFurnitureWorldCenter(targetFurn, victimCtrl.state.gridSize);
+        const worldPt = storeLocalToWorld(localPt.x, localPt.z, victimLot);
+        if (Math.hypot(thief.x - worldPt.x, thief.z - worldPt.z) > 6.5) {
+          client.send("toast", { type: "info", text: "🏃 قرّب من الرف أو الثلاجة الأول عشان تسرق!" });
+          return;
+        }
+      } else {
+        const maxRadius = victimCtrl.state.gridSize * 0.9 + 6;
+        if (Math.hypot(thief.x - victimLot.originX, thief.z - victimLot.originZ) > maxRadius) {
+          client.send("toast", { type: "info", text: "🏃 قرّب من بضاعة المحل الأول عشان تسرق!" });
+          return;
+        }
+      }
     }
 
     const stolen =

@@ -476,6 +476,7 @@ export function renderShelfInspectModal(opts: {
     dept_produce_scale: "⚖️ قسم الفاكهة والميزان",
     dept_bakery_oven: "🥖 قسم المخبز والفرن البلدي",
     dept_deli_cheese: "🧀 ركن الأجبان والزيتون (ديلي)",
+    dept_butcher_fish: "🥩 ثلاجة اللحوم والدواجن والأسماك",
     dept_coffee_slushie: "🥤 ركن القهوة والسلاش",
   };
   const modalTitle = titleMap[f.kind] || "🗄️ الرف";
@@ -489,7 +490,7 @@ export function renderShelfInspectModal(opts: {
             <div>
               <h3 style="font-weight:900; color:#1F4B4F; margin:0; font-size:16px;">${modalTitle}</h3>
               <div style="font-size:11px; color:#5a7577; font-weight:800;">
-                ${totalCount}/${totalCap} · ${f.kind === "fridge_double" ? "ألبان ومشروبات" : f.kind === "stand_produce" ? "خضار وفواكه" : "بقالة وسناكس"}
+                ${totalCount}/${totalCap} · ${f.kind === "fridge_double" ? "ألبان ومشروبات" : f.kind === "stand_produce" ? "خضار وفواكه" : f.kind === "dept_butcher_fish" ? "لحوم ودواجن وأسماك" : f.kind === "dept_deli_cheese" ? "أجبان وزيتون" : "بقالة وسناكس"}
               </div>
             </div>
           </div>

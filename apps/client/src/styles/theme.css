@@ -762,6 +762,12 @@ body,
   border-color: #7fbfb0;
 }
 
+.toast-item.warning {
+  background: #fff5db;
+  color: #7a4b07;
+  border-color: #e8b04b;
+}
+
 .toast-close-btn {
   pointer-events: auto;
   border: none;

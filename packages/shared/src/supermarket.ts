@@ -271,19 +271,37 @@ export const MARKET_PRODUCTS: MarketProductDef[] = [
   extra("dettol_liquid", "مطهر ديتول 500مل", "🩺", "shelf", "cleaning", 480, 12, 50, "#995c26"),
   extra("fairy_dish", "سائل أطباق فيري ليمون", "🍋", "shelf", "cleaning", 320, 12, 34, "#67bd45"),
   // High-Margin Specialty Perishables & Ice Cream (3)
-  extra("croissant_fresh", "كرواسون زبدة طازج", "🥐", "shelf", "essentials", 144, 12, 24, "#e8b04b"),
-  extra("espresso_cup", "إسبريسو وكابتشينو طازج", "☕", "shelf", "essentials", 180, 12, 30, "#7b4b2a"),
-  extra("ice_cream_cup", "آيس كريم جيلاتو فانيليا", "🍨", "fridge", "essentials", 168, 12, 28, "#f07a5b"),
+  {
+    ...extra("croissant_fresh", "كرواسون زبدة طازج", "🥐", "shelf", "essentials", 144, 12, 24, "#e8b04b"),
+    categoryId: "bakery",
+  },
+  {
+    ...extra("espresso_cup", "إسبريسو وكابتشينو طازج", "☕", "shelf", "essentials", 180, 12, 30, "#7b4b2a"),
+    categoryId: "coffee",
+  },
+  {
+    ...extra("ice_cream_cup", "آيس كريم جيلاتو فانيليا", "🍨", "fridge", "essentials", 168, 12, 28, "#f07a5b"),
+    categoryId: "ice_cream",
+  },
   // Egyptian Ice Cream Line (4)
   extra("kimo_kono", "كيمو كونو فانيليا وشوكولاتة", "🍦", "fridge", "drinks", 120, 12, 18, "#1e4b8f"),
   extra("mega_icecream", "ميجا آيس كريم شوكولاتة", "🍫", "fridge", "drinks", 216, 12, 32, "#6e3e24"),
   extra("dolphin_mango", "دولفين استيك مانجو", "🥭", "fridge", "drinks", 84, 12, 12, "#f2a322"),
   extra("nestle_family_tub", "علبة آيس كريم عائلي نستله", "🍨", "fridge", "dairy", 360, 8, 75, "#d83b3e"),
   // Egyptian Bakery Line (4)
-  extra("baladi_bread", "عيش بلدي طازج (ربطة)", "🫓", "shelf", "essentials", 96, 12, 15, "#d8aa72"),
-  extra("fino_bread", "عيش فينو طازج (كيس)", "🥖", "shelf", "essentials", 120, 12, 18, "#e6b462"),
+  {
+    ...extra("baladi_bread", "عيش بلدي طازج (ربطة)", "🫓", "shelf", "essentials", 96, 12, 15, "#d8aa72"),
+    categoryId: "bakery",
+  },
+  {
+    ...extra("fino_bread", "عيش فينو طازج (كيس)", "🥖", "shelf", "essentials", 120, 12, 18, "#e6b462"),
+    categoryId: "bakery",
+  },
   extra("molto_croissant", "مولتو شوكولاتة", "🥐", "shelf", "snacks", 72, 12, 11, "#f2c230"),
-  extra("richbake_sesame", "سميط وبقسماط ريتش بيك", "🥨", "shelf", "essentials", 180, 12, 28, "#c78542"),
+  {
+    ...extra("richbake_sesame", "سميط وبقسماط ريتش بيك", "🥨", "shelf", "essentials", 180, 12, 28, "#c78542"),
+    categoryId: "bakery",
+  },
   // Licensed Core & Produce Shortcuts
   extra("rani_juice", "عصير راني حبيبات", "🍊", "fridge", "drinks", 160, 16, 16, "#f08e2d"),
   extra("chipsy_bag", "كيس شيبسي", "🥔", "shelf", "snacks", 80, 16, 9, "#e63e32"),
@@ -296,6 +314,7 @@ export const MARKET_PRODUCTS: MarketProductDef[] = [
     emoji: "🍎",
     category: "produce",
     department: "essentials",
+    categoryId: "produce",
     wholesaleCost: 15,
     wholesaleBoxCost: 150,
     recommendedPrice: 28,
@@ -308,6 +327,7 @@ export const MARKET_PRODUCTS: MarketProductDef[] = [
     emoji: "🍌",
     category: "produce",
     department: "essentials",
+    categoryId: "produce",
     wholesaleCost: 12,
     wholesaleBoxCost: 120,
     recommendedPrice: 22,
@@ -320,6 +340,7 @@ export const MARKET_PRODUCTS: MarketProductDef[] = [
     emoji: "🍊",
     category: "produce",
     department: "essentials",
+    categoryId: "produce",
     wholesaleCost: 8,
     wholesaleBoxCost: 96,
     recommendedPrice: 15,
@@ -332,6 +353,7 @@ export const MARKET_PRODUCTS: MarketProductDef[] = [
     emoji: "🍅",
     category: "produce",
     department: "essentials",
+    categoryId: "produce",
     wholesaleCost: 7,
     wholesaleBoxCost: 84,
     recommendedPrice: 14,

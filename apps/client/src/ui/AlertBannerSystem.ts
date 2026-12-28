@@ -267,8 +267,9 @@ export class AlertBannerSystem {
     }
 
     const html = blocks.join("");
-    if (html === this.lastRenderedHtml) return;
-    this.lastRenderedHtml = html;
+    const renderSig = `${html}||${input.thief.customerId || ""}|${input.thief.playerThiefSessionId || ""}|${input.fakka?.requestId || ""}`;
+    if (renderSig === this.lastRenderedHtml) return;
+    this.lastRenderedHtml = renderSig;
     this.layerEl.innerHTML = html;
 
     document.getElementById("btn-crit-catch-thief")?.addEventListener("click", () => {

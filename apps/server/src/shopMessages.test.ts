@@ -2,6 +2,12 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import type { Client } from "colyseus";
+import {
+  HIDDEN_LEGACY_ORDER_IDS,
+  checkProductOrderAccess,
+  getProductCategoryId,
+} from "@mashro3/shared";
+import { gameStore, ensureSupermarketData } from "./store";
 import { StoreController, type StoreRoomBridge } from "./rooms/StoreController";
 import { StoreState } from "./rooms/StoreSchemas";
 import { STORE_MESSAGE_TYPES } from "./rooms/shopMessageTypes";
@@ -259,5 +265,56 @@ describe("StoreController unlock_category handler", () => {
     controller.grantFakkaReward(35, 2, 20, "فكة 100 ج.م");
     assert.equal(state.cash, cashBeforeFakka + 35);
     assert.equal(state.meta.fakkaCompletedCount, 1);
+  });
+
+  it("never assigns or requests locked-category or hidden legacy products at Lv 1, and unlocks meat demand once licensed + equipped", () => {
+    const group = gameStore.createGroup("Lv1 Demand Guard");
+    const sm = ensureSupermarketData(group);
+    assert.equal(sm.storageBoxes.baladi_beef || 0, 0);
+    assert.equal(sm.storageBoxes.apple_fresh || 0, 0);
+    assert.equal(sm.storageBoxes.baladi_bread || 0, 0);
+
+    const { controller, state, client } = createTestController();
+    controller.initFromGroupAndPlot(group);
+    // Simulate shift 2 after opening window to exercise activePool + trend selection
+    state.shiftNumber = 2;
+    state.cash = 10_000;
+
+    const internal = controller as unknown as {
+      spawnCustomerAgent: () => void;
+      getCustomerDemandPool: () => Array<{ id: string }>;
+      exportFurnitureList: () => Array<{ kind: string }>;
+    };
+
+    for (let s = 0; s < 5; s++) {
+      controller.handleMessage("start_shift", client, {});
+      assert.ok(state.meta.trendingProductId);
+      assert.equal(HIDDEN_LEGACY_ORDER_IDS.has(state.meta.trendingProductId), false);
+      assert.notEqual(getProductCategoryId(state.meta.trendingProductId), "meat_poultry_fish");
+      for (let i = 0; i < 6; i++) {
+        internal.spawnCustomerAgent();
+      }
+      controller.handleMessage("end_shift_early", client, {});
+    }
+
+    const insights = JSON.parse(state.meta.marketInsightsJson) as Record<string, { requests: number }>;
+    const unlocked = JSON.parse(state.meta.unlockedCategoriesJson) as string[];
+    const furn = internal.exportFurnitureList();
+    for (const pid of Object.keys(insights)) {
+      assert.equal(HIDDEN_LEGACY_ORDER_IDS.has(pid), false, `Hidden legacy SKU ${pid} should not be requested`);
+      assert.equal(
+        checkProductOrderAccess(pid, unlocked, furn).allowed,
+        true,
+        `Locked SKU ${pid} should not be requested at Lv 1`,
+      );
+    }
+
+    // Unlock meat_poultry_fish + place dept_butcher_fish -> meat products enter demand pool
+    state.level = 2;
+    controller.handleMessage("unlock_category", client, { categoryId: "meat_poultry_fish" });
+    controller.handleMessage("buy_furniture", client, { kind: "dept_butcher_fish", gx: 2, gz: 4, rot: 0 });
+    const poolIds = new Set(internal.getCustomerDemandPool().map((p) => p.id));
+    assert.ok(poolIds.has("baladi_beef"));
+    assert.ok(poolIds.has("fresh_shrimp"));
   });
 });

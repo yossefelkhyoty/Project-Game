@@ -1153,6 +1153,7 @@ export class World3D {
       thiefTargetStoreId?: string;
       requestingFakka?: boolean;
       fakkaAmount?: number;
+      storeId?: string;
     }>,
     selfId?: string,
     isWorldCoords = false,
@@ -1287,7 +1288,7 @@ export class World3D {
             labelAr: `🚓 امسك الحرامي (${p.name})!`,
           };
           this.remoteInteractables.push(actionHit);
-        } else if (p.requestingFakka) {
+        } else if (p.requestingFakka && (!this.myStoreId || !p.storeId || p.storeId !== this.myStoreId)) {
           actionHit.userData = {
             action: "fulfill_fakka",
             requestId: "",
@@ -2078,6 +2079,14 @@ export class World3D {
     return String(obj.userData?.labelAr || "");
   }
 
+  private isPlayerAtShopExitDoor(): boolean {
+    if (this.mode !== "shop") return false;
+    const lot = this.getActiveLotDef();
+    const fpDoor = computeStoreBuildingFootprint(this.currentGridSize);
+    const local = worldToStoreLocal(this.playerPos.x, this.playerPos.z, lot);
+    return Math.abs(local.x) < 1.85 && local.z >= fpDoor.frontWallZ - 1.5;
+  }
+
   private updateHoverPrompt(ndcX: number, ndcY: number) {
     this.tmpNdc.set(ndcX, ndcY);
     this.raycaster.setFromCamera(this.tmpNdc, this.camera);
@@ -2108,6 +2117,10 @@ export class World3D {
       this.callbacks.onHoverPrompt("🏗️ وضع التعديل نشط — اضغط على أي رف أو ثلاجة أو كاشير لتحريكه ([B] للخروج)");
       return;
     }
+    if (this.isPlayerAtShopExitDoor() && chosen?.userData?.action !== "catch_player_thief") {
+      this.callbacks.onHoverPrompt("[E] 🚪 الخروج إلى شارع النصر");
+      return;
+    }
     if (chosen?.userData?.labelAr) {
       const canStealInside =
         this.isVisitorMode &&
@@ -2134,18 +2147,13 @@ export class World3D {
 
   private interactNearestOrRaycast() {
     const near = this.findClosestInteractable();
+    if (this.isPlayerAtShopExitDoor() && near?.userData?.action !== "catch_player_thief") {
+      this.callbacks.onExitShop?.();
+      return;
+    }
     if (near) {
       this.triggerInteractable(near);
       return;
-    }
-    if (this.mode === "shop") {
-      const lot = this.getActiveLotDef();
-      const fpDoor = computeStoreBuildingFootprint(this.currentGridSize);
-      const local = worldToStoreLocal(this.playerPos.x, this.playerPos.z, lot);
-      if (Math.abs(local.x) < 1.85 && local.z >= fpDoor.frontWallZ - 1.5) {
-        this.callbacks.onExitShop?.();
-        return;
-      }
     }
     this.tmpNdc.set(0, 0);
     this.raycaster.setFromCamera(this.tmpNdc, this.camera);

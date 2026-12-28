@@ -88,7 +88,7 @@ let cachedPlots: Record<string, PlotSnapshot> = {};
 const recentToastTimes = new Map<string, number>();
 function showToastDeduped(
   text: string,
-  type: "info" | "success" | "error" = "info",
+  type: "info" | "success" | "warning" | "error" = "info",
   customKey?: string,
 ) {
   if (!text) return;
@@ -105,7 +105,7 @@ function showToastDeduped(
   ui.showToast(text, type);
 }
 
-function showMultiplayerToastDeduped(text: string, type: "info" | "success" | "error" = "info") {
+function showMultiplayerToastDeduped(text: string, type: "info" | "success" | "warning" | "error" = "info") {
   // Collapse dual-room notifications (ShopRoom + StreetRoom) for the same player/event
   const normalized = text.replace(/إلى\s+(السوبر ماركت|شارع النصر)/g, "إلى_الغرفة");
   showToastDeduped(text, type, `mp:${normalized}`);
@@ -619,6 +619,7 @@ function extractShopState() {
     sessionId: string;
     userId: string;
     name: string;
+    storeId?: string;
     x: number;
     y: number;
     yaw?: number;
@@ -637,6 +638,7 @@ function extractShopState() {
       sessionId: sid,
       userId: String(pl.userId || ""),
       name: String(pl.name || "شريك"),
+      storeId: String(pl.storeId || "store_lot_A"),
       x: Number(pl.x || 0),
       y: Number(pl.z || (pl.inStreet ? 2.5 : -7.2)),
       yaw: Number(pl.yaw || 0),
@@ -983,7 +985,7 @@ async function ensureShopRoomConnected(
     extractShopState();
     net.syncPlots();
   });
-  shopRoom.onMessage("toast", (msg: { type: "info" | "success" | "error"; text: string }) => {
+  shopRoom.onMessage("toast", (msg: { type: "info" | "success" | "warning" | "error"; text: string }) => {
     showToastDeduped(msg.text, msg.type);
   });
   bindMultiplayerNotifications(shopRoom, {
@@ -1171,7 +1173,7 @@ async function connectStreetRoom(opts: {
     net.group = group;
     ui.setGroup(group);
   });
-  room.onMessage("toast", (msg: { type: "info" | "success" | "error"; text: string }) => {
+  room.onMessage("toast", (msg: { type: "info" | "success" | "warning" | "error"; text: string }) => {
     showToastDeduped(msg.text, msg.type);
   });
   bindMultiplayerNotifications(room, {

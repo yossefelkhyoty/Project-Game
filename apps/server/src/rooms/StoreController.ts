@@ -6,6 +6,7 @@ import {
   DEFAULT_UNLOCKED_CATEGORIES,
   FLOOR_THEMES,
   HAND_TROLLEY_CAPACITY,
+  HIDDEN_LEGACY_ORDER_IDS,
   MANAGER_DISPUTES,
   MARKETING_POST_PARTS,
   MARKET_PRODUCTS,
@@ -1642,10 +1643,11 @@ export class StoreController {
         this.shiftWholesaleSpent += cost;
         this.recordLedger("expense", "wholesale", `توريد ${supplier.nameAr}`, cost);
         this.state.stockQuality = Math.round((this.state.stockQuality + supplier.quality) / 2);
+        const activePool = this.getCustomerDemandPool();
         const boxCount = Math.max(1, Math.min(3, Math.ceil(qty / 12)));
         for (let i = 0; i < boxCount; i++) {
           this.boxSeq += 1;
-          const prod = MARKET_PRODUCTS[this.boxSeq % MARKET_PRODUCTS.length];
+          const prod = activePool[this.boxSeq % activePool.length] || MARKET_PRODUCTS[0];
           const box = new SidewalkBoxState();
           box.id = `box_${this.boxSeq}`;
           box.productId = prod.id;
@@ -2786,8 +2788,7 @@ export class StoreController {
       client.send("toast", { type: "info", text: `👷 خصم المرتب الأسبوعي لموظف المخزن (-${paid} ج.م)` });
     }
 
-    const unlockedProds = MARKET_PRODUCTS.filter((p) => (this.deptLevels[p.department] || 0) >= 1);
-    const pool = unlockedProds.length > 0 ? unlockedProds : MARKET_PRODUCTS;
+    const pool = this.getCustomerDemandPool();
     const trendProd = pool[Math.floor(Math.random() * pool.length)];
     this.state.meta.trendingProductId = trendProd.id;
     this.state.products.forEach((p) => {
@@ -2851,9 +2852,10 @@ export class StoreController {
             ? "📸 بصوّر المحل"
             : "🛒 بيدوّر على طلباته";
 
-    const unlockedPool = MARKET_PRODUCTS.filter((p) => (this.deptLevels[p.department] || 0) >= 1);
-    const activePool = unlockedPool.length > 0 ? unlockedPool : MARKET_PRODUCTS;
-    const stockedPool = MARKET_PRODUCTS.filter((p) => (this.state.products.get(p.id)?.shelfStock || 0) > 0);
+    const activePool = this.getCustomerDemandPool();
+    const stockedPool = MARKET_PRODUCTS.filter(
+      (p) => !HIDDEN_LEGACY_ORDER_IDS.has(p.id) && (this.state.products.get(p.id)?.shelfStock || 0) > 0,
+    );
     const inOpeningWindow =
       this.state.shiftNumber === 1 || (this.shiftStartMs > 0 && Date.now() - this.shiftStartMs <= 120_000);
     const countWanted = 1 + Math.floor(Math.random() * 3);
@@ -2865,10 +2867,11 @@ export class StoreController {
       } else if (i === 0 && stockedPool.length > 0 && Math.random() < 0.65) {
         pick = stockedPool[Math.floor(Math.random() * stockedPool.length)];
       } else {
-        const useTrend = i === 0 && this.state.meta.trendingProductId && Math.random() < 0.45;
-        pick = useTrend
-          ? MARKET_PRODUCT_MAP[this.state.meta.trendingProductId]
-          : activePool[Math.floor(Math.random() * activePool.length)];
+        const trendPick =
+          i === 0 && this.state.meta.trendingProductId && Math.random() < 0.45
+            ? activePool.find((p) => p.id === this.state.meta.trendingProductId)
+            : undefined;
+        pick = trendPick ?? activePool[Math.floor(Math.random() * activePool.length)];
       }
       if (pick) wantedIds.push(pick.id);
     }
@@ -2889,6 +2892,24 @@ export class StoreController {
       counterId: "",
     });
     this.state.customers.set(id, c);
+  }
+
+  /**
+   * Returns products customers can legitimately ask for or trend:
+   * excludes hidden legacy SKUs and respects both category licenses
+   * and installed floor equipment (falling back to licensed items if floor is empty).
+   */
+  private getCustomerDemandPool(): typeof MARKET_PRODUCTS {
+    const furnitureList = this.exportFurnitureList();
+    const active = MARKET_PRODUCTS.filter((p) => !HIDDEN_LEGACY_ORDER_IDS.has(p.id));
+    const accessible = active.filter(
+      (p) => checkProductOrderAccess(p.id, this.unlockedCategories, furnitureList).allowed,
+    );
+    if (accessible.length > 0) return accessible;
+    const licensedOnly = active.filter(
+      (p) => checkProductOrderAccess(p.id, this.unlockedCategories, furnitureList).lockReason !== "license",
+    );
+    return licensedOnly.length > 0 ? licensedOnly : active;
   }
 
   private findShelfTargetForProduct(productId: string): { gx: number; gz: number } | null {

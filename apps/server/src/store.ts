@@ -15,8 +15,11 @@ import type {
 } from "@mashro3/shared/types";
 import { calcRentPerDay, getChapterForXp } from "@mashro3/shared/economy";
 import {
+  DEFAULT_UNLOCKED_CATEGORIES,
+  HIDDEN_LEGACY_ORDER_IDS,
   MARKET_PRODUCTS,
   createStarterFurniture,
+  getProductCategoryId,
   getShopLevelInfo,
   syncAndPickSmartQuests,
 } from "@mashro3/shared";
@@ -129,7 +132,9 @@ export function createDefaultSupermarketData(): PersistedSupermarketData {
   const storageBoxes: Record<string, number> = {};
   for (const p of MARKET_PRODUCTS) {
     retailPrices[p.id] = p.recommendedPrice;
-    storageBoxes[p.id] = p.department === "essentials" ? 1 : 0;
+    const catId = getProductCategoryId(p.id);
+    const isStarterUnlocked = (DEFAULT_UNLOCKED_CATEGORIES as readonly string[]).includes(catId);
+    storageBoxes[p.id] = !HIDDEN_LEGACY_ORDER_IDS.has(p.id) && isStarterUnlocked && p.department === "essentials" ? 1 : 0;
   }
   const furniture = createStarterFurniture();
   const initialTasks = syncAndPickSmartQuests(
