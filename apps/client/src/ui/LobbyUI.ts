@@ -6,6 +6,7 @@ import {
   resolveLotDef,
   type CityStoreSummary,
   type MultiplayerJoinMode,
+  type ProjectJoinAlternative,
   type ProjectSummary,
   type SupermarketLotId,
 } from "@mashro3/shared";
@@ -28,6 +29,7 @@ export interface LobbyModeSelectorOpts {
   thiefModeEnabled?: boolean;
   loading?: boolean;
   errorMsg?: string;
+  joinAlternatives?: ProjectJoinAlternative[];
 }
 
 export function renderJoinModeSelectorModal(opts: LobbyModeSelectorOpts): string {
@@ -37,12 +39,13 @@ export function renderJoinModeSelectorModal(opts: LobbyModeSelectorOpts): string
   const hasLockedLot = Boolean(opts.lockedRivalLotId && isRivalLotId(opts.lockedRivalLotId));
   const hasFreeLots = opts.availableLots.some((id) => isRivalLotId(id)) || hasLockedLot;
   const maxRoomPlayers = 4;
-  const rawRoomPlayers = (opts.stores || []).reduce(
-    (sum, st) => sum + Math.max(0, Number(st.playerCount) || 0),
-    0,
+  // Capacity is per team/store (one shop = one team of 4). The city may hold several teams.
+  const selectedStore = (opts.stores || []).find((st) => st.storeId === opts.targetStoreId);
+  const roomPlayers = Math.min(
+    maxRoomPlayers,
+    Math.max(0, Number(selectedStore?.playerCount) || 0),
   );
-  const roomPlayers = Math.min(maxRoomPlayers, rawRoomPlayers);
-  const roomFull = rawRoomPlayers >= maxRoomPlayers;
+  const roomFull = roomPlayers >= maxRoomPlayers;
 
   return `
     <div class="hub-canvas" id="lobby-mode-modal" style="z-index: 10500;">
@@ -68,9 +71,24 @@ export function renderJoinModeSelectorModal(opts: LobbyModeSelectorOpts): string
             ? `<div style="background:#ffe4e0; border:2px solid #d94c3d; color:#8f1f14; border-radius:12px; padding:8px 12px; font-size:12.5px; font-weight:900;">⚠️ ${opts.errorMsg}</div>`
             : ""
         }
+        ${
+          opts.joinAlternatives && opts.joinAlternatives.length > 0
+            ? `<div style="background:#FFF8E3; border:2px solid #E8B04B; border-radius:14px; padding:9px 12px; display:flex; flex-direction:column; gap:6px;">
+                 <div style="font-size:12px; font-weight:900; color:#8a5209;">🚪 الفريق ده ممتلئ (4/4) — فيه فرق تانية في نفس المدينة فيها أماكن فاضية:</div>
+                 <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                   ${opts.joinAlternatives
+                     .map(
+                       (alt) =>
+                         `<button type="button" class="clay-btn btn-mint" data-join-alt-code="${alt.inviteCode}" style="padding:6px 10px; font-size:11.5px;">🏪 ${alt.shopName} — ${alt.memberCount}/${alt.maxMembers} · فاضي ${alt.freeSlots}</button>`,
+                     )
+                     .join("")}
+                 </div>
+               </div>`
+            : ""
+        }
         <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:4px; padding:6px 10px; border-radius:12px; font-size:12px; font-weight:900; background:${roomFull ? "#ffe4e0" : "#FFF8E3"}; color:${roomFull ? "#8f1f14" : "#C4623F"}; border:1.5px solid ${roomFull ? "#d94c3d" : "rgba(232,176,75,0.5)"};">
-          <span>👥 اللاعبون في الغرفة: <b id="room-player-count">${roomPlayers}/${maxRoomPlayers}</b></span>
-          ${roomFull ? `<span>🚫 الغرفة ممتلئة ${roomPlayers}/${maxRoomPlayers}</span>` : `<span style="opacity:0.8;">متاح للانضمام</span>`}
+          <span>👥 اللاعبون في الفريق: <b id="room-player-count">${roomPlayers}/${maxRoomPlayers}</b></span>
+          ${roomFull ? `<span>🚫 الفريق ممتلئ ${roomPlayers}/${maxRoomPlayers} — اضغط للانضمام وسنقترح فرقاً بديلة</span>` : `<span style="opacity:0.8;">متاح للانضمام</span>`}
         </div>
 
         <div style="display:grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px;">
@@ -180,8 +198,8 @@ export function renderJoinModeSelectorModal(opts: LobbyModeSelectorOpts): string
         </div>
 
         <div class="clay-modal-footer" style="display:flex; justify-content:flex-end; gap:10px; align-items:center; border-top:2px solid rgba(31,75,79,0.1); padding-top:10px;">
-          <button type="button" class="clay-btn btn-coral" id="btn-confirm-join-city" ${opts.loading || roomFull ? "disabled" : ""} style="padding:10px 24px; font-size:14.5px; ${roomFull ? "opacity:0.6; cursor:not-allowed;" : ""}">
-            ${opts.loading ? "جاري دخول المدينة..." : roomFull ? `🚫 الغرفة ممتلئة ${roomPlayers}/${maxRoomPlayers}` : isCompetitive ? "🏆 افتح محلك المنافس الآن" : "🤝 انضم للفريق الآن"}
+          <button type="button" class="clay-btn btn-coral" id="btn-confirm-join-city" ${opts.loading ? "disabled" : ""} style="padding:10px 24px; font-size:14.5px; ${opts.loading ? "opacity:0.6; cursor:not-allowed;" : ""}">
+            ${opts.loading ? "جاري دخول المدينة..." : isCompetitive ? "🏆 افتح محلك المنافس الآن" : roomFull ? "🤝 انضم للفريق الآن (هيقترح بدائل لو ممتلئ)" : "🤝 انضم للفريق الآن"}
           </button>
         </div>
       </div>

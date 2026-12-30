@@ -236,6 +236,7 @@ function estimateStarRating(proj: ProjectSummary): string {
 }
 
 export interface MainMenuUIOpts {
+  currentUserId?: string;
   playerName: string;
   selectedSkin: CharacterSkinId;
   friendCode: string;
@@ -397,6 +398,7 @@ export function renderMainMenuUI(opts: MainMenuUIOpts): string {
                           `;
                         }
                         const confirmDel = opts.confirmDeleteId === proj.id;
+                        const isOwner = Boolean(opts.currentUserId && proj.ownerId === opts.currentUserId);
                         return `
                           <div class="mm-slot-card">
                             <div>
@@ -415,6 +417,22 @@ export function renderMainMenuUI(opts: MainMenuUIOpts): string {
                                 <span class="stat-pill rep" style="font-size:11px; padding:2px 7px;">⭐ ${estimateStarRating(proj)}</span>
                                 <span class="stat-pill" style="font-size:11px; padding:2px 7px; background:#eef8f5; color:#1F4B4F;">👥 ${Math.min(4, Math.max(0, Number(proj.members?.length) || 0))}/4</span>
                               </div>
+                              <div style="display:flex; gap:4px; flex-wrap:wrap; align-items:center; margin-top:5px;">
+                                ${(proj.members || [])
+                                  .map(
+                                    (m) => `
+                                  <span style="display:inline-flex; align-items:center; gap:3px; background:#eef8f5; color:#1F4B4F; border-radius:999px; padding:2px 6px; font-size:10px; font-weight:800;">
+                                    <img src="${characterSpriteUrl(m.selectedSkin)}" alt="${m.displayName}" style="width:14px; height:14px; object-fit:contain;" />
+                                    <span>${m.displayName}${m.userId === proj.ownerId ? " 👑" : ""}</span>
+                                    ${
+                                      isOwner && m.userId !== proj.ownerId
+                                        ? `<button type="button" data-kick-member="${proj.id}:${m.userId}" title="طرد العضو" style="border:none; background:transparent; color:#b53d2a; cursor:pointer; font-weight:900; padding:0 2px;">✕</button>`
+                                        : ""
+                                    }
+                                  </span>`,
+                                  )
+                                  .join("")}
+                              </div>
                             </div>
 
                             <div style="display:flex; flex-direction:column; gap:5px;">
@@ -422,10 +440,12 @@ export function renderMainMenuUI(opts: MainMenuUIOpts): string {
                               <div style="display:flex; gap:4px;">
                                 <button type="button" class="clay-btn btn-mint" data-copy-invite="${proj.inviteCode}" style="flex:1; padding:4px 6px; font-size:10.5px;">📋 كود: ${proj.inviteCode}</button>
                                 ${
-                                  confirmDel
-                                    ? `<button type="button" class="clay-btn btn-coral" data-start-confirm-del="${proj.id}" style="padding:4px 7px; font-size:10px;">تأكيد</button>
+                                  !isOwner
+                                    ? `<button type="button" class="clay-btn btn-ghost" data-leave-project="${proj.id}" title="مغادرة الفريق" style="padding:4px 7px; font-size:10.5px; color:#b53d2a;">🚪</button>`
+                                    : confirmDel
+                                      ? `<button type="button" class="clay-btn btn-coral" data-start-confirm-del="${proj.id}" style="padding:4px 7px; font-size:10px;">تأكيد</button>
                                        <button type="button" class="clay-btn btn-ghost" id="btn-start-cancel-del" style="padding:4px 6px; font-size:10px;">✕</button>`
-                                    : `<button type="button" class="clay-btn btn-ghost" data-start-ask-del="${proj.id}" style="padding:4px 7px; font-size:10.5px; color:#b53d2a;">🗑️</button>`
+                                      : `<button type="button" class="clay-btn btn-ghost" data-start-ask-del="${proj.id}" style="padding:4px 7px; font-size:10.5px; color:#b53d2a;">🗑️</button>`
                                 }
                               </div>
                             </div>

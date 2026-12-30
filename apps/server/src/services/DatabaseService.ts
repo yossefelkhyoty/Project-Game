@@ -16,6 +16,7 @@ import {
   type GlobalProjectLeaderboardEntry,
   type MultiplayerJoinMode,
   type PlayerProfile,
+  type ProjectJoinAlternative,
   type ProjectMemberSummary,
   type ProjectSummary,
   type SupermarketLotId,
@@ -39,6 +40,17 @@ const SAVE_DEBOUNCE_MS = 30_000;
 
 export function isValidUuid(id?: string | null): boolean {
   return Boolean(id && UUID_RE.test(id));
+}
+
+export class ProjectFullError extends Error {
+  public readonly code = "PROJECT_FULL";
+  constructor(
+    message: string,
+    public readonly alternatives: ProjectJoinAlternative[] = [],
+  ) {
+    super(message);
+    this.name = "ProjectFullError";
+  }
 }
 
 export interface UpsertPlayerInput {
@@ -716,12 +728,20 @@ export class DatabaseService {
 
     const existing = members.find((m) => m.player_id === playerId);
     if (!existing) {
-      const currentProjects = await this.listPlayerProjects(playerId);
-      if (currentProjects.length >= MAX_PROJECTS_PER_USER) {
-        throw new Error(`MAX_PROJECTS_REACHED: لديك بالفعل ${MAX_PROJECTS_PER_USER} مشاريع نشطة. احذف مشروعاً للانضمام.`);
-      }
-      if (members.length >= MAX_PLAYERS_PER_PROJECT) {
-        throw new Error(`PROJECT_FULL: هذا المشروع وصل للحد الأقصى (${MAX_PLAYERS_PER_PROJECT} لاعبين).`);
+      // The owner always has a seat in their own project, even on legacy rows missing the owner member row.
+      const isOwner = row.owner_id === playerId;
+      if (!isOwner) {
+        const currentProjects = await this.listPlayerProjects(playerId);
+        if (currentProjects.length >= MAX_PROJECTS_PER_USER) {
+          throw new Error(`MAX_PROJECTS_REACHED: لديك بالفعل ${MAX_PROJECTS_PER_USER} مشاريع نشطة. احذف مشروعاً للانضمام.`);
+        }
+        if (this.countEffectiveTeamMembers(row, members) >= MAX_PLAYERS_PER_PROJECT) {
+          const alternatives = await this.findJoinAlternatives(row, row.id);
+          throw new ProjectFullError(
+            `PROJECT_FULL: هذا المشروع وصل للحد الأقصى (${MAX_PLAYERS_PER_PROJECT} لاعبين).`,
+            alternatives,
+          );
+        }
       }
       const entry: MemoryMemberRow = {
         project_id: row.id,
@@ -752,6 +772,163 @@ export class DatabaseService {
     row.updated_at = new Date().toISOString();
     this.memMembers.set(row.id, members);
     return this.buildSummaryFromRow(row, members, playerId);
+  }
+
+  /**
+   * Owner always occupies one of the 4 team slots. Legacy rows created before the
+   * owner member row existed still count the owner so those teams can't exceed 4.
+   */
+  private countEffectiveTeamMembers(row: MemoryProjectRow, members: MemoryMemberRow[]): number {
+    const ids = new Set(members.map((m) => m.player_id));
+    if (row.owner_id) ids.add(row.owner_id);
+    return ids.size;
+  }
+
+  private async loadProjectWithMembers(
+    projectId: string,
+  ): Promise<{ row: MemoryProjectRow; members: MemoryMemberRow[] } | null> {
+    let row = this.memProjects.get(projectId);
+    const sb = this.client();
+    if (!row && sb && isValidUuid(projectId)) {
+      const { data } = await sb.from("projects").select("*").eq("id", projectId).maybeSingle();
+      if (data) {
+        row = this.normalizeProjectRow(data as Record<string, unknown>);
+        this.memProjects.set(row.id, row);
+      }
+    }
+    if (!row) return null;
+    let members = this.memMembers.get(row.id) || [];
+    if (sb && isValidUuid(row.id)) {
+      const { data: dbMems } = await sb
+        .from("project_members")
+        .select("project_id, player_id, role, joined_at")
+        .eq("project_id", row.id);
+      if (Array.isArray(dbMems)) {
+        members = dbMems.map((m: Record<string, unknown>) => ({
+          project_id: String(m.project_id),
+          player_id: String(m.player_id),
+          role: String(m.role || "ops") as RoleId,
+          joined_at: String(m.joined_at || new Date().toISOString()),
+        }));
+        this.memMembers.set(row.id, members);
+      }
+    }
+    return { row, members };
+  }
+
+  private async findJoinAlternatives(
+    fullRow: MemoryProjectRow,
+    excludeProjectId: string,
+  ): Promise<ProjectJoinAlternative[]> {
+    const cityKey = normalizeInviteCode(fullRow.city_room_key || fullRow.invite_code);
+    if (!cityKey) return [];
+    const candidates: Array<{ row: MemoryProjectRow; members: MemoryMemberRow[] }> = [];
+    const sb = this.client();
+    if (sb) {
+      try {
+        const { data: rows } = await sb
+          .from("projects")
+          .select("*")
+          .or(`invite_code.eq.${cityKey},city_room_key.eq.${cityKey}`);
+        const dbRows = (rows || []) as Array<Record<string, unknown>>;
+        if (dbRows.length > 0) {
+          const ids = dbRows.map((r) => String(r.id));
+          const { data: memRows } = await sb
+            .from("project_members")
+            .select("project_id, player_id, role, joined_at")
+            .in("project_id", ids);
+          const byProject = new Map<string, MemoryMemberRow[]>();
+          for (const m of (memRows || []) as Array<Record<string, unknown>>) {
+            const pid = String(m.project_id);
+            const arr = byProject.get(pid) || [];
+            arr.push({
+              project_id: pid,
+              player_id: String(m.player_id),
+              role: String(m.role || "ops") as RoleId,
+              joined_at: String(m.joined_at || new Date().toISOString()),
+            });
+            byProject.set(pid, arr);
+          }
+          for (const raw of dbRows) {
+            const r = this.normalizeProjectRow(raw);
+            const belongs =
+              normalizeInviteCode(r.invite_code) === cityKey ||
+              normalizeInviteCode(r.city_room_key || "") === cityKey;
+            if (belongs) candidates.push({ row: r, members: byProject.get(r.id) || [] });
+          }
+        }
+      } catch {
+        // fall through to cached rows
+      }
+    }
+    if (candidates.length === 0) {
+      for (const r of this.memProjects.values()) {
+        const belongs =
+          normalizeInviteCode(r.invite_code) === cityKey ||
+          normalizeInviteCode(r.city_room_key || "") === cityKey;
+        if (belongs) candidates.push({ row: r, members: this.memMembers.get(r.id) || [] });
+      }
+    }
+    const alternatives: ProjectJoinAlternative[] = [];
+    for (const c of candidates) {
+      if (c.row.id === excludeProjectId) continue;
+      const memberCount = this.countEffectiveTeamMembers(c.row, c.members);
+      if (memberCount >= MAX_PLAYERS_PER_PROJECT) continue;
+      alternatives.push({
+        projectId: c.row.id,
+        shopName: gameStore.getGroup(c.row.id)?.name || c.row.shop_name,
+        inviteCode: c.row.invite_code,
+        ownerName: this.memPlayers.get(c.row.owner_id)?.displayName,
+        memberCount,
+        maxMembers: MAX_PLAYERS_PER_PROJECT,
+        freeSlots: MAX_PLAYERS_PER_PROJECT - memberCount,
+      });
+    }
+    return alternatives.sort((a, b) => b.freeSlots - a.freeSlots).slice(0, 5);
+  }
+
+  private async removeProjectMemberRow(projectId: string, playerId: string): Promise<void> {
+    const members = this.memMembers.get(projectId) || [];
+    this.memMembers.set(projectId, members.filter((m) => m.player_id !== playerId));
+    const sb = this.client();
+    if (sb && isValidUuid(projectId) && isValidUuid(playerId)) {
+      await sb.from("project_members").delete().eq("project_id", projectId).eq("player_id", playerId);
+    }
+  }
+
+  /** Frees the player's seat in a project (a member can re-join later if a seat is free). */
+  public async leaveProjectMember(projectId: string, playerId: string): Promise<void> {
+    const loaded = await this.loadProjectWithMembers(projectId);
+    if (!loaded) throw new Error("المشروع غير موجود.");
+    if (loaded.row.owner_id === playerId) {
+      throw new Error("OWNER_CANNOT_LEAVE: أنت مالك المشروع — احذف المشروع بدلاً من مغادرته.");
+    }
+    if (!loaded.members.some((m) => m.player_id === playerId)) {
+      throw new Error("أنت لست عضواً في هذا الفريق.");
+    }
+    await this.removeProjectMemberRow(projectId, playerId);
+  }
+
+  /** Owner-only kick: removes another member's row and frees a seat. */
+  public async kickProjectMember(
+    projectId: string,
+    ownerId: string,
+    targetPlayerId: string,
+  ): Promise<ProjectSummary> {
+    const loaded = await this.loadProjectWithMembers(projectId);
+    if (!loaded) throw new Error("المشروع غير موجود.");
+    const { row, members } = loaded;
+    if (row.owner_id !== ownerId) throw new Error("فقط مالك المشروع يمكنه طرد الأعضاء.");
+    if (!targetPlayerId || targetPlayerId === ownerId || targetPlayerId === row.owner_id) {
+      throw new Error("لا يمكن للمالك طرد نفسه.");
+    }
+    if (!members.some((m) => m.player_id === targetPlayerId)) {
+      throw new Error("العضو غير موجود في الفريق.");
+    }
+    await this.removeProjectMemberRow(projectId, targetPlayerId);
+    const remaining = members.filter((m) => m.player_id !== targetPlayerId);
+    this.memMembers.set(projectId, remaining);
+    return this.buildSummaryFromRow(row, remaining, ownerId);
   }
 
   public async deleteProject(projectId: string, ownerId: string): Promise<void> {

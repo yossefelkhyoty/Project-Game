@@ -244,6 +244,17 @@ export interface JoinInvitePayload {
   role: RoleId;
 }
 
+/** Another team in the same city that still has free seats (returned when joining a full team). */
+export interface ProjectJoinAlternative {
+  projectId: string;
+  shopName: string;
+  inviteCode: string;
+  ownerName?: string;
+  memberCount: number;
+  maxMembers: number;
+  freeSlots: number;
+}
+
 const INVITE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 export function generateProjectInviteCode(): string {

@@ -159,6 +159,7 @@ export function renderProjectHub(opts: ProjectHubOpts): string {
             .map((proj, slotIdx) => {
               if (proj) {
                 const isConfirmingDel = opts.confirmDeleteId === proj.id;
+                const isOwner = proj.ownerId === opts.profile.userId;
                 return `
                   <div class="hub-slot-card">
                     <div>
@@ -184,8 +185,13 @@ export function renderProjectHub(opts: ProjectHubOpts): string {
                               (m) => `
                             <span class="hub-member-chip">
                               <img src="${characterSpriteUrl(m.selectedSkin)}" alt="${m.displayName}" style="width:16px; height:16px; object-fit:contain;" />
-                              <span>${m.displayName}</span>
+                              <span>${m.displayName}${m.userId === proj.ownerId ? " 👑" : ""}</span>
                               <small style="opacity:0.7;">${ROLES[m.role]?.emoji || ""}</small>
+                              ${
+                                isOwner && m.userId !== proj.ownerId
+                                  ? `<button type="button" data-kick-member="${proj.id}:${m.userId}" title="طرد العضو" style="border:none; background:transparent; color:#b53d2a; cursor:pointer; font-weight:900; padding:0 2px;">✕</button>`
+                                  : ""
+                              }
                             </span>
                           `,
                             )
@@ -199,10 +205,12 @@ export function renderProjectHub(opts: ProjectHubOpts): string {
                       <div style="display:flex; gap:6px;">
                         <button class="clay-btn btn-mint" data-copy-invite="${proj.inviteCode}" style="flex:1; padding:5px 8px; font-size:11.5px;">📋 كود: ${proj.inviteCode}</button>
                         ${
-                          isConfirmingDel
-                            ? `<button class="clay-btn btn-coral" data-confirm-delete="${proj.id}" style="padding:5px 10px; font-size:11px;">تأكيد الحذف!</button>
+                          !isOwner
+                            ? `<button class="clay-btn btn-ghost" data-leave-project="${proj.id}" style="padding:5px 9px; font-size:11px; color:#b53d2a; white-space:nowrap;">🚪 مغادرة الفريق</button>`
+                            : isConfirmingDel
+                              ? `<button class="clay-btn btn-coral" data-confirm-delete="${proj.id}" style="padding:5px 10px; font-size:11px;">تأكيد الحذف!</button>
                                <button class="clay-btn btn-ghost" id="btn-cancel-delete" style="padding:5px 8px; font-size:11px;">إلغاء</button>`
-                            : `<button class="clay-btn btn-ghost" data-ask-delete="${proj.id}" style="padding:5px 9px; font-size:11.5px; color:#b53d2a;">🗑️</button>`
+                              : `<button class="clay-btn btn-ghost" data-ask-delete="${proj.id}" style="padding:5px 9px; font-size:11.5px; color:#b53d2a;">🗑️</button>`
                         }
                       </div>
                     </div>

@@ -294,6 +294,15 @@ export class ShopRoom extends Room<ShopRoomState> {
           p.storeId = lotAStore.storeId;
           p.viewingStoreId = lotAStore.storeId;
           p.lotId = OWNER_LOT_ID;
+          if (p.userId) {
+            projectService.recordPresence(p.userId, {
+              online: true,
+              inRoom: true,
+              shopName: lotAStore.shopName,
+              inviteCode: lotAStore.inviteCode,
+              cityRoomKey: this.state.cityRoomKey,
+            });
+          }
           client.send("toast", {
             type: "info",
             text: "👑 أنت صاحب السيرفر — مشروعك ثابت في الموقع المركزي (موقع أ)!",
@@ -335,6 +344,15 @@ export class ShopRoom extends Room<ShopRoomState> {
         const claimSpawn = storeLocalToWorld(fpClaim.spawnLocalX, fpClaim.spawnLocalZ, resolveLotDef(chosenLot));
         p.x = claimSpawn.x;
         p.z = claimSpawn.z;
+        if (p.userId) {
+          projectService.recordPresence(p.userId, {
+            online: true,
+            inRoom: true,
+            shopName: ctrl.state.shopName,
+            inviteCode: ctrl.state.inviteCode,
+            cityRoomKey: this.state.cityRoomKey,
+          });
+        }
         this.refreshLeaderboardAndDirectory();
         client.send("lot_assigned", {
           storeId: ctrl.state.storeId,
@@ -769,6 +787,7 @@ export class ShopRoom extends Room<ShopRoomState> {
     if (userId) {
       projectService.recordPresence(userId, {
         online: true,
+        inRoom: true,
         shopName: storeName,
         inviteCode: storeInvite,
         cityRoomKey: this.state.cityRoomKey,
@@ -804,7 +823,7 @@ export class ShopRoom extends Room<ShopRoomState> {
       ctrl?.dropHeldBoxForSession(client.sessionId);
       ctrl?.persistGroup(true);
       if (leaving.userId) {
-        projectService.recordPresence(leaving.userId, { online: false });
+        projectService.recordPresence(leaving.userId, { online: false, inRoom: false });
       }
     }
     this.state.players.delete(client.sessionId);

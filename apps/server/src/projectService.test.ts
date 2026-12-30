@@ -270,6 +270,194 @@ describe("ProjectService auth, 3-project limit & invite co-op routing", () => {
     assert.equal(restoredEmail.projects.length, 1);
   });
 
+  it("frees team seats via leave and owner kick, and suggests open teams when full", async () => {
+    const db = new DatabaseService({ memoryOnlyForTests: true });
+    const svc = new ProjectService(db);
+    const host = await svc.loginGuest("مالك الفريق", "manager");
+    const hostProj = await svc.createProject({
+      userId: host.profile.userId,
+      shopName: "ماركت المالك",
+      role: "manager",
+    });
+    const rival = await svc.loginGuest("جار الفريق", "ops");
+    const rivalProj = await svc.createProject({
+      userId: rival.profile.userId,
+      shopName: "ماركت الجيران",
+      role: "manager",
+    });
+    svc.bindProjectToCityLot({
+      cityRoomKey: hostProj.inviteCode,
+      lotId: "lot_A",
+      projectId: hostProj.id,
+      groupId: hostProj.groupId,
+      ownerId: host.profile.userId,
+      ownerName: host.profile.displayName,
+      shopName: hostProj.shopName,
+    });
+    svc.bindProjectToCityLot({
+      cityRoomKey: hostProj.inviteCode,
+      lotId: "lot_B",
+      projectId: rivalProj.id,
+      groupId: rivalProj.groupId,
+      ownerId: rival.profile.userId,
+      ownerName: rival.profile.displayName,
+      shopName: rivalProj.shopName,
+    });
+
+    // Owner + 3 friends fill the host team (owner counts as one of the 4)
+    const friends = await Promise.all([1, 2, 3, 4].map((i) => svc.loginGuest(`صديق ${i}`, "ops")));
+    for (let i = 0; i < 3; i++) {
+      await svc.joinProjectByCode({
+        userId: friends[i].profile.userId,
+        inviteCode: hostProj.inviteCode,
+        role: "ops",
+      });
+    }
+
+    // 4th friend hits the full team -> PROJECT_FULL plus the open rival team in the same city
+    await assert.rejects(
+      () =>
+        svc.joinProjectByCode({
+          userId: friends[3].profile.userId,
+          inviteCode: hostProj.inviteCode,
+          role: "ops",
+        }),
+      (err: Error & {
+        code?: string;
+        alternatives?: Array<{ inviteCode: string; memberCount: number; freeSlots: number }>;
+      }) => {
+        assert.equal(err.code, "PROJECT_FULL");
+        assert.match(err.message, /PROJECT_FULL/);
+        const alt = err.alternatives?.find((a) => a.inviteCode === rivalProj.inviteCode);
+        assert.ok(alt);
+        assert.equal(alt.memberCount, 1);
+        assert.equal(alt.freeSlots, 3);
+        assert.equal(err.alternatives?.some((a) => a.inviteCode === hostProj.inviteCode), false);
+        return true;
+      },
+    );
+
+    // A member leaves -> seat is free -> 4th friend joins
+    await svc.leaveProject(hostProj.id, friends[0].profile.userId);
+    const joined = await svc.joinProjectByCode({
+      userId: friends[3].profile.userId,
+      inviteCode: hostProj.inviteCode,
+      role: "ops",
+    });
+    assert.equal(joined.members.length, 4);
+
+    // Owner kicks a member -> the player who left earlier can rejoin the free seat
+    await svc.kickProjectMember(hostProj.id, host.profile.userId, friends[1].profile.userId);
+    const rejoined = await svc.joinProjectByCode({
+      userId: friends[0].profile.userId,
+      inviteCode: hostProj.inviteCode,
+      role: "ops",
+    });
+    assert.ok(rejoined.members.some((m) => m.userId === friends[0].profile.userId));
+
+    // Owner can't kick themselves or leave their own project; non-owners can't kick
+    await assert.rejects(
+      () => svc.kickProjectMember(hostProj.id, host.profile.userId, host.profile.userId),
+      /طرد نفسه/,
+    );
+    await assert.rejects(
+      () => svc.kickProjectMember(hostProj.id, friends[2].profile.userId, host.profile.userId),
+      /فقط مالك المشروع/,
+    );
+    await assert.rejects(() => svc.leaveProject(hostProj.id, host.profile.userId), /OWNER_CANNOT_LEAVE/);
+
+    await svc.deleteProject(hostProj.id, host.profile.userId);
+    await svc.deleteProject(rivalProj.id, rival.profile.userId);
+  });
+
+  it("still counts a legacy owner row toward the 4-player cap", async () => {
+    const db = new DatabaseService({ memoryOnlyForTests: true });
+    const svc = new ProjectService(db);
+    const owner = await svc.loginGuest("مالك قديم", "manager");
+    const proj = await svc.createProject({
+      userId: owner.profile.userId,
+      shopName: "ماركت قديم",
+      role: "manager",
+    });
+    // Simulate legacy data where the owner has no project_members row
+    const memMembers = (db as unknown as { memMembers: Map<string, Array<{ player_id: string }>> }).memMembers;
+    memMembers.set(proj.id, []);
+    const friends = await Promise.all([1, 2, 3, 4].map((i) => svc.loginGuest(`عضو ${i}`, "ops")));
+    for (let i = 0; i < 3; i++) {
+      await svc.joinProjectByCode({
+        userId: friends[i].profile.userId,
+        inviteCode: proj.inviteCode,
+        role: "ops",
+      });
+    }
+    await assert.rejects(
+      () =>
+        svc.joinProjectByCode({
+          userId: friends[3].profile.userId,
+          inviteCode: proj.inviteCode,
+          role: "ops",
+        }),
+      /PROJECT_FULL/,
+    );
+    await svc.deleteProject(proj.id, owner.profile.userId);
+  });
+
+  it("reports live room presence (not persisted member rows) as city-rooms playerCount", async () => {
+    const db = new DatabaseService({ memoryOnlyForTests: true });
+    const svc = new ProjectService(db);
+    const owner = await svc.loginGuest("مالك الغرفة", "manager");
+    const proj = await svc.createProject({
+      userId: owner.profile.userId,
+      shopName: "ماركت الحي",
+      role: "manager",
+    });
+    svc.bindProjectToCityLot({
+      cityRoomKey: proj.inviteCode,
+      lotId: "lot_A",
+      projectId: proj.id,
+      groupId: proj.groupId,
+      ownerId: owner.profile.userId,
+      ownerName: owner.profile.displayName,
+      shopName: proj.shopName,
+    });
+    const friends = await Promise.all([1, 2, 3].map((i) => svc.loginGuest(`شريك ${i}`, "ops")));
+    for (const f of friends) {
+      await svc.joinProjectByCode({
+        userId: f.profile.userId,
+        inviteCode: proj.inviteCode,
+        role: "ops",
+      });
+    }
+
+    // 4 member rows exist, but nobody is connected in the city room
+    let dir = await svc.getCityRoomDirectorySnapshot(proj.inviteCode);
+    assert.equal(dir?.stores.find((s) => s.lotId === "lot_A")?.playerCount, 0);
+    assert.equal((await svc.getProjectsForUser(owner.profile.userId))[0].members.length, 4);
+
+    // 2 players join the room -> live count 2/4
+    svc.recordPresence(owner.profile.userId, {
+      online: true,
+      inRoom: true,
+      inviteCode: proj.inviteCode,
+      cityRoomKey: proj.inviteCode,
+    });
+    svc.recordPresence(friends[0].profile.userId, {
+      online: true,
+      inRoom: true,
+      inviteCode: proj.inviteCode,
+      cityRoomKey: proj.inviteCode,
+    });
+    dir = await svc.getCityRoomDirectorySnapshot(proj.inviteCode);
+    assert.equal(dir?.stores.find((s) => s.lotId === "lot_A")?.playerCount, 2);
+
+    // Leaving the room drops live count without touching member rows
+    svc.recordPresence(friends[0].profile.userId, { online: false, inRoom: false });
+    dir = await svc.getCityRoomDirectorySnapshot(proj.inviteCode);
+    assert.equal(dir?.stores.find((s) => s.lotId === "lot_A")?.playerCount, 1);
+
+    await svc.deleteProject(proj.id, owner.profile.userId);
+  });
+
   it("auto-numbers anonymous guests sequentially as Guest 1, Guest 2", async () => {
     const db = new DatabaseService({ memoryOnlyForTests: true });
     const svc = new ProjectService(db);

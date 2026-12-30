@@ -23,6 +23,7 @@ import {
   type ElectricityBreakdown,
   type GlobalLeaderboardSort,
   type MultiplayerJoinMode,
+  type ProjectJoinAlternative,
   type ProjectSummary,
   type StoreRatingBreakdown,
   type SupermarketLotId,
@@ -234,6 +235,7 @@ export class GameUiController {
     thiefModeEnabled?: boolean;
     loading: boolean;
     errorMsg: string;
+    joinAlternatives: ProjectJoinAlternative[];
   } = {
     open: false,
     inviteCode: "",
@@ -250,6 +252,7 @@ export class GameUiController {
     thiefModeEnabled: false,
     loading: false,
     errorMsg: "",
+    joinAlternatives: [],
   };
   private activeTab: RoleId = "manager";
   private selectedPlot: PlotSnapshot | null = null;
@@ -1873,6 +1876,7 @@ export class GameUiController {
           competitiveShopName: this.lobbyModeModal.competitiveShopName,
           loading: this.lobbyModeModal.loading,
           errorMsg: this.lobbyModeModal.errorMsg,
+          joinAlternatives: this.lobbyModeModal.joinAlternatives,
         })
       : "";
     if (!this.setRootHtml(`${hubHtml}${modalHtml}${modeHtml}`)) return;
@@ -2011,6 +2015,7 @@ export class GameUiController {
         }
       };
     });
+    this.bindTeamMembershipActions();
 
     document.getElementById("btn-hub-logout")?.addEventListener("click", () => {
       sfx.playPop();
@@ -2347,6 +2352,7 @@ export class GameUiController {
             </div>
           `
           : renderMainMenuUI({
+              currentUserId: net.profile?.userId || "",
               playerName: net.profile?.displayName || net.playerName || "يوسف",
               selectedSkin: net.profile?.selectedSkin || net.selectedSkin || "manager",
               friendCode: net.myFriendCode || net.profile?.friendCode || "FR1001",
@@ -2400,6 +2406,7 @@ export class GameUiController {
               thiefModeEnabled: this.lobbyModeModal.thiefModeEnabled,
               loading: this.lobbyModeModal.loading,
               errorMsg: this.lobbyModeModal.errorMsg,
+              joinAlternatives: this.lobbyModeModal.joinAlternatives,
             })
           : ""
       }
@@ -2733,6 +2740,7 @@ export class GameUiController {
         this.renderLobby();
       };
     });
+    this.bindTeamMembershipActions();
     document.getElementById("btn-start-join-code")?.addEventListener("click", async () => {
       const typed = normalizeInviteCode(
         (document.getElementById("start-join-code") as HTMLInputElement | null)?.value || this.joinCodeDraft || "",
@@ -5166,6 +5174,7 @@ export class GameUiController {
         thiefModeEnabled: Boolean(info.thiefModeEnabled),
         loading: false,
         errorMsg: "",
+        joinAlternatives: [],
       };
       this.renderLobby();
     } catch (err) {
@@ -5242,10 +5251,53 @@ export class GameUiController {
       this.lobbyModeModal.competitiveShopName = (ev.target as HTMLInputElement).value;
     });
 
+    this.root.querySelectorAll<HTMLElement>("[data-join-alt-code]").forEach((btn) => {
+      btn.onclick = async () => {
+        if (this.lobbyModeModal.loading) return;
+        const altCode = btn.dataset.joinAltCode || "";
+        if (!altCode) return;
+        this.lobbyModeModal.loading = true;
+        this.lobbyModeModal.errorMsg = "";
+        this.renderLobby();
+        try {
+          const proj = await net.joinProjectByCode(altCode, net.role);
+          this.lobbyModeModal.open = false;
+          this.lobbyModeModal.loading = false;
+          this.lobbyModeModal.joinAlternatives = [];
+          sfx.playSuccess();
+          if (this.handlers.onLaunchCityJoin) {
+            await this.handlers.onLaunchCityJoin({
+              roomId: this.lobbyModeModal.roomId,
+              cityRoomKey: this.lobbyModeModal.cityRoomKey || this.lobbyModeModal.inviteCode,
+              joinMode: "coop",
+              role: net.role,
+              targetStoreId: this.lobbyModeModal.targetStoreId || undefined,
+              project: proj,
+              isNewProject: false,
+            });
+          } else {
+            await this.handlers.onLaunchProject?.(proj, false);
+          }
+        } catch (err) {
+          const joinErr = err as Error & { code?: string; alternatives?: ProjectJoinAlternative[] };
+          this.lobbyModeModal.loading = false;
+          this.lobbyModeModal.errorMsg = (joinErr.message || "تعذر الانضمام للفريق").replace(
+            /^[A-Z][A-Z0-9_]+:\s*/,
+            "",
+          );
+          this.lobbyModeModal.joinAlternatives =
+            joinErr.code === "PROJECT_FULL" ? joinErr.alternatives || [] : [];
+          sfx.playAlert();
+          this.renderLobby();
+        }
+      };
+    });
+
     document.getElementById("btn-confirm-join-city")?.addEventListener("click", async () => {
       if (this.lobbyModeModal.loading) return;
       this.lobbyModeModal.loading = true;
       this.lobbyModeModal.errorMsg = "";
+      this.lobbyModeModal.joinAlternatives = [];
       this.renderLobby();
 
       try {
@@ -5301,11 +5353,56 @@ export class GameUiController {
           await this.handlers.onLaunchProject?.(proj, isNew);
         }
       } catch (err) {
+        const joinErr = err as Error & { code?: string; alternatives?: ProjectJoinAlternative[] };
         this.lobbyModeModal.loading = false;
-        this.lobbyModeModal.errorMsg = (err as Error).message || "تعذر دخول المدينة الآن";
+        this.lobbyModeModal.errorMsg = (joinErr.message || "تعذر دخول المدينة الآن").replace(
+          /^[A-Z][A-Z0-9_]+:\s*/,
+          "",
+        );
+        this.lobbyModeModal.joinAlternatives =
+          joinErr.code === "PROJECT_FULL" ? joinErr.alternatives || [] : [];
         sfx.playAlert();
         this.renderLobby();
       }
+    });
+  }
+
+  private bindTeamMembershipActions() {
+    this.root.querySelectorAll<HTMLElement>("[data-leave-project]").forEach((btn) => {
+      btn.onclick = async () => {
+        const pid = btn.dataset.leaveProject;
+        if (!pid) return;
+        if (!window.confirm("متأكد إنك عايز تسيب الفريق وتفريغ مكانك؟")) return;
+        try {
+          await net.leaveProject(pid);
+          sfx.playPop();
+          this.hubError = "";
+          this.startError = "";
+          this.showToast("🚪 خرجت من الفريق ومكانك بقى فاضي!", "info");
+          this.renderLobby();
+        } catch (err) {
+          const msg = (err as Error).message || "تعذر الخروج من الفريق";
+          this.showToast(msg, "error");
+        }
+      };
+    });
+    this.root.querySelectorAll<HTMLElement>("[data-kick-member]").forEach((btn) => {
+      btn.onclick = async () => {
+        const [pid, targetUserId] = (btn.dataset.kickMember || "").split(":");
+        if (!pid || !targetUserId) return;
+        if (!window.confirm("متأكد إنك عايز تطرد العضو ده من الفريق؟")) return;
+        try {
+          await net.kickProjectMember(pid, targetUserId);
+          sfx.playPop();
+          this.hubError = "";
+          this.startError = "";
+          this.showToast("🥾 تم طرد العضو وتفريغ مكان في الفريق!", "info");
+          this.renderLobby();
+        } catch (err) {
+          const msg = (err as Error).message || "تعذر طرد العضو";
+          this.showToast(msg, "error");
+        }
+      };
     });
   }
 }

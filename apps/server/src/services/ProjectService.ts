@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import {
   CHARACTER_SKIN_MAP,
   CITY_SUPERMARKET_LOTS,
+  MAX_PLAYERS_PER_PROJECT,
   OWNER_LOT_ID,
   RIVAL_LOT_IDS,
   generateProjectInviteCode,
@@ -37,6 +38,8 @@ export interface StoredCityLotBinding {
 interface LivePresenceEntry {
   online: boolean;
   lastSeenAt: number;
+  /** True only while the player is actually connected inside a city ShopRoom. */
+  inRoom?: boolean;
   shopName?: string;
   inviteCode?: string;
   cityRoomKey?: string;
@@ -330,6 +333,22 @@ export class ProjectService {
     return this.db.joinProjectMember(payload.inviteCode, payload.userId, payload.role || "ops");
   }
 
+  public async leaveProject(projectId: string, userId: string): Promise<void> {
+    const profile = await this.getProfileAsync(userId);
+    if (!profile) throw new Error("برجاء تسجيل الدخول أولاً.");
+    await this.db.leaveProjectMember(projectId, userId);
+  }
+
+  public async kickProjectMember(
+    projectId: string,
+    userId: string,
+    targetUserId: string,
+  ): Promise<ProjectSummary> {
+    const profile = await this.getProfileAsync(userId);
+    if (!profile) throw new Error("برجاء تسجيل الدخول أولاً.");
+    return this.db.kickProjectMember(projectId, userId, targetUserId);
+  }
+
   public async deleteProject(projectId: string, userId: string): Promise<void> {
     await this.db.deleteProject(projectId, userId);
     for (const lotsByKey of Object.values(this.cityLots)) {
@@ -604,7 +623,17 @@ export class ProjectService {
         hype: grp.hype,
         totalStock: grp.stock,
         avgPriceRatio: 1,
-        playerCount: 0,
+        // Live connected players in this project's room (never member rows, which persist offline)
+        playerCount: Math.min(
+          MAX_PLAYERS_PER_PROJECT,
+          this.countLivePlayersInProject(
+            lot.id === OWNER_LOT_ID
+              ? host.inviteCode
+              : this.db.getCachedProjectRow(b.projectId)?.invite_code ||
+                  gameStore.getGroup(b.groupId)?.inviteCode ||
+                  "",
+          ),
+        ),
       });
     }
 
@@ -651,17 +680,32 @@ export class ProjectService {
 
   public recordPresence(
     userId: string,
-    patch: { online?: boolean; shopName?: string; inviteCode?: string; cityRoomKey?: string },
+    patch: { online?: boolean; inRoom?: boolean; shopName?: string; inviteCode?: string; cityRoomKey?: string },
   ) {
     if (!userId) return;
     const prev = this.presence.get(userId);
+    const online = patch.online ?? true;
     this.presence.set(userId, {
-      online: patch.online ?? true,
+      online,
+      inRoom: online ? (patch.inRoom ?? prev?.inRoom ?? false) : false,
       lastSeenAt: Date.now(),
       shopName: patch.shopName ?? prev?.shopName,
       inviteCode: patch.inviteCode ?? prev?.inviteCode,
       cityRoomKey: patch.cityRoomKey ?? prev?.cityRoomKey,
     });
+  }
+
+  private countLivePlayersInProject(inviteCode: string): number {
+    const clean = normalizeInviteCode(inviteCode);
+    if (!clean) return 0;
+    const now = Date.now();
+    let count = 0;
+    for (const entry of this.presence.values()) {
+      if (!entry.inRoom || !entry.online) continue;
+      if (now - entry.lastSeenAt >= 120_000) continue;
+      if (normalizeInviteCode(entry.inviteCode || "") === clean) count += 1;
+    }
+    return count;
   }
 
   private isUserOnline(userId: string): boolean {

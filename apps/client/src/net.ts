@@ -8,6 +8,7 @@ import type {
   GlobalProjectLeaderboardEntry,
   MultiplayerJoinMode,
   PlayerProfile,
+  ProjectJoinAlternative,
   ProjectSummary,
   SupermarketLotId,
 } from "@mashro3/shared";
@@ -85,7 +86,18 @@ class NetworkClient {
     const res = await fetch(`${HTTP_URL}${path}`, { ...init, headers });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      throw new Error(String((data as { error?: string })?.error || `HTTP ${res.status}`));
+      const payload = data as {
+        error?: string;
+        code?: string;
+        alternatives?: ProjectJoinAlternative[];
+      };
+      const err = new Error(String(payload?.error || `HTTP ${res.status}`)) as Error & {
+        code?: string;
+        alternatives?: ProjectJoinAlternative[];
+      };
+      err.code = payload?.code;
+      err.alternatives = payload?.alternatives;
+      throw err;
     }
     return data as T;
   }
@@ -286,6 +298,31 @@ class NetworkClient {
     });
     await this.fetchProjects();
     this.activeProject = res.project;
+    return res.project;
+  }
+
+  async leaveProject(projectId: string): Promise<void> {
+    if (!this.profile) throw new Error("يجب تسجيل الدخول أولاً");
+    await this.requestJson<{ ok: boolean }>(`/api/projects/${encodeURIComponent(projectId)}/leave`, {
+      method: "POST",
+      body: JSON.stringify({ userId: this.profile.userId }),
+    });
+    if (this.activeProject?.id === projectId) {
+      this.activeProject = null;
+    }
+    await this.fetchProjects();
+  }
+
+  async kickProjectMember(projectId: string, targetUserId: string): Promise<ProjectSummary> {
+    if (!this.profile) throw new Error("يجب تسجيل الدخول أولاً");
+    const res = await this.requestJson<{ project: ProjectSummary }>(
+      `/api/projects/${encodeURIComponent(projectId)}/kick`,
+      {
+        method: "POST",
+        body: JSON.stringify({ userId: this.profile.userId, targetUserId }),
+      },
+    );
+    await this.fetchProjects();
     return res.project;
   }
 

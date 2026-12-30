@@ -163,6 +163,40 @@ app.post("/api/projects/join", async (req, res) => {
     });
     res.json({ project });
   } catch (err) {
+    const e = err as Error & { code?: string; alternatives?: unknown[] };
+    if (e.code === "PROJECT_FULL") {
+      res.status(409).json({
+        error: e.message,
+        code: "PROJECT_FULL",
+        alternatives: e.alternatives || [],
+      });
+      return;
+    }
+    res.status(400).json({ error: e.message });
+  }
+});
+
+app.post("/api/projects/:id/leave", async (req, res) => {
+  try {
+    await projectService.leaveProject(
+      req.params.id,
+      String(req.body?.userId || req.body?.playerId || ""),
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+app.post("/api/projects/:id/kick", async (req, res) => {
+  try {
+    const project = await projectService.kickProjectMember(
+      req.params.id,
+      String(req.body?.userId || req.body?.ownerId || ""),
+      String(req.body?.targetUserId || req.body?.memberId || ""),
+    );
+    res.json({ project });
+  } catch (err) {
     res.status(400).json({ error: (err as Error).message });
   }
 });
