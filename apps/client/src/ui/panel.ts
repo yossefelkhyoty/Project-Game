@@ -177,6 +177,8 @@ export class GameUiController {
   private gateEmailDraft = "";
   private gateLoading = false;
   private gateError = "";
+  private gateInfo = "";
+  private resetToken = "";
   private authSkin: CharacterSkinId = net.selectedSkin || "manager";
   private authEmailMode: "login" | "register" = "login";
   private authLoading = false;
@@ -389,6 +391,21 @@ export class GameUiController {
       this.lobbyInviteCode = joinCode;
       this.joinCodeDraft = joinCode;
       this.lobbyScreen = net.profile ? "hub" : "onboarding";
+    }
+    const resetToken = params.get("reset_token") || params.get("resetToken") || "";
+    if (resetToken) {
+      this.resetToken = resetToken;
+      this.lobbyScreen = "onboarding";
+      this.gateMode = "reset";
+      this.gateInfo = "اكتب كلمة المرور الجديدة لحسابك.";
+      try {
+        const cleanUrl = new URL(window.location.href);
+        cleanUrl.searchParams.delete("reset_token");
+        cleanUrl.searchParams.delete("resetToken");
+        window.history.replaceState({}, "", cleanUrl.toString());
+      } catch {
+        // ignore history errors
+      }
     }
     onFullscreenStateChange(() => {
       if (this.joined) this.render();
@@ -949,6 +966,12 @@ export class GameUiController {
 
   public onSessionRestored(restored: boolean) {
     this.authRestoring = false;
+    if (this.gateMode === "reset" && this.resetToken) {
+      // A password-reset link is open — keep the reset screen on top even if a session was restored
+      this.lobbyScreen = "onboarding";
+      this.renderLobby();
+      return;
+    }
     if (restored && net.profile) {
       this.lobbyScreen = "main";
       this.renderLobby();
@@ -970,6 +993,8 @@ export class GameUiController {
     this.lobbyDrawer = "none";
     this.gateMode = "choose";
     this.gateError = "";
+    this.gateInfo = "";
+    this.resetToken = "";
     this.lobbyScreen = "onboarding";
     this.renderLobby();
   }
@@ -1776,6 +1801,18 @@ export class GameUiController {
       }
     });
 
+    document.getElementById("btn-auth-forgot")?.addEventListener("click", () => {
+      readName();
+      const email = (document.getElementById("auth-email") as HTMLInputElement | null)?.value.trim() || "";
+      this.gateEmailDraft = email;
+      sfx.playPop();
+      this.lobbyScreen = "onboarding";
+      this.gateMode = "forgot";
+      this.gateError = "";
+      this.gateInfo = "";
+      this.renderLobby();
+    });
+
     document.getElementById("btn-auth-email-submit")?.addEventListener("click", async () => {
       readName();
       const email = (document.getElementById("auth-email") as HTMLInputElement | null)?.value.trim() || "";
@@ -2099,6 +2136,7 @@ export class GameUiController {
     this.lobbyScreen = preferHub && net.profile ? "hub" : "onboarding";
     this.gateMode = "choose";
     this.gateError = "";
+    this.gateInfo = "";
     this.authError = "";
     this.hubError = "";
     this.renderLobby();
@@ -2113,14 +2151,115 @@ export class GameUiController {
       pendingJoinCode: this.urlJoinCode,
       loading: this.gateLoading,
       errorMsg: this.gateError,
+      infoMsg: this.gateInfo,
     });
     if (!this.setRootHtml(html)) return;
 
     document.getElementById("btn-gate-back")?.addEventListener("click", () => {
       sfx.playPop();
-      this.gateMode = "choose";
+      if (this.gateMode === "forgot" || this.gateMode === "reset") {
+        this.gateMode = "login";
+        this.resetToken = "";
+        this.gateInfo = "";
+      } else {
+        this.gateMode = "choose";
+      }
       this.gateError = "";
       this.renderLobby();
+    });
+
+    document.getElementById("btn-gate-forgot")?.addEventListener("click", () => {
+      sfx.playPop();
+      const typedEmail =
+        (document.getElementById("gate-login-email") as HTMLInputElement | null)?.value.trim() || "";
+      this.gateEmailDraft = typedEmail || this.gateEmailDraft;
+      this.gateMode = "forgot";
+      this.gateError = "";
+      this.gateInfo = "";
+      this.renderLobby();
+    });
+
+    document.getElementById("btn-gate-forgot-submit")?.addEventListener("click", async () => {
+      const email = (document.getElementById("gate-forgot-email") as HTMLInputElement | null)?.value.trim() || "";
+      this.gateEmailDraft = email;
+      if (!email || !email.includes("@")) {
+        this.gateError = "برجاء إدخال بريد إلكتروني صحيح";
+        sfx.playAlert();
+        this.renderLobby();
+        return;
+      }
+      this.gateLoading = true;
+      this.gateError = "";
+      this.gateInfo = "";
+      this.renderLobby();
+      try {
+        const res = await net.requestPasswordReset(email);
+        this.gateLoading = false;
+        sfx.playSuccess();
+        let devToken = "";
+        if (res.devResetUrl) {
+          try {
+            devToken = new URL(res.devResetUrl).searchParams.get("reset_token") || "";
+          } catch {
+            devToken = "";
+          }
+        }
+        if (devToken) {
+          this.resetToken = devToken;
+          this.gateMode = "reset";
+          this.gateInfo = res.message || "وضع التجربة: اكتب كلمة المرور الجديدة دلوقتي.";
+        } else {
+          this.gateInfo = res.message || "لو البريد ده مسجل عندنا، هيوصلك رابط إعادة التعيين خلال دقيقة.";
+        }
+        this.renderLobby();
+      } catch (err) {
+        this.gateLoading = false;
+        this.gateError = (err as Error).message || "تعذر إرسال رابط إعادة التعيين";
+        sfx.playAlert();
+        this.renderLobby();
+      }
+    });
+
+    document.getElementById("btn-gate-reset-submit")?.addEventListener("click", async () => {
+      const pass = (document.getElementById("gate-reset-pass") as HTMLInputElement | null)?.value || "";
+      const pass2 = (document.getElementById("gate-reset-pass2") as HTMLInputElement | null)?.value || "";
+      if (!this.resetToken) {
+        this.gateError = "رابط إعادة التعيين غير صالح — اطلب رابطاً جديداً.";
+        this.gateMode = "forgot";
+        sfx.playAlert();
+        this.renderLobby();
+        return;
+      }
+      if (pass.length < 4) {
+        this.gateError = "كلمة المرور يجب أن تكون 4 حروف على الأقل.";
+        sfx.playAlert();
+        this.renderLobby();
+        return;
+      }
+      if (pass !== pass2) {
+        this.gateError = "كلمتا المرور غير متطابقتين.";
+        sfx.playAlert();
+        this.renderLobby();
+        return;
+      }
+      this.gateLoading = true;
+      this.gateError = "";
+      this.gateInfo = "";
+      this.renderLobby();
+      try {
+        await net.resetPassword(this.resetToken, pass);
+        this.gateLoading = false;
+        this.resetToken = "";
+        this.gateMode = "login";
+        this.gateInfo = "تم تغيير كلمة المرور بنجاح — سجّل الدخول بكلمة المرور الجديدة.";
+        sfx.playSuccess();
+        this.renderLobby();
+      } catch (err) {
+        this.gateLoading = false;
+        this.gateError = (err as Error).message || "تعذر تغيير كلمة المرور";
+        sfx.playAlert();
+        this.renderLobby();
+      }
     });
 
     document.getElementById("btn-gate-pick-new")?.addEventListener("click", () => {

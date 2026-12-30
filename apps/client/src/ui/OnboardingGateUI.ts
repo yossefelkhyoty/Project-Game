@@ -123,7 +123,7 @@ export function ensureOnboardingGateStyles() {
   document.head.appendChild(style);
 }
 
-export type OnboardingGateMode = "choose" | "register" | "login";
+export type OnboardingGateMode = "choose" | "register" | "login" | "forgot" | "reset";
 
 export interface OnboardingGateOpts {
   mode: OnboardingGateMode;
@@ -133,6 +133,7 @@ export interface OnboardingGateOpts {
   pendingJoinCode?: string;
   loading?: boolean;
   errorMsg?: string;
+  infoMsg?: string;
 }
 
 export function renderOnboardingGateUI(opts: OnboardingGateOpts): string {
@@ -164,6 +165,11 @@ export function renderOnboardingGateUI(opts: OnboardingGateOpts): string {
         ${
           opts.errorMsg
             ? `<div style="background:#ffe4e0; border:2px solid #d94c3d; color:#8f1f14; border-radius:12px; padding:8px 12px; font-size:12.5px; font-weight:900;">⚠️ ${opts.errorMsg}</div>`
+            : ""
+        }
+        ${
+          opts.infoMsg
+            ? `<div style="background:#e7f7ee; border:2px solid #1d9a5b; color:#145c38; border-radius:12px; padding:8px 12px; font-size:12.5px; font-weight:900;">✅ ${opts.infoMsg}</div>`
             : ""
         }
 
@@ -241,7 +247,49 @@ export function renderOnboardingGateUI(opts: OnboardingGateOpts): string {
                   </div>
                 </div>
               `
-              : `
+              : opts.mode === "forgot"
+                ? `
+                <div class="gate-form-box">
+                  <div style="font-size:15px; font-weight:900; color:#1F4B4F;">🔑 نسيت كلمة المرور؟</div>
+                  <div style="font-size:12px; font-weight:800; color:#5a7577; line-height:1.6;">
+                    اكتب البريد الإلكتروني المسجل في حسابك وهنبعتلك رابط لإعادة تعيين كلمة المرور (صالح 30 دقيقة ولمرة واحدة).
+                  </div>
+                  <div>
+                    <label style="font-size:11.5px; font-weight:900; display:block; margin-bottom:3px;">البريد الإلكتروني</label>
+                    <input class="clay-input" id="gate-forgot-email" type="email" value="${opts.emailDraft || ""}" placeholder="name@email.com" />
+                  </div>
+                  <div style="display:flex; gap:8px; justify-content:flex-end; flex-wrap:wrap;">
+                    <button type="button" class="clay-btn btn-coral" id="btn-gate-forgot-submit" ${opts.loading ? "disabled" : ""} style="padding:9px 22px; font-size:13.5px;">
+                      ${opts.loading ? "⏳ جاري الإرسال..." : "ابعت رابط إعادة التعيين 📧"}
+                    </button>
+                  </div>
+                </div>
+              `
+                : opts.mode === "reset"
+                  ? `
+                <div class="gate-form-box">
+                  <div style="font-size:15px; font-weight:900; color:#1F4B4F;">🔒 تعيين كلمة مرور جديدة</div>
+                  <div style="font-size:12px; font-weight:800; color:#5a7577; line-height:1.6;">
+                    اكتب كلمة المرور الجديدة لحسابك (4 حروف على الأقل).
+                  </div>
+                  <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:8px;">
+                    <div>
+                      <label style="font-size:11.5px; font-weight:900; display:block; margin-bottom:3px;">كلمة المرور الجديدة</label>
+                      <input class="clay-input" id="gate-reset-pass" type="password" placeholder="••••••" />
+                    </div>
+                    <div>
+                      <label style="font-size:11.5px; font-weight:900; display:block; margin-bottom:3px;">تأكيد كلمة المرور</label>
+                      <input class="clay-input" id="gate-reset-pass2" type="password" placeholder="••••••" />
+                    </div>
+                  </div>
+                  <div style="display:flex; gap:8px; justify-content:flex-end; flex-wrap:wrap;">
+                    <button type="button" class="clay-btn btn-teal" id="btn-gate-reset-submit" ${opts.loading ? "disabled" : ""} style="padding:9px 22px; font-size:13.5px;">
+                      ${opts.loading ? "⏳ جاري الحفظ..." : "حفظ كلمة المرور الجديدة ✓"}
+                    </button>
+                  </div>
+                </div>
+              `
+                  : `
                 <div class="gate-form-box">
                   <div style="font-size:15px; font-weight:900; color:#1F4B4F;">🔑 تسجيل الدخول لحسابك</div>
                   <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:8px;">
@@ -254,7 +302,10 @@ export function renderOnboardingGateUI(opts: OnboardingGateOpts): string {
                       <input class="clay-input" id="gate-login-pass" type="password" placeholder="••••••" />
                     </div>
                   </div>
-                  <div style="display:flex; gap:8px; justify-content:flex-end; flex-wrap:wrap;">
+                  <div style="display:flex; gap:8px; justify-content:space-between; align-items:center; flex-wrap:wrap;">
+                    <button type="button" class="clay-btn btn-ghost" id="btn-gate-forgot" style="padding:6px 12px; font-size:12px; color:#8f371b;">
+                      🔑 نسيت كلمة المرور؟
+                    </button>
                     <button type="button" class="clay-btn btn-teal" id="btn-gate-login-submit" ${opts.loading ? "disabled" : ""} style="padding:9px 22px; font-size:13.5px;">
                       ${opts.loading ? "⏳ جاري التحقق..." : "دخول واستعادة المشاريع ✓"}
                     </button>

@@ -67,10 +67,26 @@ function getSessionSecret(): string {
   );
 }
 
+const RESET_TOKEN_TTL_MS = 30 * 60 * 1000;
+const RESET_REQUEST_COOLDOWN_MS = 60 * 1000;
+
+/** Short fingerprint of the current password hash so a reset link stops working once used. */
+function passwordFingerprint(passwordHash?: string): string {
+  return crypto.createHash("sha256").update(passwordHash || "").digest("hex").slice(0, 16);
+}
+
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (ch) => {
+    const map: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+    return map[ch] || ch;
+  });
+}
+
 export class ProjectService {
   private tokens = new Map<string, string>();
   private profileCache = new Map<string, PlayerProfile>();
   private presence = new Map<string, LivePresenceEntry>();
+  private resetRequestAt = new Map<string, number>();
   private cityLots: Record<string, Partial<Record<SupermarketLotId, StoredCityLotBinding>>> = {};
 
   constructor(private db: DatabaseService = databaseService) {}
@@ -292,6 +308,170 @@ export class ProjectService {
     });
     this.profileCache.set(userId, updated);
     return updated;
+  }
+
+  private issueResetToken(userId: string, passwordHash?: string): string {
+    const payload = Buffer.from(
+      JSON.stringify({
+        uid: userId,
+        exp: Date.now() + RESET_TOKEN_TTL_MS,
+        pw: passwordFingerprint(passwordHash),
+      }),
+      "utf8",
+    ).toString("base64url");
+    const sig = crypto
+      .createHmac("sha256", getSessionSecret())
+      .update(`rst.${payload}`)
+      .digest("hex")
+      .slice(0, 32);
+    return `msh_rst_v1.${payload}.${sig}`;
+  }
+
+  private parseResetToken(tokenRaw: string): { userId: string; pwFingerprint: string } | null {
+    const token = String(tokenRaw || "").trim();
+    const parts = token.split(".");
+    if (parts.length !== 3 || parts[0] !== "msh_rst_v1") return null;
+    const [, payload, sig] = parts;
+    if (!payload || !sig) return null;
+    const expected = crypto
+      .createHmac("sha256", getSessionSecret())
+      .update(`rst.${payload}`)
+      .digest("hex")
+      .slice(0, 32);
+    const sigBuf = Buffer.from(sig, "utf8");
+    const expBuf = Buffer.from(expected, "utf8");
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) return null;
+    try {
+      const parsed = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as {
+        uid?: string;
+        exp?: number;
+        pw?: string;
+      };
+      if (!parsed.uid || !parsed.pw || !parsed.exp || parsed.exp < Date.now()) return null;
+      return { userId: parsed.uid, pwFingerprint: parsed.pw };
+    } catch {
+      return null;
+    }
+  }
+
+  /** Sends a password-reset link by email (Resend). Never reveals whether the email exists. */
+  public async requestPasswordReset(
+    emailRaw: string,
+    opts?: { origin?: string },
+  ): Promise<{ ok: boolean; emailSent: boolean; devResetUrl?: string; message?: string }> {
+    const email = String(emailRaw || "").trim().toLowerCase();
+    if (!email || !email.includes("@")) {
+      throw new Error("برجاء إدخال بريد إلكتروني صحيح.");
+    }
+    const genericMsg =
+      "لو البريد ده مسجل عندنا، هيوصلك رابط إعادة تعيين كلمة المرور خلال دقيقة. اتفقد صندوق الوارد أو Spam.";
+    const now = Date.now();
+    const last = this.resetRequestAt.get(email) || 0;
+    if (now - last < RESET_REQUEST_COOLDOWN_MS) {
+      return { ok: true, emailSent: false, message: genericMsg };
+    }
+
+    const existing = await this.db.getPlayerWithCredentialsByEmail(email);
+    if (!existing || !existing.profile.email) {
+      return { ok: true, emailSent: false, message: genericMsg };
+    }
+    this.resetRequestAt.set(email, now);
+
+    const token = this.issueResetToken(existing.profile.userId, existing.passwordHash);
+    const baseUrl = (
+      process.env.CLIENT_APP_URL ||
+      opts?.origin ||
+      "https://mashro3-client.vercel.app"
+    ).replace(/\/+$/, "");
+    const resetUrl = `${baseUrl}/?reset_token=${encodeURIComponent(token)}`;
+
+    const apiKey = (process.env.RESEND_API_KEY || "").trim();
+    if (!apiKey) {
+      if (process.env.NODE_ENV === "production") {
+        throw new Error("خدمة إرسال البريد غير مفعّلة حالياً — جرب تاني بعد شوية.");
+      }
+      console.log(`[auth] Password reset link for ${email}: ${resetUrl}`);
+      return {
+        ok: true,
+        emailSent: false,
+        devResetUrl: resetUrl,
+        message: "وضع التجربة: لم يتم إرسال إيميل — اكتب كلمة المرور الجديدة دلوقتي.",
+      };
+    }
+
+    const from = (process.env.MAIL_FROM || "El-Mashro3 <onboarding@resend.dev>").trim();
+    const safeName = escapeHtml(existing.profile.displayName || "شريك");
+    const shopName = escapeHtml(existing.profile.email.split("@")[0] || "المشروع");
+    const html = `
+      <div dir="rtl" style="font-family: Arial, Tahoma, sans-serif; background:#FFF8EB; padding:24px; color:#1F4B4F;">
+        <div style="max-width:520px; margin:0 auto; background:#ffffff; border:2px solid #1F4B4F; border-radius:18px; padding:22px;">
+          <h2 style="margin:0 0 8px; color:#1F4B4F;">🏪 المشروع — إعادة تعيين كلمة المرور</h2>
+          <p style="margin:0 0 12px; font-size:14px; line-height:1.7;">أهلاً ${safeName}،</p>
+          <p style="margin:0 0 18px; font-size:14px; line-height:1.7;">
+            وصلنا طلب لإعادة تعيين كلمة المرور لحساب <b>${shopName}</b>. اضغط الزر ده لتعيين كلمة مرور جديدة. الرابط صالح لمدة 30 دقيقة ولمرة واحدة.
+          </p>
+          <p style="text-align:center; margin:0 0 18px;">
+            <a href="${resetUrl}" style="display:inline-block; background:#C4623F; color:#ffffff; text-decoration:none; font-weight:bold; padding:12px 26px; border-radius:12px; font-size:15px;">تعيين كلمة مرور جديدة</a>
+          </p>
+          <p style="margin:0 0 8px; font-size:12px; color:#5a7577; line-height:1.7;">لو الزر مش شغال، انسخ اللينك ده في المتصفح:</p>
+          <p style="margin:0 0 16px; font-size:11px; word-break:break-all; color:#385254;">${resetUrl}</p>
+          <p style="margin:0; font-size:12px; color:#8f1f14;">لو إنت مش اللي طلبت إعادة التعيين، تجاهل الإيميل ده وكلمة المرور القديمة هتفضل زي ما هي.</p>
+        </div>
+      </div>
+    `;
+    const text = `أهلاً ${existing.profile.displayName || "شريك"},\n\nلإعادة تعيين كلمة المرور افتح الرابط ده (صالح 30 دقيقة ولمرة واحدة):\n${resetUrl}\n\nلو مش إنت اللي طلبت، تجاهل الرسالة.`;
+
+    try {
+      const resp = await fetch("https://api.resend.com/emails", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          from,
+          to: [email],
+          subject: "إعادة تعيين كلمة المرور — المشروع",
+          html,
+          text,
+        }),
+      });
+      if (!resp.ok) {
+        const body = await resp.text().catch(() => "");
+        console.error(`[auth] Resend failed (${resp.status}): ${body.slice(0, 300)}`);
+        throw new Error("تعذر إرسال إيميل إعادة التعيين، جرب تاني بعد شوية.");
+      }
+    } catch (err) {
+      if ((err as Error).message.includes("تعذر إرسال")) throw err;
+      console.error("[auth] Resend request error:", err);
+      throw new Error("تعذر إرسال إيميل إعادة التعيين، جرب تاني بعد شوية.");
+    }
+
+    return { ok: true, emailSent: true, message: genericMsg };
+  }
+
+  public async resetPasswordWithToken(
+    tokenRaw: string,
+    newPassword: string,
+  ): Promise<{ ok: boolean; email?: string }> {
+    const password = String(newPassword || "");
+    if (password.length < 4) throw new Error("كلمة المرور يجب أن تكون 4 حروف على الأقل.");
+    const parsed = this.parseResetToken(tokenRaw);
+    if (!parsed) {
+      throw new Error("رابط إعادة التعيين غير صالح أو انتهت صلاحيته — اطلب رابطاً جديداً.");
+    }
+    const creds = await this.db.getPlayerWithCredentialsById(parsed.userId);
+    if (!creds || !creds.profile.email) throw new Error("الحساب غير موجود.");
+    if (passwordFingerprint(creds.passwordHash) !== parsed.pwFingerprint) {
+      throw new Error("رابط إعادة التعيين مستخدم بالفعل أو غير صالح — اطلب رابطاً جديداً.");
+    }
+    const updated = await this.db.updatePlayerPassword(parsed.userId, hashPassword(password));
+    this.profileCache.set(updated.userId, updated);
+    for (const [tok, uid] of this.tokens) {
+      if (uid === parsed.userId) this.tokens.delete(tok);
+    }
+    this.resetRequestAt.delete(creds.profile.email.toLowerCase());
+    return { ok: true, email: creds.profile.email };
   }
 
   public async updateProfile(userId: string, displayName: string, selectedSkin: string): Promise<PlayerProfile> {

@@ -98,6 +98,29 @@ app.post("/api/auth/link", async (req, res) => {
   }
 });
 
+app.post("/api/auth/forgot-password", async (req, res) => {
+  try {
+    const result = await projectService.requestPasswordReset(String(req.body?.email || ""), {
+      origin: typeof req.headers.origin === "string" ? req.headers.origin : undefined,
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+app.post("/api/auth/reset-password", async (req, res) => {
+  try {
+    const result = await projectService.resetPasswordWithToken(
+      String(req.body?.token || ""),
+      String(req.body?.password || ""),
+    );
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
 app.get("/api/auth/session", async (req, res) => {
   const token = String(req.query.token || req.headers.authorization?.replace(/^Bearer\s+/i, "") || "");
   const guestPlayerId = req.query.guestPlayerId ? String(req.query.guestPlayerId) : undefined;

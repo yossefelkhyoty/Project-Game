@@ -227,6 +227,22 @@ class NetworkClient {
     return res.profile;
   }
 
+  async requestPasswordReset(
+    email: string,
+  ): Promise<{ ok: boolean; emailSent?: boolean; devResetUrl?: string; message?: string }> {
+    return this.requestJson("/api/auth/forgot-password", {
+      method: "POST",
+      body: JSON.stringify({ email }),
+    });
+  }
+
+  async resetPassword(token: string, password: string): Promise<{ ok: boolean; email?: string }> {
+    return this.requestJson("/api/auth/reset-password", {
+      method: "POST",
+      body: JSON.stringify({ token, password }),
+    });
+  }
+
   async updateProfile(displayName: string, selectedSkin: CharacterSkinId): Promise<PlayerProfile> {
     if (!this.profile) throw new Error("لا يوجد حساب مسجل");
     const res = await this.requestJson<{ profile: PlayerProfile }>("/api/profile", {

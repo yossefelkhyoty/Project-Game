@@ -126,6 +126,9 @@ export function renderAuthScreen(opts: AuthScreenOpts): string {
             </div>
             <input class="clay-input" id="auth-email" type="email" placeholder="البريد الإلكتروني (name@email.com)" style="padding:7px 10px; font-size:12px;" />
             <input class="clay-input" id="auth-password" type="password" placeholder="كلمة المرور (4 حروف+)" style="padding:7px 10px; font-size:12px;" />
+            <button type="button" class="clay-btn btn-ghost" id="btn-auth-forgot" style="align-self:flex-start; padding:4px 9px; font-size:11px; color:#8f371b;">
+              🔑 نسيت كلمة المرور؟
+            </button>
             <div style="display:flex; gap:6px; margin-top:2px;">
               <button class="clay-btn btn-teal" id="btn-auth-email-submit" style="flex:1; padding:8px; font-size:12.5px;" ${opts.loading ? "disabled" : ""}>
                 ${opts.emailMode === "login" ? "تسجيل الدخول ✓" : "إنشاء حساب ✨"}

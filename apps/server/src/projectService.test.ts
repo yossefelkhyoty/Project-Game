@@ -113,6 +113,53 @@ describe("ProjectService auth, 3-project limit & invite co-op routing", () => {
     assert.equal(loggedIn.profile.userId, guest.profile.userId);
   });
 
+  it("resets password via a one-time email token and invalidates the old password", async () => {
+    const db = new DatabaseService({ memoryOnlyForTests: true });
+    const svc = new ProjectService(db);
+    const email = "reset.user@example.com";
+    const session = await svc.loginWithEmail({
+      email,
+      password: "oldpass1",
+      mode: "register",
+      displayName: "مستخدم",
+      selectedSkin: "manager",
+    });
+
+    // Unknown email gets the same generic answer without a reset URL (no enumeration)
+    const unknown = await svc.requestPasswordReset("nobody@example.com");
+    assert.equal(unknown.ok, true);
+    assert.equal(unknown.devResetUrl, undefined);
+
+    const req = await svc.requestPasswordReset(email.toUpperCase());
+    assert.equal(req.ok, true);
+    assert.ok(req.devResetUrl);
+    const token = new URL(req.devResetUrl!).searchParams.get("reset_token");
+    assert.ok(token);
+
+    await assert.rejects(() => svc.resetPasswordWithToken(token!, "123"), /4 حروف/);
+    await assert.rejects(
+      () => svc.resetPasswordWithToken(`${token}x`, "newpass1"),
+      /غير صالح/,
+    );
+
+    const result = await svc.resetPasswordWithToken(token!, "newpass1");
+    assert.equal(result.ok, true);
+    assert.equal(result.email, email);
+
+    await assert.rejects(
+      () => svc.loginWithEmail({ email, password: "oldpass1", mode: "login" }),
+      /كلمة المرور غير صحيحة/,
+    );
+    const relog = await svc.loginWithEmail({ email, password: "newpass1", mode: "login" });
+    assert.equal(relog.profile.userId, session.profile.userId);
+
+    // Link is single-use: reusing it after the password changed is rejected
+    await assert.rejects(
+      () => svc.resetPasswordWithToken(token!, "another1"),
+      /مستخدم بالفعل|غير صالح/,
+    );
+  });
+
   it("keeps city owner on lot_A and locks competitive rivals to their chosen lot across disconnects", async () => {
     const svc = new ProjectService(new DatabaseService({ memoryOnlyForTests: true }));
     const owner = await svc.loginGuest("المالك المركزي", "manager");

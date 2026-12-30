@@ -371,6 +371,49 @@ export class DatabaseService {
     return null;
   }
 
+  public async getPlayerWithCredentialsById(
+    playerId: string,
+  ): Promise<{ profile: PlayerProfile; passwordHash?: string } | null> {
+    if (!playerId) return null;
+    const sb = this.client();
+    if (sb && isValidUuid(playerId)) {
+      const { data, error } = await sb.from("players").select("*").eq("id", playerId).maybeSingle();
+      if (!error && data) {
+        const row = data as Record<string, unknown>;
+        const profile = this.mapPlayerRow(row);
+        const pwHash = row.password_hash ? String(row.password_hash) : undefined;
+        this.memPlayers.set(profile.userId, { ...profile, passwordHash: pwHash });
+        if (profile.email) this.memPlayersByEmail.set(profile.email.toLowerCase(), profile.userId);
+        return { profile, passwordHash: pwHash };
+      }
+    }
+    const mem = this.memPlayers.get(playerId);
+    if (!mem) return null;
+    const { passwordHash, authUserId: _au, ...safe } = mem;
+    return { profile: safe, passwordHash };
+  }
+
+  public async updatePlayerPassword(playerId: string, passwordHash: string): Promise<PlayerProfile> {
+    const creds = await this.getPlayerWithCredentialsById(playerId);
+    if (!creds) throw new Error("المستخدم غير موجود.");
+    const { profile } = creds;
+    const updated = await this.upsertPlayer({
+      id: profile.userId,
+      playerCode: profile.friendCode,
+      displayName: profile.displayName,
+      selectedSkin: profile.selectedSkin,
+      unlockedSkins: profile.unlockedSkins,
+      isGuest: false,
+      email: profile.email,
+      passwordHash,
+    });
+    const mem = this.memPlayers.get(playerId);
+    if (mem) {
+      this.memPlayers.set(playerId, { ...mem, passwordHash, isGuest: false, email: profile.email });
+    }
+    return updated;
+  }
+
   public async getPlayerWithCredentialsByEmail(
     emailRaw: string,
   ): Promise<{ profile: PlayerProfile; passwordHash?: string } | null> {
